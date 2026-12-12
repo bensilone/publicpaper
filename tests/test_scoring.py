@@ -1,0 +1,148 @@
+from datetime import datetime, timedelta, timezone
+
+from publicpapers.labels import CONSISTENT, STATISTICALLY_IMPOSSIBLE
+from publicpapers.scoring import (
+    Decision,
+    Person,
+    Touch,
+    decide,
+    new_account_cluster_ids,
+    same_day_groups,
+    touch_weight,
+)
+
+NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
+OLD = datetime(2018, 1, 1, tzinfo=timezone.utc)
+YOUNG = datetime(2026, 5, 28, tzinfo=timezone.utc)
+
+
+def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q"):
+    return Touch(
+        contributor_id=f"c{i}",
+        fingerprint=fingerprint,
+        label=label,
+        weight=weight,
+        quote=quote,
+        evidence={"check": "grim"},
+        created_at=NOW + timedelta(minutes=i),
+    )
+
+
+def test_five_full_weights_confirm_a_clean_pass_and_four_do_not():
+    assert decide([_touch(i) for i in range(5)], clean_weight=5, flag_weight=8) is not None
+    assert decide([_touch(i) for i in range(4)], clean_weight=5, flag_weight=8) is None
+
+
+def test_flag_uses_the_higher_threshold():
+    flags = [
+        _touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(7)
+    ]
+    assert decide(flags, clean_weight=5, flag_weight=8) is None
+    flags.append(_touch(7, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
+    decision = decide(flags, clean_weight=5, flag_weight=8)
+    assert isinstance(decision, Decision)
+    assert decision.label == STATISTICALLY_IMPOSSIBLE
+    assert decision.supporters == 8
+
+
+def test_thresholds_are_configurable():
+    touches = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(7)]
+    assert decide(touches, clean_weight=5, flag_weight=7) is not None
+
+
+def test_a_tie_does_not_confirm():
+    mixed = [_touch(i, fingerprint="a") for i in range(5)]
+    mixed += [_touch(i + 10, fingerprint="b", quote="other") for i in range(5)]
+    assert decide(mixed, clean_weight=5, flag_weight=8) is None
+
+
+def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
+    full = touch_weight(
+        github_created_at=OLD,
+        now=NOW,
+        test_correct=3,
+        test_total=3,
+        clustered=False,
+    )
+    assert full == 1.0
+    fresh = touch_weight(
+        github_created_at=YOUNG,
+        now=NOW,
+        test_correct=3,
+        test_total=3,
+        clustered=False,
+    )
+    assert fresh < 0.3
+    uncalibrated = touch_weight(
+        github_created_at=OLD,
+        now=NOW,
+        test_correct=0,
+        test_total=0,
+        clustered=False,
+    )
+    assert uncalibrated == 0.5
+    inaccurate = touch_weight(
+        github_created_at=OLD,
+        now=NOW,
+        test_correct=0,
+        test_total=4,
+        clustered=False,
+    )
+    assert inaccurate == 0.25
+    assert (
+        touch_weight(
+            github_created_at=OLD,
+            now=NOW,
+            test_correct=3,
+            test_total=3,
+            clustered=True,
+        )
+        == 0.0
+    )
+
+
+def test_five_new_accounts_do_not_clear_a_clean_pass():
+    weight = touch_weight(
+        github_created_at=YOUNG,
+        now=NOW,
+        test_correct=3,
+        test_total=3,
+        clustered=False,
+    )
+    touches = [_touch(i, weight=weight) for i in range(5)]
+    assert decide(touches, clean_weight=5, flag_weight=8) is None
+
+
+def test_new_account_cluster_is_zeroed_and_same_day_old_accounts_are_only_grouped():
+    people = [
+        Person(f"n{i}", YOUNG + timedelta(hours=i), NOW - timedelta(hours=2))
+        for i in range(4)
+    ]
+    clustered = new_account_cluster_ids(
+        people,
+        now=NOW,
+        min_accounts=4,
+        new_account_age=timedelta(days=30),
+    )
+    assert clustered == {person.contributor_id for person in people}
+
+    veterans = [
+        Person(f"v{i}", datetime(2014, 3, 1, tzinfo=timezone.utc) + timedelta(hours=i), OLD)
+        for i in range(4)
+    ]
+    assert (
+        new_account_cluster_ids(
+            veterans,
+            now=NOW,
+            min_accounts=4,
+            new_account_age=timedelta(days=30),
+        )
+        == set()
+    )
+    groups = same_day_groups(veterans, window=timedelta(hours=24), min_accounts=4)
+    assert groups == [{person.contributor_id for person in veterans}]
+
+
+def test_zero_weight_cluster_cannot_confirm_even_at_a_low_threshold():
+    touches = [_touch(i, weight=0.0) for i in range(10)]
+    assert decide(touches, clean_weight=0.1, flag_weight=0.1) is None

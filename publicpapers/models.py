@@ -1,0 +1,143 @@
+"""Tables. Unconfirmed submissions live here and are not part of any public schema."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Contributor(Base):
+    __tablename__ = "contributors"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    github_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    github_login: Mapped[str] = mapped_column(String(64), index=True)
+    github_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fields: Mapped[list] = mapped_column(JSON, default=list)
+    recency: Mapped[str] = mapped_column(String(16), default="any")
+    # Unused. Reserved so a later payout experiment does not need a migration
+    # to add the column. No route reads or writes it.
+    payout_account: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    test_correct: Mapped[int] = mapped_column(Integer, default=0)
+    test_total: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ApiToken(Base):
+    __tablename__ = "api_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Paper(Base):
+    __tablename__ = "papers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    pmcid: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
+    doi: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    authors: Mapped[list] = mapped_column(JSON, default=list)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    field: Mapped[str] = mapped_column(String(32), default="medicine", index=True)
+    license: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="pmc_oa")
+    public: Mapped[bool] = mapped_column(Boolean, default=True)
+    content_hash: Mapped[str] = mapped_column(String(80))
+    storage_key: Mapped[str] = mapped_column(String(255), default="")
+    openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    byte_size: Mapped[int] = mapped_column(Integer, default=0)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Item(Base):
+    __tablename__ = "items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    text: Mapped[str] = mapped_column(Text)
+    is_hidden_test: Mapped[bool] = mapped_column(Boolean, default=False)
+    answer_key: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    confirmed_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    confirmed_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    confirmed_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confirmed_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_contributor_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    supporter_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Lease(Base):
+    __tablename__ = "leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Submission(Base):
+    __tablename__ = "submissions"
+    __table_args__ = (UniqueConstraint("contributor_id", "item_id", name="uq_submission_once"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    lease_id: Mapped[str] = mapped_column(ForeignKey("leases.id"))
+    model: Mapped[str] = mapped_column(String(200))
+    quote: Mapped[str] = mapped_column(Text)
+    extraction: Mapped[dict] = mapped_column(JSON)
+    bot_label: Mapped[str] = mapped_column(String(64))
+    server_label: Mapped[str] = mapped_column(String(64))
+    server_evidence: Mapped[dict] = mapped_column(JSON)
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+    in_confirmed_result: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PrivateLog(Base):
+    """Operator audit trail. No route serializes this table."""
+
+    __tablename__ = "private_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(64), index=True)
+    paper_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    contributor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ClusterFlag(Base):
+    """Private record of accounts that landed together on one paper."""
+
+    __tablename__ = "cluster_flags"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(64))
+    contributor_ids: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -1,0 +1,394 @@
+"""HTTP API and the small public site."""
+
+from __future__ import annotations
+
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from publicpapers.config import Settings
+from publicpapers.db import init_db, make_engine, make_session_factory
+from publicpapers.fields import FIELDS
+from publicpapers.jointext import render_join_text
+from publicpapers.labels import LABEL_DETAIL, label_text
+from publicpapers.models import Paper
+from publicpapers.resolver import CrossrefResolver, load_retraction_dois
+from publicpapers.service import (
+    ApiError,
+    accept_submission,
+    assignment_payload,
+    assign_item,
+    contributor_from_bearer,
+    contributor_public,
+    ensure_hidden_tests,
+    ingest_identifier,
+    leaderboard_rows,
+    public_paper,
+    recent_confirmed,
+    set_preferences,
+    upsert_github_contributor,
+)
+from publicpapers.storage import build_storage
+
+_SITE = Path(__file__).resolve().parent / "site"
+templates = Jinja2Templates(directory=str(_SITE / "templates"))
+
+
+class PreferencesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fields: list[str] = Field(min_length=1)
+    recency: str
+
+
+class AssignmentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SubmissionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+    lease_id: str
+    model: str
+    quote: str
+    extraction: dict
+    label: str
+
+
+class IntakeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pmcid: str | None = None
+    doi: str | None = None
+    url: str | None = None
+
+
+def create_app(settings: Settings) -> FastAPI:
+    settings.assert_dev_auth_is_local()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        engine = make_engine(settings.database_url)
+        init_db(engine)
+        app.state.engine = engine
+        app.state.Session = make_session_factory(engine)
+        app.state.storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+        app.state.http = httpx.Client(timeout=45.0)
+        app.state.resolver = CrossrefResolver(
+            settings.contact_email,
+            load_retraction_dois(settings.retraction_watch_csv),
+            client=app.state.http,
+        )
+        with app.state.Session() as session:
+            ensure_hidden_tests(session, app.state.storage)
+            session.commit()
+        yield
+        app.state.http.close()
+        engine.dispose()
+
+    app = FastAPI(title="PublicPapers", lifespan=lifespan)
+    app.state.settings = settings
+    app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
+
+    def db_session():
+        session: Session = app.state.Session()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def require_contributor(
+        request: Request,
+        session: Session = Depends(db_session),
+    ):
+        header = request.headers.get("authorization", "")
+        token = ""
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        elif request.cookies.get("pp_token"):
+            token = request.cookies.get("pp_token", "")
+        if not token:
+            raise ApiError(401, "unauthorized")
+        return contributor_from_bearer(
+            session,
+            settings,
+            token,
+            dev_created_at=request.headers.get("x-dev-github-created-at"),
+            dev_github_id=request.headers.get("x-dev-github-id"),
+        )
+
+    @app.exception_handler(ApiError)
+    async def api_error(_request: Request, exc: ApiError):
+        return JSONResponse({"error": exc.code}, status_code=exc.status)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok"}
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(status_code=204)
+
+    @app.get("/join.txt", response_class=PlainTextResponse)
+    def join_txt():
+        return PlainTextResponse(render_join_text(settings.public_base_url.rstrip("/")))
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request, session: Session = Depends(db_session)):
+        papers = recent_confirmed(session)
+        return templates.TemplateResponse(
+            request,
+            "home.html",
+            {
+                "papers": papers,
+                "dev_auth": settings.dev_auth,
+                "github_ready": bool(settings.github_client_id and settings.github_client_secret),
+            },
+        )
+
+    @app.get("/leaderboard", response_class=HTMLResponse)
+    def leaderboard_page(request: Request, session: Session = Depends(db_session)):
+        return templates.TemplateResponse(
+            request,
+            "leaderboard.html",
+            {"rows": leaderboard_rows(session)},
+        )
+
+    @app.get("/lookup", response_class=HTMLResponse)
+    def lookup(request: Request, doi: str = "", session: Session = Depends(db_session)):
+        if not doi.strip():
+            return templates.TemplateResponse(request, "lookup.html", {"result": None})
+        try:
+            result = public_paper(session, doi)
+        except ApiError as exc:
+            return templates.TemplateResponse(
+                request,
+                "lookup.html",
+                {"result": {"status": "invalid", "error": exc.code, "doi": doi}},
+                status_code=exc.status,
+            )
+        return templates.TemplateResponse(request, "paper.html", {"result": result})
+
+    @app.get("/auth/github", response_class=HTMLResponse)
+    def github_start(request: Request):
+        if not settings.github_client_id or not settings.github_client_secret:
+            return templates.TemplateResponse(
+                request,
+                "auth.html",
+                {"ready": False, "token": None, "dev_auth": settings.dev_auth},
+                status_code=503,
+            )
+        state = secrets.token_urlsafe(24)
+        redirect = settings.public_base_url.rstrip("/") + "/auth/github/callback"
+        url = httpx.URL(
+            "https://github.com/login/oauth/authorize",
+            params={
+                "client_id": settings.github_client_id,
+                "redirect_uri": redirect,
+                "scope": "read:user",
+                "state": state,
+            },
+        )
+        response = RedirectResponse(str(url), status_code=302)
+        response.set_cookie(
+            "oauth_state",
+            state,
+            httponly=True,
+            max_age=600,
+            samesite="lax",
+            secure=settings.base_is_https,
+        )
+        return response
+
+    @app.get("/auth/github/callback", response_class=HTMLResponse)
+    def github_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        session: Session = Depends(db_session),
+    ):
+        if not code or not state or state != request.cookies.get("oauth_state"):
+            raise ApiError(400, "oauth_state_mismatch")
+        redirect = settings.public_base_url.rstrip("/") + "/auth/github/callback"
+        try:
+            token_response = app.state.http.post(
+                "https://github.com/login/oauth/access_token",
+                data={
+                    "client_id": settings.github_client_id,
+                    "client_secret": settings.github_client_secret,
+                    "code": code,
+                    "redirect_uri": redirect,
+                },
+                headers={"Accept": "application/json", "User-Agent": "PublicPapers"},
+                timeout=20.0,
+            )
+            access = (token_response.json() or {}).get("access_token")
+            if not access:
+                raise ApiError(502, "github_token_failed")
+            user_response = app.state.http.get(
+                "https://api.github.com/user",
+                headers={
+                    "Authorization": f"Bearer {access}",
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "PublicPapers",
+                },
+                timeout=20.0,
+            )
+            if user_response.status_code != 200:
+                raise ApiError(502, "github_user_failed")
+            profile = user_response.json()
+        except ApiError:
+            raise
+        except httpx.HTTPError as exc:
+            raise ApiError(502, "github_unreachable") from exc
+        _contributor, raw = upsert_github_contributor(session, profile)
+        response = templates.TemplateResponse(
+            request,
+            "auth.html",
+            {"ready": True, "token": raw, "dev_auth": settings.dev_auth},
+        )
+        response.set_cookie(
+            "pp_token",
+            raw,
+            httponly=True,
+            max_age=60 * 60 * 24 * 90,
+            samesite="lax",
+            secure=settings.base_is_https,
+        )
+        response.delete_cookie("oauth_state")
+        return response
+
+    @app.get("/me", response_class=HTMLResponse)
+    def me_page(request: Request, contributor=Depends(require_contributor)):
+        return templates.TemplateResponse(
+            request,
+            "me.html",
+            {"contributor": contributor_public(contributor), "fields": FIELDS},
+        )
+
+    @app.get("/api/me")
+    def api_me(contributor=Depends(require_contributor)):
+        return contributor_public(contributor)
+
+    @app.put("/api/me/preferences")
+    def api_preferences(
+        body: PreferencesIn,
+        contributor=Depends(require_contributor),
+    ):
+        set_preferences(contributor, body.fields, body.recency)
+        return contributor_public(contributor)
+
+    @app.post("/api/assignments")
+    async def api_assign(
+        request: Request,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        raw = await request.body()
+        if raw:
+            if "application/json" not in request.headers.get("content-type", ""):
+                raise ApiError(415, "json_required")
+            try:
+                AssignmentIn.model_validate(await request.json())
+            except Exception as exc:
+                raise ApiError(422, "assignment_is_not_selectable") from exc
+        lease, item = assign_item(session, contributor, settings)
+        paper = session.get(Paper, item.paper_id)
+        return assignment_payload(lease, item, paper)
+
+    @app.post("/api/submissions")
+    def api_submit(
+        body: SubmissionIn,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        submission = accept_submission(
+            session,
+            app.state.storage,
+            settings,
+            contributor,
+            app.state.resolver,
+            lease_id=body.lease_id,
+            model=body.model,
+            quote=body.quote,
+            extraction=body.extraction,
+            bot_label=body.label,
+        )
+        return {"submission_id": submission.id, "accepted": True}
+
+    @app.post("/api/intake")
+    async def api_intake(
+        request: Request,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        del contributor
+        content_type = request.headers.get("content-type", "")
+        if "multipart/" in content_type or "application/octet-stream" in content_type:
+            raise ApiError(415, "files_are_not_accepted")
+        if "application/json" not in content_type:
+            raise ApiError(415, "json_required")
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise ApiError(422, "bad_json") from exc
+        try:
+            body = IntakeIn.model_validate(payload)
+        except Exception as exc:
+            raise ApiError(422, "bad_identifier") from exc
+        paper = ingest_identifier(
+            session,
+            app.state.storage,
+            settings,
+            pmcid=body.pmcid,
+            doi=body.doi,
+            url=body.url,
+            client=app.state.http,
+        )
+        from sqlalchemy import func, select
+        from publicpapers.models import Item
+
+        count = session.scalar(select(func.count()).select_from(Item).where(Item.paper_id == paper.id))
+        return {
+            "paper_id": paper.id,
+            "pmcid": paper.pmcid,
+            "doi": paper.doi,
+            "item_count": int(count or 0),
+            "content_hash": paper.content_hash,
+            "status": "confirmed" if paper.confirmed_at else "unconfirmed",
+        }
+
+    @app.get("/api/papers")
+    def api_paper(doi: str, session: Session = Depends(db_session)):
+        return public_paper(session, doi)
+
+    @app.get("/api/leaderboard")
+    def api_leaderboard(session: Session = Depends(db_session)):
+        return {"contributors": leaderboard_rows(session)}
+
+    return app
+
+
+def evidence_rows(evidence: dict) -> list[tuple[str, str]]:
+    rows = []
+    for key, value in evidence.items():
+        if isinstance(value, list):
+            shown = ", ".join(str(item) for item in value)
+        else:
+            shown = str(value)
+        rows.append((key.replace("_", " "), shown))
+    return rows
+
+
+templates.env.globals["label_text"] = label_text
+templates.env.globals["label_detail"] = LABEL_DETAIL
+templates.env.globals["evidence_rows"] = evidence_rows

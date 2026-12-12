@@ -1,0 +1,65 @@
+# Local development stack. Do not point this at production credentials.
+# POSTGRES_PASSWORD and the dev-auth flag have local fallbacks so
+# `docker compose up --build` works before GitHub OAuth is configured.
+# Set PUBLICPAPERS_DEV_AUTH=0 and the GitHub client values when you want
+# the local server to require GitHub. Dev auth refuses to start unless
+# PUBLICPAPERS_PUBLIC_BASE_URL is localhost.
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: publicpapers
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-publicpapers}
+      POSTGRES_DB: publicpapers
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U publicpapers -d publicpapers"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PUBLICPAPERS_DATABASE_URL: postgresql+psycopg://publicpapers:${POSTGRES_PASSWORD:-publicpapers}@db:5432/publicpapers
+      PUBLICPAPERS_STORAGE_BACKEND: local
+      PUBLICPAPERS_STORAGE_DIR: /data
+      PUBLICPAPERS_DEV_AUTH: ${PUBLICPAPERS_DEV_AUTH:-1}
+      PUBLICPAPERS_PUBLIC_BASE_URL: http://localhost:8000
+      PUBLICPAPERS_GITHUB_CLIENT_ID: ${PUBLICPAPERS_GITHUB_CLIENT_ID:-}
+      PUBLICPAPERS_GITHUB_CLIENT_SECRET: ${PUBLICPAPERS_GITHUB_CLIENT_SECRET:-}
+      PUBLICPAPERS_CLEAN_PASS_WEIGHT: "5"
+      PUBLICPAPERS_FLAG_WEIGHT: "8"
+      PORT: "8000"
+    volumes:
+      - snapshots:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  snapshots:

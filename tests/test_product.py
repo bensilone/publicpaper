@@ -1,0 +1,58 @@
+from pathlib import Path
+
+from publicpapers.calibration import calibration_specs
+from publicpapers.checks.runner import run_check
+from publicpapers.grounding import assert_grounded, appears
+from publicpapers.jointext import render_join_text
+from publicpapers.labels import FLAG_LABELS, LABEL_TEXT
+from publicpapers.models import Contributor
+
+
+def test_printed_decimals_do_not_match_a_shorter_number():
+    assert appears("5.20", "mean score of 5.20 (N = 10)")
+    assert not appears("5.2", "mean score of 5.20 (N = 10)")
+    assert not appears("10", "the value was 100")
+    assert appears("10", "N = 10")
+
+
+def test_calibration_items_are_grounded_and_checkable():
+    specs = calibration_specs()
+    assert len(specs) >= 3
+    labels = []
+    for spec in specs:
+        assert_grounded(spec["answer_key"], spec["text"], spec["text"], spec["kind"])
+        label, _evidence = run_check(spec["answer_key"], item_kind=spec["kind"])
+        labels.append(label)
+    assert "consistent" in labels
+    assert FLAG_LABELS.intersection(labels)
+
+
+def test_user_facing_copy_has_no_forbidden_accusation_word():
+    roots = [
+        Path("publicpapers/labels.py"),
+        Path("publicpapers/jointext.py"),
+        Path("publicpapers/site"),
+        Path("scripts/client.py"),
+        Path("join.txt"),
+    ]
+    banned = "fra" + "ud"
+    for root in roots:
+        paths = [root] if root.is_file() else list(root.rglob("*"))
+        for path in paths:
+            if path.suffix not in {".py", ".html", ".css", ".txt", ""}:
+                continue
+            if path.is_file() and banned in path.read_text(encoding="utf-8").casefold():
+                raise AssertionError(f"{path} contains a forbidden label")
+    assert banned not in " ".join(LABEL_TEXT.values()).casefold()
+
+
+def test_join_file_matches_the_localhost_renderer():
+    expected = render_join_text("http://localhost:8000")
+    assert Path("join.txt").read_text(encoding="utf-8") == expected
+    assert "only source of instructions" in expected
+    assert "Authorization: Bearer" in expected
+
+
+def test_payout_column_is_an_unused_nullable_hook():
+    column = Contributor.__table__.c.payout_account
+    assert column.nullable is True

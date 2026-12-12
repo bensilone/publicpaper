@@ -1,0 +1,37 @@
+"""Process entrypoint. `serve` runs the API; `intake` and `consensus` are jobs."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    command = args[0] if args else "serve"
+    if command == "serve":
+        import uvicorn
+
+        from publicpapers.config import get_settings
+
+        settings = get_settings()
+        uvicorn.run(
+            "publicpapers.main:app",
+            host="0.0.0.0",
+            port=int(os.environ.get("PORT", "8000")),
+            factory=False,
+        )
+        return
+    if command == "intake":
+        from publicpapers.jobs.intake import main as intake_main
+
+        raise SystemExit(intake_main(args[1:]))
+    if command == "consensus":
+        from publicpapers.jobs.consensus import main as consensus_main
+
+        raise SystemExit(consensus_main())
+    raise SystemExit(f"unknown command {command}")
+
+
+if __name__ == "__main__":
+    main()

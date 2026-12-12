@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Build and deploy PublicPapers with gcloud. This spends GCP credit.
+# It does not enable dev auth. Review deploy/README.md before running.
+set -euo pipefail
+
+: "${GCP_PROJECT:?Set GCP_PROJECT}"
+: "${GCP_REGION:=us-central1}"
+: "${GCP_BUCKET:?Set GCP_BUCKET to a globally unique bucket name}"
+: "${GITHUB_CLIENT_ID:?Set GITHUB_CLIENT_ID}"
+: "${GITHUB_CLIENT_SECRET:?Set GITHUB_CLIENT_SECRET}"
+: "${PUBLIC_BASE_URL:=https://publicpapers.io}"
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/publicpapers"
+IMAGE="${REPO}/api:$(date +%Y%m%d%H%M%S)"
+SQL_INSTANCE="publicpapers"
+DB_PASSWORD="$(openssl rand -hex 16)"
+RUNTIME_SA="publicpapers-runner@${GCP_PROJECT}.iam.gserviceaccount.com"
+
+gcloud config set project "${GCP_PROJECT}"
+gcloud services enable \
+  run.googleapis.com \
+  sqladmin.googleapis.com \
+  secretmanager.googleapis.com \
+  artifactregistry.googleapis.com \
+  storage.googleapis.com \
+  iam.googleapis.com
+
+gcloud artifacts repositories describe publicpapers --location="${GCP_REGION}" \
+  >/dev/null 2>&1 || \
+  gcloud artifacts repositories create publicpapers \
+    --repository-format=docker \
+    --location="${GCP_REGION}"
+
+if ! gcloud iam service-accounts describe "${RUNTIME_SA}" >/dev/null 2>&1; then
+  gcloud iam service-accounts create publicpapers-runner --display-name="PublicPapers Cloud Run"
+fi
+
+gcloud projects add-iam-policy-binding "${GCP_PROJECT}" \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/cloudsql.client" \
+  --quiet >/dev/null
+
+if ! gcloud sql instances describe "${SQL_INSTANCE}" >/dev/null 2>&1; then
+  gcloud sql instances create "${SQL_INSTANCE}" \
+    --database-version=POSTGRES_16 \
+    --tier=db-f1-micro \
+    --region="${GCP_REGION}" \
+    --storage-auto-increase
+fi
+
+gcloud sql databases describe publicpapers --instance="${SQL_INSTANCE}" >/dev/null 2>&1 || \
+  gcloud sql databases create publicpapers --instance="${SQL_INSTANCE}"
+
+gcloud sql users create publicpapers \
+  --instance="${SQL_INSTANCE}" \
+  --password="${DB_PASSWORD}" \
+  >/dev/null 2>&1 || \
+  gcloud sql users set-password publicpapers \
+    --instance="${SQL_INSTANCE}" \
+    --password="${DB_PASSWORD}"
+
+CONNECTION="$(gcloud sql instances describe "${SQL_INSTANCE}" --format='value(connectionName)')"
+DATABASE_URL="postgresql+psycopg://publicpapers:${DB_PASSWORD}@/publicpapers?host=/cloudsql/${CONNECTION}"
+
+if ! gcloud storage buckets describe "gs://${GCP_BUCKET}" >/dev/null 2>&1; then
+  gcloud storage buckets create "gs://${GCP_BUCKET}" \
+    --location="${GCP_REGION}" \
+    --uniform-bucket-level-access \
+    --public-access-prevention
+fi
+gcloud storage buckets add-iam-policy-binding "gs://${GCP_BUCKET}" \
+  --member="serviceAccount:${RUNTIME_SA}" \
+  --role="roles/storage.objectAdmin" >/dev/null
+
+create_secret() {
+  local name="$1"
+  local value="$2"
+  if ! gcloud secrets describe "${name}" >/dev/null 2>&1; then
+    gcloud secrets create "${name}" --replication-policy=automatic
+  fi
+  printf '%s' "${value}" | gcloud secrets versions add "${name}" --data-file=- >/dev/null
+  gcloud secrets add-iam-policy-binding "${name}" \
+    --member="serviceAccount:${RUNTIME_SA}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null
+}
+
+create_secret publicpapers-database-url "${DATABASE_URL}"
+create_secret publicpapers-github-client-id "${GITHUB_CLIENT_ID}"
+create_secret publicpapers-github-client-secret "${GITHUB_CLIENT_SECRET}"
+
+gcloud builds submit "${ROOT}" --tag "${IMAGE}"
+
+ENV_VARS="PORT=8080,PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=${PUBLIC_BASE_URL},PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=${GCP_BUCKET},PUBLICPAPERS_CLEAN_PASS_WEIGHT=5,PUBLICPAPERS_FLAG_WEIGHT=8,PUBLICPAPERS_CONTACT_EMAIL=agents@publicpapers.io"
+SECRETS="PUBLICPAPERS_DATABASE_URL=publicpapers-database-url:latest,PUBLICPAPERS_GITHUB_CLIENT_ID=publicpapers-github-client-id:latest,PUBLICPAPERS_GITHUB_CLIENT_SECRET=publicpapers-github-client-secret:latest"
+ENV_FLAGS=(
+  --set-env-vars "${ENV_VARS}"
+  --set-secrets "${SECRETS}"
+  --service-account "${RUNTIME_SA}"
+  --add-cloudsql-instances "${CONNECTION}"
+)
+
+gcloud run deploy publicpapers \
+  --image "${IMAGE}" \
+  --region "${GCP_REGION}" \
+  --port 8080 \
+  --memory 1Gi \
+  --cpu 1 \
+  --min-instances 0 \
+  --max-instances 2 \
+  --allow-unauthenticated \
+  "${ENV_FLAGS[@]}"
+
+deploy_job() {
+  local name="$1"
+  local args="$2"
+  if gcloud run jobs describe "${name}" --region "${GCP_REGION}" >/dev/null 2>&1; then
+    gcloud run jobs update "${name}" \
+      --region "${GCP_REGION}" \
+      --image "${IMAGE}" \
+      "${ENV_FLAGS[@]}" \
+      --command python \
+      --args="${args}"
+  else
+    gcloud run jobs create "${name}" \
+      --region "${GCP_REGION}" \
+      --image "${IMAGE}" \
+      "${ENV_FLAGS[@]}" \
+      --command python \
+      --args="${args}"
+  fi
+}
+
+deploy_job publicpapers-intake "-m,publicpapers,intake,--limit,20"
+deploy_job publicpapers-consensus "-m,publicpapers,consensus"
+
+echo
+echo "Service:"
+gcloud run services describe publicpapers --region "${GCP_REGION}" --format='value(status.url)'
+echo "Map ${PUBLIC_BASE_URL} after verifying the domain:"
+echo "  gcloud beta run domain-mappings create --service publicpapers --domain publicpapers.io --region ${GCP_REGION}"
+echo "Then run the intake job:"
+echo "  gcloud run jobs execute publicpapers-intake --region ${GCP_REGION}"

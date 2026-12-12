@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Look up a DOI · PublicPapers{% endblock %}
+{% block body %}
+<h1>Look up a DOI</h1>
+<form action="/lookup" method="get">
+  <label for="doi">DOI
+    <input id="doi" name="doi" type="text" required>
+  </label>
+  <button type="submit">Look up</button>
+</form>
+{% if result and result.status == "invalid" %}
+<p>That DOI could not be read.</p>
+{% endif %}
+{% endblock %}

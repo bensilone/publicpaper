@@ -1,0 +1,611 @@
+"""Corpus manifests, dedupe, checkpoint resume, and the assignment probe."""
+
+from __future__ import annotations
+
+import gzip
+import time
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects import postgresql
+
+from publicpapers.config import Settings
+from publicpapers.corpus.checkpoint import load_checkpoint
+from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid, same_study
+from publicpapers.corpus.http import PoliteClient
+from publicpapers.corpus.license import classify_license
+from publicpapers.corpus.materialize import corpus_storage
+from publicpapers.corpus.metadata import enrich_drafts
+from publicpapers.corpus.parse import (
+    archives_from,
+    draft_from_biorxiv,
+    draft_from_plos,
+    draft_from_pmc_metadata,
+    iter_article_xml,
+    parse_inventory_csv,
+    parse_list_objects,
+    parse_oa_listing,
+    plos_xml_url,
+    scan_flags,
+    supplementary_files,
+    supplementary_from_urls,
+)
+from publicpapers.corpus.pipeline import run_source
+from publicpapers.corpus.records import CorpusDraft
+from publicpapers.corpus.sample import sample_indexed, sample_statement
+from publicpapers.corpus.store import accept_draft
+from publicpapers.db import _INDEXES, init_db, make_engine, make_session_factory
+from publicpapers.models import CorpusPaper, Item
+from publicpapers.service import utcnow
+from publicpapers.storage import LocalStorage
+
+ARTICLE = b"""<?xml version="1.0"?>
+<article xmlns:xlink="http://www.w3.org/1999/xlink">
+  <front>
+    <journal-meta><journal-title>Example Journal</journal-title></journal-meta>
+    <article-meta>
+      <article-id pub-id-type="pmcid">PMC4242</article-id>
+      <article-id pub-id-type="pmid">4242</article-id>
+      <article-id pub-id-type="doi">10.1000/example.assign</article-id>
+      <title-group><article-title>Example study of a treated group</article-title></title-group>
+      <pub-date pub-type="epub"><year>2020</year></pub-date>
+      <permissions>
+        <license xlink:href="https://creativecommons.org/licenses/by/4.0/">
+          <license-p>CC BY 4.0</license-p>
+        </license>
+      </permissions>
+    </article-meta>
+  </front>
+  <body>
+    <p>The treated group had a mean score of 5.20 (N = 10) on the integer scale.</p>
+    <table-wrap>
+      <caption><p>Table 1 results for the treated arm</p></caption>
+      <table><tr><td>Group</td><td>12</td></tr></table>
+    </table-wrap>
+    <supplementary-material xlink:href="https://example.test/data/table_s1.csv">
+      <label>Data S1</label>
+    </supplementary-material>
+  </body>
+  <back>
+    <ref-list>
+      <ref><mixed-citation>Ada Lovelace. A long enough article title. Journal. 2018.</mixed-citation></ref>
+    </ref-list>
+  </back>
+</article>
+"""
+
+
+def _settings(tmp_path) -> Settings:
+    return Settings(
+        database_url="sqlite+pysqlite:///:memory:",
+        storage_backend="local",
+        storage_dir=str(tmp_path / "store"),
+        dev_auth=False,
+        public_base_url="http://localhost:8000",
+    )
+
+
+def _draft(i: int, **overrides) -> CorpusDraft:
+    raw = dict(
+        pmcid=None,
+        pmid=None,
+        doi=f"10.1000/corpus.{i}",
+        title=f"Study {i}",
+        journal="Journal",
+        year=2020,
+        field="biology",
+        subject=None,
+        license_raw="CC BY",
+        license_code="cc-by",
+        redistributable=False,
+        source="europepmc",
+        source_url=f"https://doi.org/10.1000/corpus.{i}",
+        xml_url=None,
+        has_tables=True,
+        has_statistics=True,
+        has_supplementary=False,
+        n_refs=4,
+    )
+    raw.update(overrides)
+    return CorpusDraft(**raw)
+
+
+class MemorySource:
+    name = "memory"
+
+    def __init__(self, drafts: list[CorpusDraft], *, fail_after: int | None = None):
+        self.drafts = drafts
+        self.fail_after = fail_after
+        self.yielded = 0
+
+    def batches(self, cursor: str, known=None):
+        del known
+        start = int(cursor or "0")
+        while start < len(self.drafts):
+            if self.fail_after is not None and self.yielded >= self.fail_after:
+                raise RuntimeError("stopped")
+            chunk = self.drafts[start : start + 2]
+            start += len(chunk)
+            self.yielded += 1
+            yield str(start), chunk
+
+
+@pytest.mark.parametrize(
+    ("raw", "source_open", "code", "keep", "redistributable"),
+    [
+        ("CC BY 4.0", False, "cc-by", True, True),
+        ("https://creativecommons.org/licenses/by-nc-nd/4.0/", False, "cc-by-nc-nd", True, False),
+        ("cc_by_nc", False, "cc-by-nc", True, False),
+        ("cc_by", False, "cc-by", True, True),
+        ("cc_no", False, "all-rights-reserved", False, False),
+        ("cc0_ng", False, "cc0", True, True),
+        ("TDM", True, "tdm", True, False),
+        ("CC BY-ND", False, "cc-by-nd", True, False),
+        ("all rights reserved", True, "all-rights-reserved", False, False),
+        ("", True, "unknown", True, False),
+        ("", False, "unknown", False, False),
+    ],
+)
+def test_license_classes(raw, source_open, code, keep, redistributable):
+    decision = classify_license(raw, source_open=source_open)
+    assert decision.code == code
+    assert decision.keep is keep
+    assert decision.redistributable is redistributable
+
+
+def test_scan_flags_and_supplementary_manifest():
+    tables, suppl, stats, n_refs = scan_flags(ARTICLE)
+    assert tables is True
+    assert suppl is True
+    assert stats is True
+    assert n_refs == 1
+    files = supplementary_files(ARTICLE)
+    assert files == [
+        {
+            "name": "Data S1",
+            "url": "https://example.test/data/table_s1.csv",
+            "role": "supplementary",
+        }
+    ]
+    from_urls = supplementary_from_urls(
+        [
+            "https://example.test/figure1.jpg",
+            "https://example.test/mmc1.xlsx",
+        ]
+    )
+    assert len(from_urls) == 1
+    assert from_urls[0]["name"] == "mmc1.xlsx"
+
+
+def test_oa_listing_cursor_and_articleset():
+    html = """
+    <a href="PMC100_PMC200.xml.gz">old</a>
+    <a href="PMC300_PMC400.xml.gz">new</a>
+    <a href="PMC300_PMC400.xml.gz">dup</a>
+    """
+    names = parse_oa_listing(html)
+    assert names == ["PMC300_PMC400.xml.gz", "PMC100_PMC200.xml.gz"]
+    pending, index = archives_from(names, "PMC300_PMC400.xml.gz#12")
+    assert pending[0] == "PMC300_PMC400.xml.gz"
+    assert index == 12
+    pending, index = archives_from(names, "PMC300_PMC400.xml.gz#done")
+    assert pending == ["PMC100_PMC200.xml.gz"]
+    assert index == 0
+    payload = (
+        b"<?xml version='1.0'?><pmc-articleset>"
+        b"<article><front><article-title>One</article-title></front></article>"
+        b"<article><front><article-title>Two</article-title></front>"
+        b"<sub-article><article><front><article-title>Inner</article-title></front></article></sub-article>"
+        b"</article></pmc-articleset>"
+    )
+    articles = list(iter_article_xml(gzip.compress(payload)))
+    assert len(articles) == 2
+    assert b"One" in articles[0]
+    assert b"Two" in articles[1]
+
+
+def test_pmc_inventory_and_metadata():
+    rows = parse_inventory_csv(
+        '"pmc-oa-opendata","metadata/PMC10000002.1.json","2026-01-08T11:47:59.000Z","abc"\n'
+        '"pmc-oa-opendata","PMC10000002.1/PMC10000002.1.xml","2026-01-08T11:47:59.000Z","def"\n'
+    )
+    assert rows == [("metadata/PMC10000002.1.json", "2026-01-08T11:47:59.000Z")]
+    keys, token = parse_list_objects(
+        b"""<?xml version="1.0"?>
+        <ListBucketResult>
+          <Contents><Key>metadata/PMC1.1.json</Key></Contents>
+          <IsTruncated>true</IsTruncated>
+          <NextContinuationToken>next-page</NextContinuationToken>
+        </ListBucketResult>"""
+    )
+    assert keys == ["metadata/PMC1.1.json"]
+    assert token == "next-page"
+    draft = draft_from_pmc_metadata(
+        {
+            "pmcid": "PMC1",
+            "pmid": "99",
+            "doi": "10.1000/pmc.1",
+            "title": "A biology paper",
+            "citation": "PLoS Biol. 2020;1:1",
+            "is_pmc_openaccess": True,
+            "license_code": "cc-by",
+            "xml_url": "https://pmc-oa-opendata.s3.amazonaws.com/PMC1.1/PMC1.1.xml?md5=abc",
+            "media_urls": ["https://example.test/supplement-s1.csv"],
+            "is_retracted": False,
+        },
+        require_checkable=True,
+    )
+    assert draft is not None
+    assert draft.redistributable is True
+    assert draft.xml_url.endswith("PMC1.1.xml")
+    assert draft.has_supplementary is True
+    assert draft.pmcid == "PMC1"
+    closed = draft_from_pmc_metadata(
+        {"pmcid": "PMC2", "license_code": "all-rights-reserved", "is_pmc_openaccess": False},
+        require_checkable=True,
+    )
+    assert closed is None
+
+
+def test_preprint_and_plos_parsers():
+    assert draft_from_biorxiv({"doi": "10.1101/2020.01.01.1", "license": "cc_no", "title": "No"}, server="biorxiv") is None
+    kept = draft_from_biorxiv(
+        {
+            "doi": "10.1101/2020.01.01.1",
+            "license": "cc_by",
+            "title": "Neural populations",
+            "category": "neuroscience",
+            "date": "2020-02-02",
+            "version": "2",
+            "jatsxml": "/content/10.1101/2020.01.01.1v2.source.xml",
+        },
+        server="biorxiv",
+    )
+    assert kept is not None
+    assert kept.redistributable is True
+    assert kept.field == "biology"
+    assert kept.xml_url.startswith("https://www.biorxiv.org/")
+    plos = draft_from_plos(
+        {
+            "id": "10.1371/journal.pbio.1000001",
+            "title_display": "Cells",
+            "journal": "PLoS Biology",
+            "publication_date": "2019-05-01T00:00:00Z",
+        }
+    )
+    assert plos is not None
+    assert plos.field == "biology"
+    assert plos_xml_url(plos.doi or "") == (
+        "https://journals.plos.org/plosbiology/article/file?id=10.1371/journal.pbio.1000001&type=manuscript"
+    )
+
+
+def test_identity_normalization():
+    assert clean_doi("https://doi.org/10.1000/ABC") == "10.1000/abc"
+    assert clean_pmcid("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12/") == "PMC12"
+    assert clean_pmid("PMID: 00042") == "42"
+    assert same_study(("10.1/a", None, None), (None, "PMC1", "10.1/a")) is False
+    assert same_study(("10.1/a", "PMC1", None), ("10.1/a", None, "5")) is True
+    assert same_study((None, None, "5"), (None, "PMC9", "5")) is True
+
+
+def test_dedupe_merges_ids_and_skips_closed_full_text(tmp_path):
+    settings = _settings(tmp_path)
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    storage = LocalStorage(tmp_path / "corpus")
+    factory = make_session_factory(engine)
+    with factory() as session:
+        first = accept_draft(session, storage, _draft(1, pmcid="PMC1", pmid=None), settings=settings, require_checkable=True)
+        second = accept_draft(
+            session,
+            storage,
+            _draft(1, pmcid=None, pmid="77", doi="10.1000/corpus.1"),
+            settings=settings,
+            require_checkable=True,
+        )
+        third = accept_draft(session, storage, _draft(2, pmcid="PMC2"), settings=settings, require_checkable=True)
+        restricted = _draft(
+            3,
+            pmcid="PMC3",
+            doi="10.1000/corpus.3",
+            license_code="cc-by-nc-nd",
+            redistributable=False,
+            xml=ARTICLE,
+            manifest=[{"name": "s1.csv", "url": "https://example.test/s1.csv", "role": "supplementary"}],
+        )
+        assert accept_draft(session, storage, restricted, settings=settings, require_checkable=True) == "stored"
+        session.commit()
+        assert first == "stored"
+        assert second == "duplicate"
+        assert third == "stored"
+        row = session.scalar(select(CorpusPaper).where(CorpusPaper.pmcid == "PMC1"))
+        assert row is not None
+        assert row.pmid == "77"
+        assert row.doi == "10.1000/corpus.1"
+        kept = session.scalar(select(CorpusPaper).where(CorpusPaper.pmcid == "PMC3"))
+        assert kept is not None
+        assert kept.xml_key is None
+        assert kept.manifest_key is not None
+        assert kept.redistributable is False
+        assert storage.get_bytes(kept.manifest_key)
+        xml_files = list((tmp_path / "corpus").rglob("*.xml"))
+        assert xml_files == []
+
+
+def test_checkpoint_resumes_after_a_crash(tmp_path):
+    settings = _settings(tmp_path)
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    storage = LocalStorage(tmp_path / "corpus")
+    factory = make_session_factory(engine)
+    drafts = [_draft(i) for i in range(6)]
+    with factory() as session:
+        with pytest.raises(RuntimeError, match="stopped"):
+            run_source(
+                session,
+                storage,
+                MemorySource(drafts, fail_after=1),
+                settings=settings,
+                mode="backfill",
+                limit=100,
+                require_checkable=True,
+                enrich=None,
+            )
+        checkpoint = load_checkpoint(session, "memory", "backfill")
+        assert checkpoint.cursor == "2"
+        assert checkpoint.stored == 2
+        result = run_source(
+            session,
+            storage,
+            MemorySource(drafts),
+            settings=settings,
+            mode="backfill",
+            limit=100,
+            require_checkable=True,
+            enrich=None,
+        )
+        session.commit()
+        assert result["stored"] == 4
+        assert result["cumulative"] == 6
+        assert session.scalar(select(func.count()).select_from(CorpusPaper)) == 6
+        again = accept_draft(session, storage, drafts[0], settings=settings, require_checkable=True)
+        assert again == "duplicate"
+
+
+def test_sample_statement_does_not_order_by_random():
+    statement = sample_statement(
+        fields=["biology"],
+        eras=["newer", "unknown"],
+        band="rich",
+        probe=100,
+        wrap=False,
+    )
+    sql = str(statement.compile(dialect=postgresql.dialect())).lower()
+    assert "random()" not in sql
+    assert "sample_key" in sql
+    assert "order by" in sql
+
+
+def test_sample_indexed_row(tmp_path):
+    settings = _settings(tmp_path)
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        session.add(
+            CorpusPaper(
+                id="1",
+                doi="10.1000/only",
+                title="Only",
+                year=2020,
+                field="biology",
+                redistributable=True,
+                source="europepmc",
+                source_url="https://doi.org/10.1000/only",
+                has_tables=True,
+                has_supplementary=False,
+                has_statistics=True,
+                n_refs=2,
+                checkable=True,
+                rich=True,
+                priority=8,
+                status="indexed",
+                sample_key=50,
+                era="newer",
+                retracted=False,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+        found = sample_indexed(session, fields=["biology"], eras=["newer", "unknown"])
+        assert found is not None
+        assert found.doi == "10.1000/only"
+        missed = sample_indexed(session, fields=["physics"], eras=["newer", "unknown"])
+        assert missed is None
+
+
+def test_openalex_retraction_and_crossref_fallback():
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host or ""
+        if host == "api.openalex.org":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "https://openalex.org/W1",
+                            "doi": "https://doi.org/10.1000/known",
+                            "is_retracted": True,
+                            "publication_year": 2018,
+                            "ids": {"pmcid": "PMC55", "pmid": "https://pubmed.ncbi.nlm.nih.gov/55"},
+                            "topics": [{"display_name": "Molecular biology", "field": {"display_name": "Biology"}}],
+                        }
+                    ]
+                },
+            )
+        if host == "api.crossref.org":
+            return httpx.Response(
+                200,
+                json={"message": {"DOI": "10.1000/missing", "title": ["Retracted: something"], "update-to": [{"type": "retraction"}]}},
+            )
+        return httpx.Response(404)
+
+    http = PoliteClient("agents@publicpapers.io", client=httpx.Client(transport=httpx.MockTransport(handler)), pace=False)
+    known = _draft(1, doi="10.1000/known", pmcid=None, pmid=None, field="other")
+    missing = _draft(2, doi="10.1000/missing", field="other")
+    enrich_drafts(http, [known, missing], contact="agents@publicpapers.io")
+    assert known.retracted is True
+    assert known.pmcid == "PMC55"
+    assert known.pmid == "55"
+    assert known.field == "biology"
+    assert known.openalex_id == "https://openalex.org/W1"
+    assert missing.retracted is True
+
+
+def test_assignment_parses_corpus_on_first_open(client):
+    settings = client.app.state.settings
+    storage = corpus_storage(settings)
+    storage.put_bytes("corpus/xml/PMC4242.xml", ARTICLE, "application/xml")
+    now = utcnow()
+    session = client.app.state.Session()
+    session.add(
+        CorpusPaper(
+            id="corpus-4242",
+            pmcid="PMC4242",
+            doi="10.1000/example.assign",
+            title="Example study of a treated group",
+            year=2020,
+            field="biology",
+            license="CC BY 4.0",
+            license_code="cc-by",
+            redistributable=True,
+            source="europepmc",
+            source_url="https://europepmc.org/articles/PMC4242",
+            xml_url="https://www.ebi.ac.uk/europepmc/webservices/rest/PMC4242/fullTextXML",
+            xml_key="corpus/xml/PMC4242.xml",
+            has_tables=True,
+            has_supplementary=True,
+            has_statistics=True,
+            n_refs=1,
+            checkable=True,
+            rich=True,
+            priority=9,
+            status="indexed",
+            sample_key=10,
+            era="newer",
+            retracted=False,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    session.commit()
+    session.close()
+    headers = {
+        "Authorization": "Bearer dev:corpus-reader",
+        "X-Dev-Github-Created-At": "2018-01-01T00:00:00+00:00",
+        "X-Dev-Github-Id": "corpus-reader",
+    }
+    assert client.get("/api/me", headers=headers).status_code == 200
+    session = client.app.state.Session()
+    from publicpapers.models import Contributor
+
+    row = session.scalar(select(Contributor).where(Contributor.github_login == "corpus-reader"))
+    row.test_total = 3
+    row.test_correct = 3
+    session.commit()
+    session.close()
+    assigned = client.post("/api/assignments", headers=headers, json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert body["item"]["kind"] in {"statistic", "table", "reference"}
+    assert "Example study" not in body["item"]["text"]
+    session = client.app.state.Session()
+    stored = session.get(CorpusPaper, "corpus-4242")
+    assert stored.status == "parsed"
+    assert stored.paper_id
+    items = session.scalars(select(Item).where(Item.paper_id == stored.paper_id)).all()
+    assert items
+    session.close()
+
+
+def test_assignment_probe_on_one_million_rows(client):
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("synthetic 1M assignment probe runs on Postgres")
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS ix_corpus_sample_field"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_corpus_sample_any"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO corpus_papers (
+                  id, title, journal, year, field, license_code, redistributable,
+                  source, source_url, has_tables, has_supplementary, has_statistics,
+                  n_refs, checkable, rich, priority, status, sample_key, era,
+                  retracted, created_at, updated_at
+                )
+                SELECT
+                  lpad(i::text, 36, '0'),
+                  'Paper ' || i,
+                  'Journal',
+                  1990 + (i % 40),
+                  (ARRAY['biology','medicine','chemistry','physics','math','psychology','social_science','other'])[1 + (i % 8)],
+                  'cc-by',
+                  true,
+                  'europepmc',
+                  'https://europepmc.org/articles/PMC' || i,
+                  (i % 2 = 0),
+                  (i % 5 = 0),
+                  (i % 3 = 0),
+                  (i % 17),
+                  (i % 2 = 0 OR i % 5 = 0 OR i % 3 = 0 OR (i % 17) > 0),
+                  (i % 2 = 0 OR i % 3 = 0),
+                  0,
+                  'indexed',
+                  mod((i::bigint * 1103515245 + 12345), 2147483647)::integer,
+                  CASE WHEN (1990 + (i % 40)) < 2015 THEN 'older' ELSE 'newer' END,
+                  false,
+                  NOW(),
+                  NOW()
+                FROM generate_series(1, 1000000) AS s(i)
+                """
+            )
+        )
+        for statement in _INDEXES:
+            if "corpus_papers" in statement:
+                conn.execute(text(statement))
+        conn.execute(text("ANALYZE corpus_papers"))
+    statement = sample_statement(
+        fields=["biology"],
+        eras=["newer", "unknown"],
+        band="rich",
+        probe=100,
+        wrap=False,
+    )
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    with engine.connect() as conn:
+        plan_rows = conn.execute(text("EXPLAIN " + sql)).all()
+    plan = "\n".join(row[0] for row in plan_rows)
+    assert "Seq Scan on corpus_papers" not in plan, plan
+    assert "ix_corpus_sample" in plan, plan
+    session = client.app.state.Session()
+    try:
+        for _ in range(2):
+            assert sample_indexed(session, fields=["biology"], eras=["newer", "unknown"]) is not None
+        samples = []
+        for _ in range(11):
+            started = time.perf_counter()
+            row = sample_indexed(session, fields=["biology"], eras=["newer", "unknown"])
+            samples.append(time.perf_counter() - started)
+            assert row is not None
+            assert row.field == "biology"
+        samples.sort()
+        median = samples[len(samples) // 2]
+        assert median < 1.0, f"median {median:.3f}s plan:\n{plan}"
+    finally:
+        session.close()

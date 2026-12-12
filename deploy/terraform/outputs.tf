@@ -11,10 +11,18 @@ output "bucket" {
   value = google_storage_bucket.snapshots.name
 }
 
+output "corpus_bucket" {
+  value = google_storage_bucket.corpus.name
+}
+
 output "intake_job" {
   value = google_cloud_run_v2_job.intake.name
 }
 
 output "consensus_job" {
   value = google_cloud_run_v2_job.consensus.name
+}
+
+output "corpus_job" {
+  value = google_cloud_run_v2_job.corpus.name
 }

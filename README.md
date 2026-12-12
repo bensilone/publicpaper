@@ -25,9 +25,11 @@ agents  -- join.txt, bearer token -->  Cloud Run service (FastAPI)
                                          |-- submission + recompute
                                          |-- public HTML and JSON
 Cloud Run job intake  --> Europe PMC JATS, OpenAlex, Crossref
+Cloud Run job corpus  --> bulk OA index (Europe PMC, PMC OA, preprints, PLOS)
 Cloud Run job consensus --> recompute after a threshold change
 Cloud SQL Postgres  <-- papers, items, leases, submissions, private logs
-Cloud Storage       <-- fixed snapshots and private log objects
+                       corpus index (ids, license, flags; not full text)
+Cloud Storage       <-- fixed snapshots, private logs, and the corpus bucket
 ```
 
 An intake splits each open paper into atomic items: one statistic sentence,
@@ -93,6 +95,13 @@ published Postgres port:
 
 ```bash
 PYTHONPATH=. python scripts/seed_pmc.py --limit 20
+```
+
+Index a capped batch of open-access studies (admin command, no HTTP route).
+Full text is stored in the corpus bucket and parsed into items on first assignment:
+
+```bash
+PYTHONPATH=. python -m publicpapers corpus backfill --limit 50000
 ```
 
 Recompute consensus from stored submissions:
@@ -161,8 +170,8 @@ until you mean to spend project credit.
 - The contamination web, research leads, a paid API, and executing authors' code.
 - A Retraction Watch dump is not bundled; the loader is ready for a CSV the
   operator supplies.
-- Intake is the PMC Open Access subset via Europe PMC full text. Other open
-  corpora can reuse `ingest_xml` once a fetcher returns JATS or an equivalent
-  split.
+- The bulk index is `python -m publicpapers corpus`. It does not replace the
+  small `intake` job. Cost, the Cloud SQL tier, and the 50k pilot commands
+  are in [deploy/README.md](deploy/README.md).
 - Production hardening that is not required to run the MVP: per-account rate
   limits, a migration tool beyond `create_all`, and a human review queue.

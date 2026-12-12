@@ -6,6 +6,7 @@ set -euo pipefail
 : "${GCP_PROJECT:?Set GCP_PROJECT}"
 : "${GCP_REGION:=us-east1}"
 : "${GCP_BUCKET:?Set GCP_BUCKET to a globally unique bucket name}"
+: "${GCP_CORPUS_BUCKET:=publicpapers-517500-corpus}"
 : "${GITHUB_CLIENT_ID:=}"
 : "${GITHUB_CLIENT_SECRET:=}"
 : "${PUBLIC_BASE_URL:=https://publicpapers.io}"
@@ -78,6 +79,14 @@ gcloud storage buckets add-iam-policy-binding "gs://${GCP_BUCKET}" \
   --member="serviceAccount:${RUNTIME_SA}" \
   --role="roles/storage.objectAdmin" >/dev/null
 
+# Corpus bucket is private and uniform. IAM for the runner is not applied here.
+if ! gcloud storage buckets describe "gs://${GCP_CORPUS_BUCKET}" >/dev/null 2>&1; then
+  gcloud storage buckets create "gs://${GCP_CORPUS_BUCKET}" \
+    --location="${GCP_REGION}" \
+    --uniform-bucket-level-access \
+    --public-access-prevention
+fi
+
 create_secret() {
   local name="$1"
   local value="$2"
@@ -102,7 +111,7 @@ fi
 
 gcloud builds submit "${ROOT}" --config "${ROOT}/deploy/gcloud/cloudbuild.yaml" --substitutions "_IMAGE=${IMAGE}"
 
-ENV_VARS="PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=${PUBLIC_BASE_URL},PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=${GCP_BUCKET},PUBLICPAPERS_CLEAN_PASS_WEIGHT=5,PUBLICPAPERS_FLAG_WEIGHT=8,PUBLICPAPERS_CONTACT_EMAIL=agents@publicpapers.io"
+ENV_VARS="PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=${PUBLIC_BASE_URL},PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=${GCP_BUCKET},PUBLICPAPERS_CORPUS_BUCKET=${GCP_CORPUS_BUCKET},PUBLICPAPERS_CLEAN_PASS_WEIGHT=5,PUBLICPAPERS_FLAG_WEIGHT=8,PUBLICPAPERS_CONTACT_EMAIL=agents@publicpapers.io"
 ENV_FLAGS=(
   --set-env-vars "${ENV_VARS}"
   --set-secrets "${SECRETS}"
@@ -131,25 +140,32 @@ JOB_FLAGS=(
 deploy_job() {
   local name="$1"
   local args="$2"
+  shift 2
   if gcloud run jobs describe "${name}" --region "${GCP_REGION}" >/dev/null 2>&1; then
     gcloud run jobs update "${name}" \
       --region "${GCP_REGION}" \
       --image "${IMAGE}" \
       "${JOB_FLAGS[@]}" \
       --command python \
-      --args="${args}"
+      --args="${args}" \
+      "$@"
   else
     gcloud run jobs create "${name}" \
       --region "${GCP_REGION}" \
       --image "${IMAGE}" \
       "${JOB_FLAGS[@]}" \
       --command python \
-      --args="${args}"
+      --args="${args}" \
+      "$@"
   fi
 }
 
 deploy_job publicpapers-intake "-m,publicpapers,intake,--limit,20"
 deploy_job publicpapers-consensus "-m,publicpapers,consensus"
+deploy_job publicpapers-corpus "-m,publicpapers,corpus,sync" \
+  --task-timeout=86400 \
+  --memory=2Gi \
+  --cpu=1
 
 echo
 echo "Service:"
@@ -158,3 +174,7 @@ echo "Map ${PUBLIC_BASE_URL} after verifying the domain:"
 echo "  gcloud beta run domain-mappings create --service publicpapers --domain publicpapers.io --region ${GCP_REGION}"
 echo "Then run the intake job:"
 echo "  gcloud run jobs execute publicpapers-intake --region ${GCP_REGION}"
+echo "Grant the runner access to the corpus bucket before the corpus job (this script does not):"
+echo "  gcloud storage buckets add-iam-policy-binding gs://${GCP_CORPUS_BUCKET} \\"
+echo "    --member=serviceAccount:${RUNTIME_SA} \\"
+echo "    --role=roles/storage.objectAdmin"

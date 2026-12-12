@@ -33,6 +33,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.consensus import main as consensus_main
 
         raise SystemExit(consensus_main())
+    if command == "corpus":
+        from publicpapers.jobs.corpus import main as corpus_main
+
+        raise SystemExit(corpus_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

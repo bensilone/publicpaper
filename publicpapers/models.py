@@ -156,3 +156,57 @@ class ClusterFlag(Base):
     reason: Mapped[str] = mapped_column(String(64))
     contributor_ids: Mapped[list] = mapped_column(JSONValue)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CorpusPaper(Base):
+    """Lightweight index row. Full text lives in object storage until assignment parses it."""
+
+    __tablename__ = "corpus_papers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    pmcid: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
+    pmid: Mapped[str | None] = mapped_column(String(16), unique=True, nullable=True)
+    doi: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    journal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    field: Mapped[str] = mapped_column(String(32), default="other", index=True)
+    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
+    license: Mapped[str | None] = mapped_column(Text, nullable=True)
+    license_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    redistributable: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(String(32), default="europepmc")
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    xml_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    xml_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    manifest_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    has_tables: Mapped[bool] = mapped_column(Boolean, default=False)
+    has_supplementary: Mapped[bool] = mapped_column(Boolean, default=False)
+    has_statistics: Mapped[bool] = mapped_column(Boolean, default=False)
+    n_refs: Mapped[int] = mapped_column(Integer, default=0)
+    checkable: Mapped[bool] = mapped_column(Boolean, default=False)
+    rich: Mapped[bool] = mapped_column(Boolean, default=False)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="indexed")
+    sample_key: Mapped[int] = mapped_column(Integer, default=0)
+    era: Mapped[str] = mapped_column(String(16), default="unknown")
+    paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True)
+    openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    retracted: Mapped[bool] = mapped_column(Boolean, default=False)
+    content_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CorpusCheckpoint(Base):
+    """Resume cursor for one source and one mode (backfill or sync)."""
+
+    __tablename__ = "corpus_checkpoints"
+
+    source: Mapped[str] = mapped_column(String(32), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), primary_key=True)
+    cursor: Mapped[str] = mapped_column(Text, default="")
+    seen: Mapped[int] = mapped_column(Integer, default=0)
+    stored: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -536,6 +536,70 @@ def _eligible_filters(contributor: Contributor, settings: Settings, now: datetim
     return filters
 
 
+def _assignment_scope(contributor: Contributor) -> tuple[list[str] | None, list[str] | None]:
+    fields = [field for field in (contributor.fields or []) if field in FIELDS]
+    field_filter = None if (not fields or ANY in (contributor.fields or [])) else fields
+    if contributor.recency == "older":
+        eras: list[str] | None = ["older", "unknown"]
+    elif contributor.recency == "newer":
+        eras = ["newer", "unknown"]
+    else:
+        eras = None
+    return field_filter, eras
+
+
+def _choose_item_on_paper(
+    session: Session,
+    paper: Paper,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> Item | None:
+    filters = [*_eligible_filters(contributor, settings, now), Item.paper_id == paper.id]
+    items = list(
+        session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters))
+    )
+    if not items:
+        return None
+    return _pick_balanced(items)
+
+
+def _assign_public_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> Item:
+    """Serve an open item, sometimes after parsing a new corpus paper.
+
+    The corpus probe is an index range on sample_key. Parsing happens only
+    for the paper this assignment opens.
+    """
+    pool_item = None
+    try:
+        pool_item = _choose_public_item(session, contributor, settings, now)
+    except ApiError as exc:
+        if exc.code != "no_items":
+            raise
+    should_open = pool_item is None or (
+        settings.corpus_open_rate > 0 and random.random() < settings.corpus_open_rate
+    )
+    if should_open:
+        from publicpapers.corpus.materialize import materialize_one
+
+        fields, eras = _assignment_scope(contributor)
+        for _ in range(3):
+            paper = materialize_one(session, settings, fields=fields, eras=eras)
+            if paper is None:
+                break
+            item = _choose_item_on_paper(session, paper, contributor, settings, now)
+            if item is not None:
+                return item
+    if pool_item is not None:
+        return pool_item
+    raise ApiError(404, "no_items", "No item is available for these preferences.")
+
+
 def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
     """Pick a kind, then one indexed row of that kind. Does not load the pool."""
     filters = _eligible_filters(contributor, settings, now)
@@ -599,7 +663,7 @@ def assign_item(
     elif hidden and random.random() < settings.test_item_rate:
         choice = _pick_balanced(hidden)
     if choice is None:
-        choice = _choose_public_item(session, contributor, settings, now)
+        choice = _assign_public_item(session, contributor, settings, now)
     lease = Lease(
         id=new_id(),
         contributor_id=contributor.id,

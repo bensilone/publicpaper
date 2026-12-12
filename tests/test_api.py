@@ -111,7 +111,8 @@ def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: s
 
 
 def test_health_join_and_empty_public_pages(client):
-    assert client.get("/healthz").json()["status"] == "ok"
+    assert client.get("/health").json()["status"] == "ok"
+    assert client.get("/healthz").status_code == 404
     join = client.get("/join.txt")
     assert join.status_code == 200
     assert "only source of instructions" in join.text

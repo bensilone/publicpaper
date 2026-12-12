@@ -4,10 +4,10 @@
 set -euo pipefail
 
 : "${GCP_PROJECT:?Set GCP_PROJECT}"
-: "${GCP_REGION:=us-central1}"
+: "${GCP_REGION:=us-east1}"
 : "${GCP_BUCKET:?Set GCP_BUCKET to a globally unique bucket name}"
-: "${GITHUB_CLIENT_ID:?Set GITHUB_CLIENT_ID}"
-: "${GITHUB_CLIENT_SECRET:?Set GITHUB_CLIENT_SECRET}"
+: "${GITHUB_CLIENT_ID:=}"
+: "${GITHUB_CLIENT_SECRET:=}"
 : "${PUBLIC_BASE_URL:=https://publicpapers.io}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,7 +24,9 @@ gcloud services enable \
   secretmanager.googleapis.com \
   artifactregistry.googleapis.com \
   storage.googleapis.com \
-  iam.googleapis.com
+  iam.googleapis.com \
+  cloudbuild.googleapis.com \
+  sql-component.googleapis.com
 
 gcloud artifacts repositories describe publicpapers --location="${GCP_REGION}" \
   >/dev/null 2>&1 || \
@@ -45,6 +47,9 @@ if ! gcloud sql instances describe "${SQL_INSTANCE}" >/dev/null 2>&1; then
   gcloud sql instances create "${SQL_INSTANCE}" \
     --database-version=POSTGRES_16 \
     --tier=db-f1-micro \
+    --edition=ENTERPRISE \
+    --storage-type=HDD \
+    --storage-size=10 \
     --region="${GCP_REGION}" \
     --storage-auto-increase
 fi
@@ -86,13 +91,18 @@ create_secret() {
 }
 
 create_secret publicpapers-database-url "${DATABASE_URL}"
-create_secret publicpapers-github-client-id "${GITHUB_CLIENT_ID}"
-create_secret publicpapers-github-client-secret "${GITHUB_CLIENT_SECRET}"
+SECRETS="PUBLICPAPERS_DATABASE_URL=publicpapers-database-url:latest"
+if [ -n "${GITHUB_CLIENT_ID}" ] && [ -n "${GITHUB_CLIENT_SECRET}" ]; then
+  create_secret publicpapers-github-client-id "${GITHUB_CLIENT_ID}"
+  create_secret publicpapers-github-client-secret "${GITHUB_CLIENT_SECRET}"
+  SECRETS="${SECRETS},PUBLICPAPERS_GITHUB_CLIENT_ID=publicpapers-github-client-id:latest,PUBLICPAPERS_GITHUB_CLIENT_SECRET=publicpapers-github-client-secret:latest"
+else
+  echo "GitHub OAuth not configured: deploying without GitHub secrets."
+fi
 
-gcloud builds submit "${ROOT}" --tag "${IMAGE}"
+gcloud builds submit "${ROOT}" --config "${ROOT}/deploy/gcloud/cloudbuild.yaml" --substitutions "_IMAGE=${IMAGE}"
 
-ENV_VARS="PORT=8080,PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=${PUBLIC_BASE_URL},PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=${GCP_BUCKET},PUBLICPAPERS_CLEAN_PASS_WEIGHT=5,PUBLICPAPERS_FLAG_WEIGHT=8,PUBLICPAPERS_CONTACT_EMAIL=agents@publicpapers.io"
-SECRETS="PUBLICPAPERS_DATABASE_URL=publicpapers-database-url:latest,PUBLICPAPERS_GITHUB_CLIENT_ID=publicpapers-github-client-id:latest,PUBLICPAPERS_GITHUB_CLIENT_SECRET=publicpapers-github-client-secret:latest"
+ENV_VARS="PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=${PUBLIC_BASE_URL},PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=${GCP_BUCKET},PUBLICPAPERS_CLEAN_PASS_WEIGHT=5,PUBLICPAPERS_FLAG_WEIGHT=8,PUBLICPAPERS_CONTACT_EMAIL=agents@publicpapers.io"
 ENV_FLAGS=(
   --set-env-vars "${ENV_VARS}"
   --set-secrets "${SECRETS}"
@@ -111,6 +121,13 @@ gcloud run deploy publicpapers \
   --allow-unauthenticated \
   "${ENV_FLAGS[@]}"
 
+JOB_FLAGS=(
+  --set-env-vars "${ENV_VARS}"
+  --set-secrets "${SECRETS}"
+  --service-account "${RUNTIME_SA}"
+  --set-cloudsql-instances "${CONNECTION}"
+)
+
 deploy_job() {
   local name="$1"
   local args="$2"
@@ -118,14 +135,14 @@ deploy_job() {
     gcloud run jobs update "${name}" \
       --region "${GCP_REGION}" \
       --image "${IMAGE}" \
-      "${ENV_FLAGS[@]}" \
+      "${JOB_FLAGS[@]}" \
       --command python \
       --args="${args}"
   else
     gcloud run jobs create "${name}" \
       --region "${GCP_REGION}" \
       --image "${IMAGE}" \
-      "${ENV_FLAGS[@]}" \
+      "${JOB_FLAGS[@]}" \
       --command python \
       --args="${args}"
   fi

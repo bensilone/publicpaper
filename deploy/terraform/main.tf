@@ -10,6 +10,8 @@ resource "google_project_service" "required" {
     "artifactregistry.googleapis.com",
     "storage.googleapis.com",
     "iam.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "sql-component.googleapis.com",
   ])
   service            = each.value
   disable_on_destroy = false
@@ -34,8 +36,11 @@ resource "google_sql_database_instance" "postgres" {
   depends_on          = [google_project_service.required]
 
   settings {
-    tier    = var.db_tier
-    edition = "ENTERPRISE"
+    tier              = var.db_tier
+    edition           = "ENTERPRISE"
+    disk_type         = "PD_HDD"
+    disk_size         = 10
+    disk_autoresize   = true
 
     ip_configuration {
       ipv4_enabled = true
@@ -85,6 +90,7 @@ resource "google_secret_manager_secret_version" "database_url" {
 }
 
 resource "google_secret_manager_secret" "github_client_id" {
+  count      = local.github_oauth_configured ? 1 : 0
   secret_id  = "publicpapers-github-client-id"
   depends_on = [google_project_service.required]
   replication {
@@ -93,11 +99,13 @@ resource "google_secret_manager_secret" "github_client_id" {
 }
 
 resource "google_secret_manager_secret_version" "github_client_id" {
-  secret      = google_secret_manager_secret.github_client_id.id
+  count       = local.github_oauth_configured ? 1 : 0
+  secret      = google_secret_manager_secret.github_client_id[0].id
   secret_data = var.github_client_id
 }
 
 resource "google_secret_manager_secret" "github_client_secret" {
+  count      = local.github_oauth_configured ? 1 : 0
   secret_id  = "publicpapers-github-client-secret"
   depends_on = [google_project_service.required]
   replication {
@@ -106,7 +114,8 @@ resource "google_secret_manager_secret" "github_client_secret" {
 }
 
 resource "google_secret_manager_secret_version" "github_client_secret" {
-  secret      = google_secret_manager_secret.github_client_secret.id
+  count       = local.github_oauth_configured ? 1 : 0
+  secret      = google_secret_manager_secret.github_client_secret[0].id
   secret_data = var.github_client_secret
 }
 
@@ -117,13 +126,15 @@ resource "google_secret_manager_secret_iam_member" "database_url" {
 }
 
 resource "google_secret_manager_secret_iam_member" "github_client_id" {
-  secret_id = google_secret_manager_secret.github_client_id.id
+  count     = local.github_oauth_configured ? 1 : 0
+  secret_id = google_secret_manager_secret.github_client_id[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.runner.email}"
 }
 
 resource "google_secret_manager_secret_iam_member" "github_client_secret" {
-  secret_id = google_secret_manager_secret.github_client_secret.id
+  count     = local.github_oauth_configured ? 1 : 0
+  secret_id = google_secret_manager_secret.github_client_secret[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.runner.email}"
 }
@@ -141,8 +152,8 @@ resource "google_storage_bucket_iam_member" "snapshots" {
 }
 
 locals {
+  github_oauth_configured = var.github_client_id != "" && var.github_client_secret != ""
   run_env = [
-    { name = "PORT", value = "8080" },
     { name = "PUBLICPAPERS_DEV_AUTH", value = "0" },
     { name = "PUBLICPAPERS_PUBLIC_BASE_URL", value = var.domain },
     { name = "PUBLICPAPERS_STORAGE_BACKEND", value = "gcs" },
@@ -198,21 +209,27 @@ resource "google_cloud_run_v2_service" "api" {
           }
         }
       }
-      env {
-        name = "PUBLICPAPERS_GITHUB_CLIENT_ID"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.github_client_id.secret_id
-            version = "latest"
+      dynamic "env" {
+        for_each = local.github_oauth_configured ? [1] : []
+        content {
+          name = "PUBLICPAPERS_GITHUB_CLIENT_ID"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.github_client_id[0].secret_id
+              version = "latest"
+            }
           }
         }
       }
-      env {
-        name = "PUBLICPAPERS_GITHUB_CLIENT_SECRET"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.github_client_secret.secret_id
-            version = "latest"
+      dynamic "env" {
+        for_each = local.github_oauth_configured ? [1] : []
+        content {
+          name = "PUBLICPAPERS_GITHUB_CLIENT_SECRET"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.github_client_secret[0].secret_id
+              version = "latest"
+            }
           }
         }
       }
@@ -222,7 +239,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
       startup_probe {
         http_get {
-          path = "/healthz"
+          path = "/health"
         }
       }
     }

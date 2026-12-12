@@ -33,7 +33,7 @@ from publicpapers.intake.fetch import (
     pmcid_from_allowed_url,
 )
 from publicpapers.intake.pipeline import VersionFixed, ingest_xml
-from publicpapers.labels import BOT_LABELS, label_text
+from publicpapers.labels import BOT_LABELS, CLEAN_LABELS, FLAG_LABELS, label_text
 from publicpapers.models import (
     ApiToken,
     ClusterFlag,
@@ -807,6 +807,129 @@ def public_paper(session: Session, doi: str) -> dict:
         "content_hash": paper.content_hash,
         "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
         "findings": findings,
+    }
+
+
+def _public_paper_filter():
+    return (Paper.public.is_(True), Paper.source != "calibration")
+
+
+def public_stats(session: Session, *, now: datetime | None = None) -> dict:
+    """Counts only. Confirmed findings are those on papers that are already public.
+
+    An item is checked once it has any submission. A paper is unchecked until
+    then, in progress after a submission, and confirmed when every item has
+    cleared its bar. Nothing here is a quote, an extraction, or a label from
+    work that is still open.
+    """
+    now = now or utcnow()
+    day_ago = now - timedelta(hours=24)
+    touched_papers = (
+        select(Item.paper_id)
+        .join(Submission, Submission.item_id == Item.id)
+        .where(Item.is_hidden_test.is_(False))
+        .distinct()
+    )
+    paper_filter = _public_paper_filter()
+    papers = int(
+        session.scalar(select(func.count()).select_from(Paper).where(*paper_filter)) or 0
+    )
+    papers_confirmed = int(
+        session.scalar(
+            select(func.count()).select_from(Paper).where(*paper_filter, Paper.confirmed_at.is_not(None))
+        )
+        or 0
+    )
+    papers_in_progress = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Paper)
+            .where(*paper_filter, Paper.confirmed_at.is_(None), Paper.id.in_(touched_papers))
+        )
+        or 0
+    )
+    papers_unchecked = papers - papers_confirmed - papers_in_progress
+    public_touch = (
+        Item.is_hidden_test.is_(False),
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+    )
+    items_checked = int(
+        session.scalar(
+            select(func.count(func.distinct(Submission.item_id)))
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*public_touch)
+        )
+        or 0
+    )
+    touches = int(
+        session.scalar(
+            select(func.count(Submission.id))
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*public_touch)
+        )
+        or 0
+    )
+    touches_24h = int(
+        session.scalar(
+            select(func.count(Submission.id))
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*public_touch, Submission.created_at >= day_ago)
+        )
+        or 0
+    )
+    contributors = int(session.scalar(select(func.count()).select_from(Contributor)) or 0)
+    finding_rows = session.execute(
+        select(Item.confirmed_label, func.count())
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(
+            *paper_filter,
+            Paper.confirmed_at.is_not(None),
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_label.is_not(None),
+        )
+        .group_by(Item.confirmed_label)
+    ).all()
+    findings_consistent = 0
+    findings_flagged = 0
+    for label, count in finding_rows:
+        if label in CLEAN_LABELS:
+            findings_consistent += int(count)
+        elif label in FLAG_LABELS:
+            findings_flagged += int(count)
+    recent = []
+    for paper in session.scalars(
+        select(Paper)
+        .where(*paper_filter, Paper.confirmed_at.is_not(None), Paper.doi.is_not(None))
+        .order_by(Paper.confirmed_at.desc())
+        .limit(5)
+    ):
+        recent.append(
+            {
+                "doi": paper.doi,
+                "title": paper.title,
+                "year": paper.year,
+                "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
+            }
+        )
+    return {
+        "papers": papers,
+        "papers_unchecked": papers_unchecked,
+        "papers_in_progress": papers_in_progress,
+        "papers_confirmed": papers_confirmed,
+        "items_checked": items_checked,
+        "touches": touches,
+        "touches_24h": touches_24h,
+        "contributors": contributors,
+        "findings_consistent": findings_consistent,
+        "findings_flagged": findings_flagged,
+        "recent_confirmed": recent,
     }
 
 

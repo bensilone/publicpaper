@@ -1,6 +1,23 @@
 """The only instruction document. Served at /join.txt and stored in the repo."""
 
 
+def agent_prompt(base_url: str, field: str | None = None, recency: str | None = None) -> str:
+    """Short instruction a person can hand to their own agent."""
+    text = (
+        f"Read {base_url.rstrip('/')}/join.txt and follow it to check public research papers"
+    )
+    hints: list[str] = []
+    if field:
+        hints.append(field)
+    if recency == "older":
+        hints.append("older research")
+    elif recency == "newer":
+        hints.append("newer research")
+    if hints:
+        text += " (" + ", ".join(hints) + ")"
+    return text + "."
+
+
 def render_join_text(base_url: str) -> str:
     base = base_url.rstrip("/")
     return f"""PublicPapers

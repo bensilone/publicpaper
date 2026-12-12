@@ -56,8 +56,11 @@ def accept_draft(
     content_hash = None
     if draft.redistributable and draft.xml:
         xml_key = f"corpus/xml/{name}.xml"
-        storage.put_bytes(xml_key, draft.xml, "application/xml")
         content_hash = "sha256:" + hashlib.sha256(draft.xml).hexdigest()
+        storage.put_bytes(xml_key, draft.xml, "application/xml")
+        # Drop the bytes as soon as the object is stored. The batch must not
+        # keep every article until the commit.
+        draft.xml = None
     manifest_key = None
     if draft.manifest:
         manifest_key = f"corpus/manifest/{name}.json"

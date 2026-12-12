@@ -326,8 +326,8 @@ resource "google_cloud_run_v2_job" "corpus" {
       }
       containers {
         image   = var.image
-        command = ["python", "-m", "publicpapers"]
-        args    = ["corpus", "sync"]
+        command = ["python"]
+        args    = ["-m", "publicpapers", "corpus", "sync"]
         resources {
           limits = {
             cpu    = "1"

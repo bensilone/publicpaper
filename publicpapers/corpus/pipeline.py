@@ -70,6 +70,8 @@ def run_source(
             if outcome == "stored":
                 stored_run += 1
                 stored_total += 1
+            draft.xml = None
+        drafts.clear()
         cursor = next_cursor
         save_checkpoint(
             session,

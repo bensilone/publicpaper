@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import gzip
+import io
+import tarfile
 import time
+import tracemalloc
 from datetime import datetime, timezone
 
 import httpx
@@ -14,7 +17,7 @@ from sqlalchemy.dialects import postgresql
 from publicpapers.config import Settings
 from publicpapers.corpus.checkpoint import load_checkpoint
 from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid, same_study
-from publicpapers.corpus.http import PoliteClient
+from publicpapers.corpus.http import PoliteClient, _ChunkReader
 from publicpapers.corpus.license import classify_license
 from publicpapers.corpus.materialize import corpus_storage
 from publicpapers.corpus.metadata import enrich_drafts
@@ -23,6 +26,7 @@ from publicpapers.corpus.parse import (
     draft_from_biorxiv,
     draft_from_plos,
     draft_from_pmc_metadata,
+    iter_archive_members,
     iter_article_xml,
     parse_inventory_csv,
     parse_list_objects,
@@ -35,6 +39,7 @@ from publicpapers.corpus.parse import (
 from publicpapers.corpus.pipeline import run_source
 from publicpapers.corpus.records import CorpusDraft
 from publicpapers.corpus.sample import sample_indexed, sample_statement
+from publicpapers.corpus.sources import iter_limited_batches
 from publicpapers.corpus.store import accept_draft
 from publicpapers.db import _INDEXES, init_db, make_engine, make_session_factory
 from publicpapers.models import CorpusPaper, Item
@@ -609,3 +614,88 @@ def test_assignment_probe_on_one_million_rows(client):
         assert median < 1.0, f"median {median:.3f}s plan:\n{plan}"
     finally:
         session.close()
+
+
+class _Blob:
+    def __init__(self, xml: bytes):
+        self.xml = xml
+
+
+def test_archive_checkpoint_moves_inside_the_file():
+    blobs = [b"<article/>"] * 5
+    steps = list(
+        iter_limited_batches(
+            iter(blobs),
+            start_index=2,
+            batch_size=2,
+            build=lambda xml: _Blob(xml),
+        )
+    )
+    assert [seen for seen, _batch in steps] == [4, 5]
+    assert sum(len(batch) for _seen, batch in steps) == 3
+    resumed = list(
+        iter_limited_batches(
+            iter(blobs),
+            start_index=4,
+            batch_size=2,
+            build=lambda xml: _Blob(xml),
+        )
+    )
+    assert sum(len(batch) for _seen, batch in resumed) == 1
+    assert resumed[-1][0] == 5
+
+
+def test_large_archive_streams_under_a_memory_bound(tmp_path):
+    """A multi-megabyte Europe PMC-style gzip must not be resident all at once."""
+    path = tmp_path / "PMC9000000_PMC9000030.xml.gz"
+    pad = 400_000
+    count = 30
+    with gzip.open(path, "wb") as handle:
+        handle.write(b"<pmc-articleset>")
+        for index in range(count):
+            handle.write(b"<article><front><article-title>T%d</article-title></front><body><p>" % index)
+            handle.write(b"A" * pad)
+            handle.write(b"</p></body></article>")
+        handle.write(b"</pmc-articleset>")
+    uncompressed = count * pad
+    assert uncompressed > 10_000_000
+
+    def chunks():
+        with path.open("rb") as raw:
+            while True:
+                block = raw.read(8 * 1024)
+                if not block:
+                    break
+                yield block
+
+    tracemalloc.start()
+    seen = 0
+    try:
+        for xml in iter_archive_members(_ChunkReader(chunks()), path.name):
+            seen += 1
+            assert len(xml) < pad + 2_000
+            del xml
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert seen == count
+    # One article plus the parser, not the 12 MB of article text.
+    assert peak < 8_000_000, peak
+
+
+def test_tar_gz_streams_one_xml_member():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, data in (
+            ("a.xml", b"<article><front><article-title>A</article-title></front></article>"),
+            ("skip.pdf", b"%PDF" + b"x" * 50_000),
+            ("c.nxml", b"<article><front><article-title>C</article-title></front></article>"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    buffer.seek(0)
+    members = list(iter_archive_members(buffer, "oa_package.tar.gz"))
+    assert len(members) == 2
+    assert b">A<" in members[0]
+    assert b">C<" in members[1]

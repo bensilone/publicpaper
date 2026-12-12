@@ -157,9 +157,12 @@ reads an `OriginalPaperDOI` column. The file is not fetched by this repo.
 ## Corpus index
 
 `publicpapers-corpus` is an admin Cloud Run job. It is not an HTTP route.
-The default args are `corpus sync` (a small daily incremental pass). A
-backfill is resumable: each execution stores at most `--limit` new rows and
-the next execution continues from `corpus_checkpoints`.
+The container command is `python`. The default args are
+`-m,publicpapers,corpus,sync` (a small daily incremental pass). A backfill
+is resumable: each execution stores at most `--limit` new rows and the next
+execution continues from `corpus_checkpoints`, including the article offset
+inside a Europe PMC archive. Archives are streamed one article or tar
+member at a time; the job does not read a whole `.xml.gz` into memory.
 
 The Postgres table `corpus_papers` holds ids, title, journal, year, field,
 license, source URL, and flags (`has_tables`, `has_supplementary`, `n_refs`).
@@ -198,7 +201,7 @@ gcloud storage buckets add-iam-policy-binding gs://publicpapers-517500-corpus \
 gcloud run jobs update publicpapers-corpus \
   --project publicpapers-517500 \
   --region us-east1 \
-  --args="corpus,backfill,--limit,50000"
+  --args="-m,publicpapers,corpus,backfill,--limit,50000"
 
 gcloud run jobs execute publicpapers-corpus \
   --project publicpapers-517500 \
@@ -208,7 +211,7 @@ gcloud run jobs execute publicpapers-corpus \
 gcloud run jobs update publicpapers-corpus \
   --project publicpapers-517500 \
   --region us-east1 \
-  --args="corpus,sync"
+  --args="-m,publicpapers,corpus,sync"
 ```
 
 The IAM binding is not applied by Terraform or `deploy.sh`. Run it yourself.
@@ -222,11 +225,12 @@ already stored. One source at a time:
 gcloud run jobs update publicpapers-corpus \
   --project publicpapers-517500 \
   --region us-east1 \
-  --args="corpus,backfill,--limit,50000,--source,biorxiv"
+  --args="-m,publicpapers,corpus,backfill,--limit,50000,--source,biorxiv"
 ```
 
-A daily sync is the job's default args (`corpus sync`, cap 5000 new rows per
-source). Creating a Cloud Scheduler trigger is a separate IAM change and is
+A daily sync is the job's default args (`-m publicpapers corpus sync`, cap
+5000 new rows per source). Creating a Cloud Scheduler trigger is a separate
+IAM change and is
 not done here. After the pilot, execute the job on a schedule only if you
 want that trigger.
 

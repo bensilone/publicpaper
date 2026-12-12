@@ -26,6 +26,22 @@ def load_checkpoint(session: Session, source: str, mode: str) -> CorpusCheckpoin
     return row
 
 
+def clear_checkpoint(session: Session, source: str, mode: str) -> bool:
+    """Drop the resume cursor. Stored-row counts are left as they are.
+
+    Returns True when a row was cleared. Inserts stay idempotent, so the next
+    backfill can walk archives that a bad parser skipped.
+    """
+    row = session.get(CorpusCheckpoint, (source, mode))
+    if row is None:
+        return False
+    row.cursor = ""
+    row.seen = 0
+    row.updated_at = datetime.now(timezone.utc)
+    session.flush()
+    return True
+
+
 def save_checkpoint(
     session: Session,
     source: str,

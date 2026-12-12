@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import os
 import tarfile
 import time
 import tracemalloc
@@ -15,7 +16,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
 
 from publicpapers.config import Settings
-from publicpapers.corpus.checkpoint import load_checkpoint
+from publicpapers.corpus.checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
 from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid, same_study
 from publicpapers.corpus.http import PoliteClient, _ChunkReader
 from publicpapers.corpus.license import classify_license
@@ -39,7 +40,12 @@ from publicpapers.corpus.parse import (
 from publicpapers.corpus.pipeline import run_source
 from publicpapers.corpus.records import CorpusDraft
 from publicpapers.corpus.sample import sample_indexed, sample_statement
-from publicpapers.corpus.sources import iter_limited_batches
+from publicpapers.corpus.sources import (
+    ArchiveParseMiss,
+    EuropePmcBackfill,
+    archive_may_finish,
+    iter_limited_batches,
+)
 from publicpapers.corpus.store import accept_draft
 from publicpapers.db import _INDEXES, init_db, make_engine, make_session_factory
 from publicpapers.models import CorpusPaper, Item
@@ -209,6 +215,31 @@ def test_oa_listing_cursor_and_articleset():
     assert len(articles) == 2
     assert b"One" in articles[0]
     assert b"Two" in articles[1]
+
+
+def test_articles_root_yields_each_child(capsys):
+    payload = b"""<?xml version="1.0"?>
+    <articles>
+      <article><front><article-title>Alpha paper</article-title></front></article>
+      <article><front><article-title>Beta paper</article-title></front>
+        <sub-article><article><front><article-title>Inner</article-title></front></article></sub-article>
+      </article>
+    </articles>
+    """
+    articles = list(iter_article_xml(payload))
+    assert len(articles) == 2
+    assert b"Alpha paper" in articles[0]
+    assert b"Beta paper" in articles[1]
+    assert b"Inner" not in articles[1]
+    assert "not a known set" not in capsys.readouterr().out
+
+
+def test_unknown_root_is_logged_and_still_split(capsys):
+    payload = b"<collection><article><front><article-title>Zed</article-title></front></article></collection>"
+    articles = list(iter_article_xml(payload))
+    assert len(articles) == 1
+    assert b"Zed" in articles[0]
+    assert "collection" in capsys.readouterr().out
 
 
 def test_pmc_inventory_and_metadata():
@@ -619,6 +650,87 @@ def test_assignment_probe_on_one_million_rows(client):
 class _Blob:
     def __init__(self, xml: bytes):
         self.xml = xml
+
+
+def test_nontrivial_archive_without_articles_is_not_done():
+    assert archive_may_finish(0, 100) is True
+    assert archive_may_finish(0, 64 * 1024) is False
+    assert archive_may_finish(2, 64 * 1024) is True
+    body = b"<articles><not-an-article>" + os.urandom(80_000) + b"</not-an-article></articles>"
+    compressed = gzip.compress(body)
+    assert len(compressed) >= 64 * 1024
+    source = EuropePmcBackfill(http=None, batch_size=25, require_checkable=True)
+    produced = []
+    with pytest.raises(ArchiveParseMiss, match="PMC13790001"):
+        produced.extend(source._walk("PMC13790001_PMC13800000.xml.gz", io.BytesIO(compressed), 0, None))
+    assert produced == []
+
+
+def test_articles_gzip_is_finished():
+    xml = (
+        b"<articles>"
+        b"<article><front><article-title>Alpha paper</article-title></front></article>"
+        b"<article><front><article-title>Beta paper</article-title></front></article>"
+        b"</articles>"
+    )
+    source = EuropePmcBackfill(http=None, batch_size=25, require_checkable=True)
+    steps = list(source._walk("PMC1_PMC2.xml.gz", io.BytesIO(gzip.compress(xml)), 0, None))
+    assert steps[-1][0] == "PMC1_PMC2.xml.gz#done"
+
+
+def test_clear_checkpoint_drops_the_cursor_only(tmp_path):
+    settings = _settings(tmp_path)
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        save_checkpoint(
+            session,
+            "europepmc",
+            "backfill",
+            cursor="PMC13790001_PMC13800000.xml.gz#done",
+            seen=647,
+            stored=0,
+        )
+        session.commit()
+        assert clear_checkpoint(session, "europepmc", "backfill") is True
+        session.commit()
+        row = load_checkpoint(session, "europepmc", "backfill")
+        assert row.cursor == ""
+        assert row.seen == 0
+        assert row.stored == 0
+        assert clear_checkpoint(session, "plos", "backfill") is False
+
+
+def test_reset_checkpoint_command(tmp_path, monkeypatch):
+    database = tmp_path / "corpus.db"
+    monkeypatch.setenv("PUBLICPAPERS_DATABASE_URL", f"sqlite+pysqlite:///{database}")
+    monkeypatch.setenv("PUBLICPAPERS_DEV_AUTH", "0")
+    from publicpapers.config import get_settings
+    from publicpapers.jobs.corpus import main
+
+    get_settings.cache_clear()
+    try:
+        engine = make_engine(f"sqlite+pysqlite:///{database}")
+        init_db(engine)
+        factory = make_session_factory(engine)
+        with factory() as session:
+            save_checkpoint(
+                session,
+                "europepmc",
+                "backfill",
+                cursor="PMC1_PMC2.xml.gz#done",
+                seen=5,
+                stored=0,
+            )
+            session.commit()
+        assert main(["reset-checkpoint", "--source", "europepmc", "--mode", "backfill"]) == 0
+        with factory() as session:
+            row = load_checkpoint(session, "europepmc", "backfill")
+            assert row.cursor == ""
+            assert row.seen == 0
+    finally:
+        get_settings.cache_clear()
 
 
 def test_archive_checkpoint_moves_inside_the_file():

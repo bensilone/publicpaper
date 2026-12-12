@@ -163,6 +163,8 @@ is resumable: each execution stores at most `--limit` new rows and the next
 execution continues from `corpus_checkpoints`, including the article offset
 inside a Europe PMC archive. Archives are streamed one article or tar
 member at a time; the job does not read a whole `.xml.gz` into memory.
+The Cloud Run job memory stays at 2 GiB: the process holds one article
+(capped at 20 MiB of XML) and an 8 MiB batch, not the archive.
 
 The Postgres table `corpus_papers` holds ids, title, journal, year, field,
 license, source URL, and flags (`has_tables`, `has_supplementary`, `n_refs`).
@@ -217,6 +219,35 @@ gcloud run jobs update publicpapers-corpus \
 The IAM binding is not applied by Terraform or `deploy.sh`. Run it yourself.
 The bucket create is safe to repeat; both tools skip it when the bucket
 already exists.
+
+If a backfill cursor moved past archives that stored nothing, clear it and
+run again in one job. This does not delete `corpus_papers` rows:
+
+```bash
+gcloud run jobs update publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --args="-m,publicpapers,corpus,backfill,--reset-checkpoint,--source,europepmc,--limit,50000"
+
+gcloud run jobs execute publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --wait
+```
+
+To clear the cursor without starting a backfill:
+
+```bash
+gcloud run jobs update publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --args="-m,publicpapers,corpus,reset-checkpoint,--source,europepmc,--mode,backfill"
+
+gcloud run jobs execute publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --wait
+```
 
 To keep filling toward 1M, run the backfill again. The checkpoint skips rows
 already stored. One source at a time:

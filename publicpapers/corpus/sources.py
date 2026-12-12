@@ -44,6 +44,14 @@ _MAX_XML = 20_000_000
 # A batch of index rows, not a batch of full texts. 8 MiB of JATS is enough
 # to commit often and stay far under a 1 GiB process.
 _BATCH_BYTES = 8 * 1024 * 1024
+# A real OA gzip is megabytes. Below this, an empty or error body can be skipped.
+# At or above it, zero articles means the splitter missed the format: do not
+# mark the archive done.
+_NONTRIVIAL_ARCHIVE_BYTES = 64 * 1024
+
+
+class ArchiveParseMiss(Exception):
+    """A non-trivial archive produced no articles. The checkpoint must not advance."""
 
 
 class DraftBatch:
@@ -67,6 +75,26 @@ class DraftBatch:
         self.drafts = []
         self.nbytes = 0
         return out
+
+
+class CountingReader:
+    """Counts bytes pulled from a stream. Only the caller's buffer is retained."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.n = 0
+
+    def read(self, n: int = -1) -> bytes:
+        data = self.raw.read(n)
+        self.n += len(data or b"")
+        return data
+
+
+def archive_may_finish(yielded: int, bytes_read: int) -> bool:
+    """False when a sizable download produced no articles."""
+    if yielded > 0:
+        return True
+    return bytes_read < _NONTRIVIAL_ARCHIVE_BYTES
 
 
 def iter_limited_batches(members, *, start_index: int, batch_size: int, build):
@@ -159,11 +187,20 @@ class EuropePmcBackfill:
             yield f"{name}#done", []
 
     def _walk(self, name: str, raw, start_index: int, known: Known | None):
+        counted = CountingReader(raw)
+        yielded = 0
         previous: tuple[int, list[CorpusDraft]] | None = None
+        parse_error: ET.ParseError | None = None
+
+        def members():
+            nonlocal yielded
+            for xml in iter_archive_members(counted, name):
+                yielded += 1
+                yield xml
+
         try:
-            members = iter_archive_members(raw, name)
             steps = iter_limited_batches(
-                members,
+                members(),
                 start_index=start_index,
                 batch_size=self.batch_size,
                 build=lambda xml: self._draft(xml, known),
@@ -172,8 +209,22 @@ class EuropePmcBackfill:
                 if previous is not None:
                     yield f"{name}#{previous[0]}", previous[1]
                 previous = (seen, batch)
-        except ET.ParseError:
+        except ET.ParseError as exc:
+            parse_error = exc
             print(f"corpus europepmc unreadable archive {name}", flush=True)
+        print(
+            f"corpus europepmc {name} yielded {yielded} articles from {counted.n} bytes",
+            flush=True,
+        )
+        if not archive_may_finish(yielded, counted.n):
+            print(
+                f"WARNING corpus europepmc {name} read {counted.n} bytes and yielded "
+                "0 articles; checkpoint left in place",
+                flush=True,
+            )
+            raise ArchiveParseMiss(name) from parse_error
+        if parse_error is not None and yielded > 0:
+            raise parse_error
         if previous is None:
             yield f"{name}#done", []
         else:

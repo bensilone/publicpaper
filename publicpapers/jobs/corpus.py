@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from publicpapers.config import get_settings
+from publicpapers.corpus.checkpoint import clear_checkpoint
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.materialize import corpus_storage
 from publicpapers.corpus.pipeline import enrich_with, run_source
@@ -30,7 +31,15 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     add_run("backfill", 50_000)
+    sub.choices["backfill"].add_argument(
+        "--reset-checkpoint",
+        action="store_true",
+        help="Clear the backfill cursor for each selected source before this run",
+    )
     add_run("sync", 5_000)
+    reset = sub.add_parser("reset-checkpoint")
+    reset.add_argument("--source", required=True, choices=list(DEFAULT_SOURCES))
+    reset.add_argument("--mode", default="backfill", choices=("backfill", "sync"))
     bucket = sub.add_parser("ensure-bucket")
     bucket.add_argument("--name", default=BUCKET)
     bucket.add_argument("--location", default="us-east1")
@@ -38,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ensure-bucket":
         ensure_corpus_bucket(args.name, args.location)
         return 0
+    if args.cmd == "reset-checkpoint":
+        return _reset(args.source, args.mode)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
     if args.batch_size < 1:
@@ -65,6 +76,21 @@ def ensure_corpus_bucket(name: str, location: str) -> str:
     return f"gs://{name}"
 
 
+def _reset(source: str, mode: str) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        cleared = clear_checkpoint(session, source, mode)
+        session.commit()
+    if cleared:
+        print(f"cleared corpus checkpoint {source}/{mode}", flush=True)
+    else:
+        print(f"no corpus checkpoint for {source}/{mode}", flush=True)
+    return 0
+
+
 def _run(args) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
@@ -84,6 +110,14 @@ def _run(args) -> int:
     remaining = args.limit
     try:
         with factory() as session:
+            if getattr(args, "reset_checkpoint", False):
+                for source in sources:
+                    cleared = clear_checkpoint(session, source.name, mode)
+                    if cleared:
+                        print(f"cleared corpus checkpoint {source.name}/{mode}", flush=True)
+                    else:
+                        print(f"no corpus checkpoint for {source.name}/{mode}", flush=True)
+                session.commit()
             for source in sources:
                 if mode == "backfill" and remaining <= 0:
                     break

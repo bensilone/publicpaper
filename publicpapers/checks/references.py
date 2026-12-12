@@ -54,6 +54,8 @@ def fold_text(value: str) -> str:
     "Lévesque" and "Levesque" fold together. Letters outside Latin are kept,
     so a Cyrillic or CJK surname is not deleted before it is compared.
     """
+    for space in ("\u00a0", "\u202f", "\u2007", "\u2009", "\u200a"):
+        value = value.replace(space, " ")
     text = unicodedata.normalize("NFKC", value)
     digits = []
     for char in text:

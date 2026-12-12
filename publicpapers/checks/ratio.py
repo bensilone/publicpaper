@@ -48,6 +48,19 @@ def normalize_ratio(data: dict, item_kind: str | None) -> dict:
     return out
 
 
+def _point_p(estimate: str, ci_low: str, ci_high: str) -> float | None:
+    """Two-tailed p from the printed centers, not from the rounding-bin corners."""
+    est = parse_reported(estimate)
+    low = parse_reported(ci_low)
+    high = parse_reported(ci_high)
+    if est <= 0 or low <= 0 or high <= low:
+        return None
+    se = (high.ln() - low.ln()) / _WIDTH
+    if se <= 0:
+        return None
+    return normal_two_tailed(float(est.ln() / se))
+
+
 def _midpoint(low: tuple[Decimal, Decimal], high: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal] | None:
     left = ln_image(low)
     right = ln_image(high)
@@ -112,34 +125,38 @@ def ratio_result(extraction: dict) -> tuple[str, dict]:
         if high_ln is None or low_ln is None:
             failures.append("the interval is not positive, so p was not recomputed")
         else:
-            # SE = (log high − log low) / 3.92, over the bins.
+            # Point SE uses the printed centers. Bin corners are only the range:
+            # a lower bound of 1.00 includes values just below 1, and averaging
+            # those extreme p-values is not the p of the printed estimate.
+            point = _point_p(estimate, extraction["ci_low"], extraction["ci_high"])
             gaps = (
                 (high_ln[0] - low_ln[1]) / _WIDTH,
                 (high_ln[1] - low_ln[0]) / _WIDTH,
             )
             se_low, se_high = min(gaps), max(gaps)
-            if se_high <= 0:
-                failures.append("the interval does not have a positive width, so p was not recomputed")
-            else:
-                # z = log(estimate) / SE. Sample the corners.
-                z_values = []
+            probabilities: list[float] = []
+            if se_high > 0:
                 for log_est in est_ln:
                     for se in (se_low, se_high):
                         if se > 0:
-                            z_values.append(float(log_est / se))
-                if not z_values:
-                    failures.append("the interval does not have a positive width, so p was not recomputed")
-                else:
-                    probabilities = [normal_two_tailed(z) for z in z_values]
-                    # Two-tailed p is largest near z = 0. Include 0 when the z image crosses it.
-                    if min(z_values) < 0 < max(z_values):
-                        probabilities.append(1.0)
-                    p_low, p_high = min(probabilities), max(probabilities)
-                    evidence["p_recomputed"] = (p_low + p_high) / 2.0
-                    evidence["p_interval"] = [p_low, p_high]
-                    evidence["p_reported"] = extraction["p"]
-                    if not _p_matches(p_low, p_high, extraction["p"]):
-                        failures.append("the p implied by the interval does not meet the printed p")
+                            probabilities.append(normal_two_tailed(float(log_est / se)))
+                if probabilities and min(log_est / se for log_est in est_ln for se in (se_low, se_high) if se > 0) < 0 < max(
+                    log_est / se for log_est in est_ln for se in (se_low, se_high) if se > 0
+                ):
+                    probabilities.append(1.0)
+            if point is None and not probabilities:
+                failures.append("the interval does not have a positive width, so p was not recomputed")
+            else:
+                if probabilities:
+                    evidence["p_interval"] = [min(probabilities), max(probabilities)]
+                if point is not None:
+                    evidence["p_recomputed"] = point
+                elif probabilities:
+                    evidence["p_recomputed"] = probabilities[0]
+                evidence["p_reported"] = extraction["p"]
+                compared_low, compared_high = evidence.get("p_interval", [point, point])
+                if not _p_matches(float(compared_low), float(compared_high), extraction["p"]):
+                    failures.append("the p implied by the interval does not meet the printed p")
     summary = "Recomputed the ratio interval on the log scale."
     if failures:
         summary = "Recomputed ratio interval: " + "; ".join(failures) + "."

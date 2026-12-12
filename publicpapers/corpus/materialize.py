@@ -52,6 +52,7 @@ def materialize_one(
     *,
     fields: list[str] | None,
     eras: list[str] | None,
+    fetch_timeout: float = 60.0,
 ) -> Paper | None:
     """Sample one indexed row and parse it. Failures leave the row for a later try or mark it."""
     from publicpapers.corpus.sample import sample_indexed
@@ -59,14 +60,20 @@ def materialize_one(
     row = sample_indexed(session, fields=fields, eras=eras)
     if row is None:
         return None
-    return materialize_row(session, row, settings)
+    return materialize_row(session, row, settings, fetch_timeout=fetch_timeout)
 
 
-def materialize_row(session: Session, row: CorpusPaper, settings: Settings) -> Paper | None:
+def materialize_row(
+    session: Session,
+    row: CorpusPaper,
+    settings: Settings,
+    *,
+    fetch_timeout: float = 60.0,
+) -> Paper | None:
     if row.status == "parsed" and row.paper_id:
         return session.get(Paper, row.paper_id)
     try:
-        xml = _load_xml(row, settings)
+        xml = _load_xml(row, settings, fetch_timeout=fetch_timeout)
     except Exception:
         return None
     snapshots = snapshot_storage(settings)
@@ -103,12 +110,12 @@ def materialize_row(session: Session, row: CorpusPaper, settings: Settings) -> P
     return paper
 
 
-def _load_xml(row: CorpusPaper, settings: Settings) -> bytes:
+def _load_xml(row: CorpusPaper, settings: Settings, *, fetch_timeout: float = 60.0) -> bytes:
     if row.xml_key:
         return corpus_storage(settings).get_bytes(row.xml_key)
     if not row.xml_url or not _host_allowed(row.xml_url):
         raise FileNotFoundError("no_xml")
-    with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+    with httpx.Client(timeout=fetch_timeout, follow_redirects=True) as client:
         response = client.get(row.xml_url, headers={"User-Agent": user_agent(settings.contact_email)})
     if response.status_code != 200 or not _host_allowed(str(response.url)):
         raise FileNotFoundError("xml_fetch_failed")

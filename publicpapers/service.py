@@ -76,6 +76,11 @@ FINDING_KINDS = (
     ("pvalue", "p-value"),
     ("reference", "Reference"),
     ("rng_match", "RNG match"),
+    ("pct_count", "Percent"),
+    ("flow_count", "Participant flow"),
+    ("regression_row", "Regression row"),
+    ("ratio_ci", "Ratio interval"),
+    ("sig_stars", "Significance markers"),
 )
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
 _FINDING_KIND_VALUES = frozenset(_FINDING_KIND_LABELS)
@@ -990,7 +995,17 @@ def accept_submission(
             or bool(extraction.get("title"))
             or bool(extraction.get("doi"))
         )
-        if item.kind != "reference" and check_name in {"grim", "grimmer", "pvalue", "rng_match"}:
+        if item.kind != "reference" and check_name in {
+            "grim",
+            "grimmer",
+            "pvalue",
+            "rng_match",
+            "pct_count",
+            "flow_count",
+            "regression_row",
+            "ratio_ci",
+            "sig_stars",
+        }:
             needs_record = False
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(extraction)
@@ -1212,7 +1227,7 @@ def void_invalid_submissions(session: Session, storage: Storage, settings: Setti
     from publicpapers.checks.errors import ExtractionError
     from publicpapers.checks.coerce import normalize_extraction
     from publicpapers.checks.pvalues import pvalue_result
-    from publicpapers.checks.runner import infer_check
+    from publicpapers.checks.runner import infer_check, run_check
     from publicpapers.grounding import assert_grounded
 
     rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
@@ -1229,8 +1244,11 @@ def void_invalid_submissions(session: Session, storage: Storage, settings: Setti
         try:
             extraction = normalize_extraction(submission.extraction, item.kind)
             assert_grounded(extraction, item.text, submission.quote, item.kind, check_files=False)
-            if infer_check(extraction, item.kind) == "pvalue":
+            kind = infer_check(extraction, item.kind)
+            if kind == "pvalue":
                 pvalue_result(extraction)
+            elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+                run_check(extraction, item_kind=item.kind)
         except ExtractionError:
             submission.voided_at = now
             submission.in_confirmed_result = False
@@ -1433,6 +1451,11 @@ def recomputed_text(evidence: dict | None) -> str:
         if isinstance(summary, str) and summary.strip():
             return summary.strip()
         return "Recomputed seeded-generator match from the printed values."
+    if check in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+        summary = evidence.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip()
+        return "Recomputed the printed figures inside their rounding ranges."
     reason = evidence.get("reason")
     if isinstance(reason, str) and reason.strip():
         return f"Recomputed: {reason.strip()}."

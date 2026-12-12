@@ -4,6 +4,7 @@ These names are the only result vocabulary the API, the site, and join.txt use.
 """
 
 CONSISTENT = "consistent"
+INCONSISTENT = "inconsistent"
 STATISTICALLY_IMPOSSIBLE = "statistically_impossible"
 P_VALUE_MISMATCH = "p_value_mismatch"
 SIGNIFICANCE_THRESHOLD_MISMATCH = "significance_threshold_mismatch"
@@ -17,6 +18,7 @@ NO_MATCH = "no_match"
 
 LABEL_TEXT = {
     CONSISTENT: "Consistent",
+    INCONSISTENT: "Inconsistent with printed values",
     STATISTICALLY_IMPOSSIBLE: "Statistically impossible",
     P_VALUE_MISMATCH: "Reported p-value does not match the test statistic",
     SIGNIFICANCE_THRESHOLD_MISMATCH: (
@@ -33,6 +35,9 @@ LABEL_TEXT = {
 
 LABEL_DETAIL = {
     CONSISTENT: "The printed values match the check.",
+    INCONSISTENT: (
+        "No value inside the printed rounding ranges reconciles the reported figures."
+    ),
     STATISTICALLY_IMPOSSIBLE: (
         "The printed mean or standard deviation cannot occur for integer data "
         "of this sample size."
@@ -72,6 +77,7 @@ BOT_LABELS = frozenset(LABEL_TEXT)
 STATISTIC_LABELS = frozenset(
     {
         CONSISTENT,
+        INCONSISTENT,
         STATISTICALLY_IMPOSSIBLE,
         P_VALUE_MISMATCH,
         SIGNIFICANCE_THRESHOLD_MISMATCH,
@@ -111,6 +117,7 @@ FLAG_LABELS = frozenset(
         REFERENCE_UNRESOLVED,
         RETRACTED_CITATION,
         RNG_MATCH_UNDISCLOSED,
+        INCONSISTENT,
     }
 )
 CLEAN_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH})

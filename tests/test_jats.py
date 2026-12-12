@@ -61,6 +61,33 @@ def test_parser_splits_statistic_table_and_reference():
     assert any("10.5555/sleep" in item.text for item in paper.items)
 
 
+def test_id_only_and_url_only_references_are_not_items():
+    from publicpapers.intake.jats import reference_is_assignable
+
+    truncated = "Cho CT, Wenner HA. Bacteriol. 1973. p. 1. COI…"
+    accession = "[EMBL:SRP017681] [https://www.ebi.ac.uk/ena/browser/view/SRP017681]"
+    url_only = "https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1234567"
+    titled = "Jane Doe. Sleep and serotonin in healthy adults. 2014. doi:10.5555/sleep"
+    assert reference_is_assignable(truncated) is True
+    assert reference_is_assignable(accession) is False
+    assert reference_is_assignable(url_only) is False
+    assert reference_is_assignable(titled) is True
+
+    xml = FIXTURE.replace(
+        b"</ref-list>",
+        (
+            "<ref><mixed-citation>" + accession + "</mixed-citation></ref>"
+            "<ref><mixed-citation>" + truncated + "</mixed-citation></ref>"
+            "</ref-list>"
+        ).encode(),
+    )
+    paper = parse_jats(xml)
+    references = [item.text for item in paper.items if item.kind == "reference"]
+    assert any("10.5555/sleep" in text for text in references)
+    assert any("Wenner" in text for text in references)
+    assert not any("SRP017681" in text for text in references)
+
+
 def test_closed_license_is_detected():
     xml = FIXTURE.replace(
         b'<license license-type="open-access">\n        <license-p>This is an open access article under CC-BY.</license-p>\n      </license>',

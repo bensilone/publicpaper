@@ -297,7 +297,12 @@ def test_client_script_is_served_and_linked(client):
     join = client.get("/join.txt").text
     assert "http://localhost:8000/client.py" in join
     assert "http://localhost:8000/auth/github" in join
-    assert "Enable Device Flow" in join
+    assert "Enable Device Flow" not in join
+    assert "OAuth App" not in join
+    from pathlib import Path
+
+    assert "Enable Device Flow" in Path("README.md").read_text(encoding="utf-8")
+    assert "Enable Device Flow" in Path("deploy/README.md").read_text(encoding="utf-8")
     assert "pp_ExampleTokenNotReal_8f3a0c1d9e" in join
     assert "revokes the previous" in join
     assert "source repository" not in join

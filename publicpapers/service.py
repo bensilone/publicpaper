@@ -34,7 +34,7 @@ from publicpapers.intake.fetch import (
     pmcid_from_allowed_url,
 )
 from publicpapers.intake.pipeline import VersionFixed, ingest_xml
-from publicpapers.labels import BOT_LABELS, CLEAN_LABELS, FLAG_LABELS, label_text
+from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS, label_list_for_kind, label_text, labels_for_kind
 from publicpapers.models import (
     ApiToken,
     ClusterFlag,
@@ -264,6 +264,7 @@ def contributor_from_bearer(
             github_created_at=created,
             created_at=utcnow(),
             fields=[],
+            kinds=[],
             recency="any",
             payout_account=None,
             test_correct=0,
@@ -319,6 +320,7 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
             github_created_at=created,
             created_at=utcnow(),
             fields=[],
+            kinds=[],
             recency="any",
             payout_account=None,
             test_correct=0,
@@ -332,7 +334,15 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
     return row, token
 
 
-def set_preferences(contributor: Contributor, fields: list[str], recency: str) -> None:
+ITEM_KINDS = ("statistic", "table", "reference")
+
+
+def set_preferences(
+    contributor: Contributor,
+    fields: list[str],
+    recency: str,
+    kinds: list[str] | None = None,
+) -> None:
     if recency not in {"older", "newer", "any"}:
         raise ApiError(422, "bad_recency")
     if not isinstance(fields, list) or not fields:
@@ -351,6 +361,30 @@ def set_preferences(contributor: Contributor, fields: list[str], recency: str) -
         cleaned.append(field)
     contributor.fields = cleaned
     contributor.recency = recency
+    if kinds is None:
+        contributor.kinds = []
+        return
+    if not isinstance(kinds, list) or not kinds:
+        raise ApiError(
+            422,
+            "bad_kind",
+            "kinds must list statistic, table, or reference. Omit kinds to accept every kind.",
+        )
+    chosen: list[str] = []
+    for kind in kinds:
+        if not isinstance(kind, str) or kind not in ITEM_KINDS:
+            raise ApiError(
+                422,
+                "bad_kind",
+                "kinds must list statistic, table, or reference. Omit kinds to accept every kind.",
+            )
+        if kind not in chosen:
+            chosen.append(kind)
+    contributor.kinds = chosen
+
+
+def _stored_kinds(contributor: Contributor) -> list[str]:
+    return [kind for kind in (contributor.kinds or []) if kind in ITEM_KINDS]
 
 
 def contributor_public(contributor: Contributor) -> dict:
@@ -361,6 +395,7 @@ def contributor_public(contributor: Contributor) -> dict:
         "login": contributor.github_login,
         "github_created_at": as_utc(contributor.github_created_at).isoformat(),
         "fields": list(contributor.fields or []),
+        "kinds": _stored_kinds(contributor) or list(ITEM_KINDS),
         "recency": contributor.recency,
         "test_total": contributor.test_total,
         "test_accuracy": accuracy,
@@ -392,15 +427,28 @@ def _submitted_ids(session: Session, contributor: Contributor):
 
 
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
-    return list(
-        session.scalars(
-            select(Item).where(
-                Item.is_hidden_test.is_(True),
-                Item.id.not_in(_submitted_ids(session, contributor)),
-                Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
-            )
-        )
+    statement = select(Item).where(
+        Item.is_hidden_test.is_(True),
+        Item.id.not_in(_submitted_ids(session, contributor)),
+        Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
     )
+    kinds = _stored_kinds(contributor)
+    if kinds:
+        statement = statement.where(Item.kind.in_(kinds))
+    return list(session.scalars(statement))
+
+
+def _pick_balanced(items: list[Item]) -> Item:
+    """Choose a kind uniformly, then an item of that kind.
+
+    A pool that is mostly references would otherwise almost never serve a
+    statistic. Interests are already applied; this only rebalances kinds.
+    """
+    grouped: dict[str, list[Item]] = {}
+    for item in items:
+        grouped.setdefault(item.kind, []).append(item)
+    kind = random.choice(list(grouped))
+    return random.choice(grouped[kind])
 
 
 def _active_leases(session: Session, item_id: str, now: datetime) -> int:
@@ -434,6 +482,9 @@ def _eligible_items(session: Session, contributor: Contributor, settings: Settin
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
         statement = statement.where(Paper.field.in_(fields))
+    kinds = _stored_kinds(contributor)
+    if kinds:
+        statement = statement.where(Item.kind.in_(kinds))
     if contributor.recency == "older":
         statement = statement.where(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
     elif contributor.recency == "newer":
@@ -476,14 +527,14 @@ def assign_item(
     hidden = _hidden_remaining(session, contributor, settings, now)
     choice: Item | None = None
     if contributor.test_total < settings.calibration_tests and hidden:
-        choice = random.choice(hidden)
+        choice = _pick_balanced(hidden)
     elif hidden and random.random() < settings.test_item_rate:
-        choice = random.choice(hidden)
+        choice = _pick_balanced(hidden)
     if choice is None:
         eligible = _eligible_items(session, contributor, settings, now)
         if not eligible:
             raise ApiError(404, "no_items")
-        choice = random.choice(eligible)
+        choice = _pick_balanced(eligible)
     lease = Lease(
         id=new_id(),
         contributor_id=contributor.id,
@@ -758,8 +809,6 @@ def accept_submission(
 ) -> Submission:
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise ApiError(422, "bad_model")
-    if bot_label not in BOT_LABELS:
-        raise ApiError(422, "bad_label")
     if not isinstance(extraction, dict) or len(json.dumps(extraction)) > 20_000:
         raise ApiError(422, "bad_extraction")
     now = utcnow()
@@ -773,6 +822,10 @@ def accept_submission(
     item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "lease_not_found")
+    allowed = labels_for_kind(item.kind)
+    if bot_label not in allowed:
+        names = ", ".join(label_list_for_kind(item.kind))
+        raise ApiError(422, "bad_label", f"label must be one of: {names}.")
     try:
         extraction = normalize_extraction(extraction, item.kind)
         assert_grounded(extraction, item.text, quote, item.kind)

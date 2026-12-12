@@ -70,6 +70,15 @@ def upgrade_schema(engine) -> None:
                     )
     _add_column(engine, "leases", "released_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "leases", "release_reason", "VARCHAR(32)", "VARCHAR(32)")
+    # Empty list: the contributor takes every item kind. JSONB on Postgres so
+    # the column matches the type create_all uses for a new database.
+    _add_column(
+        engine,
+        "contributors",
+        "kinds",
+        "JSONB NOT NULL DEFAULT '[]'::jsonb",
+        "JSON NOT NULL DEFAULT '[]'",
+    )
 
 
 def _add_column(engine, table: str, column: str, postgres_type: str, other_type: str) -> None:

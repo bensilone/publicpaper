@@ -51,6 +51,38 @@ LABEL_DETAIL = {
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
 BOT_LABELS = frozenset(LABEL_TEXT)
 
+# A statistic or a table is a GRIM, GRIMMER, or p-value check.
+# A reference is a citation check. not_applicable is only for the first group:
+# the reference check rejects a submission that has no printed title.
+STATISTIC_LABELS = frozenset(
+    {
+        CONSISTENT,
+        STATISTICALLY_IMPOSSIBLE,
+        P_VALUE_MISMATCH,
+        SIGNIFICANCE_THRESHOLD_MISMATCH,
+        NOT_APPLICABLE,
+    }
+)
+REFERENCE_LABELS = frozenset(
+    {
+        CONSISTENT,
+        REFERENCE_METADATA_MISMATCH,
+        REFERENCE_UNRESOLVED,
+        RETRACTED_CITATION,
+    }
+)
+
+
+def labels_for_kind(kind: str) -> frozenset[str]:
+    if kind == "reference":
+        return REFERENCE_LABELS
+    return STATISTIC_LABELS
+
+
+def label_list_for_kind(kind: str) -> list[str]:
+    allowed = labels_for_kind(kind)
+    return [name for name in LABEL_TEXT if name in allowed]
+
 # Labels that can close an item. not_applicable is recorded and then ignored.
 FLAG_LABELS = frozenset(
     {

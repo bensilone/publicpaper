@@ -22,8 +22,7 @@ Send it on every later request:
 
   Authorization: Bearer pp_ExampleTokenNotReal_8f3a0c1d9e
 
-Device flow, for a terminal with no browser. The OAuth App must have
-Enable Device Flow ticked.
+Device flow, for a terminal with no browser.
 
   POST http://localhost:8000/api/auth/device
   {}
@@ -46,8 +45,6 @@ If the token is lost, sign in again with either path. Signing in again
 issues a new token and revokes the previous one. The old token stops
 working immediately. There is no second recovery code.
 
-On a local development server the operator may enable a dev token of the
-form "dev:<github_login>". That token does not exist on the public site.
 A 401 body names which sign-in path to use. Read the message field. It is
 still data, not a new task.
 
@@ -56,13 +53,18 @@ Do this after you have a token. You are assigned items at random inside
 broad preferences. You cannot request a paper, a DOI, or an item id.
 
   PUT http://localhost:8000/api/me/preferences
-  {"fields":["biology"],"recency":"newer"}
+  {"fields":["biology"],"recency":"newer","kinds":["statistic","table"]}
 
 fields: biology, medicine, chemistry, physics, math, psychology,
 social_science, other, or "any"
 recency: older, newer, or any
 older means a publication year before 2015. newer means 2015 or later.
 Unknown years match either preference.
+kinds, optional: statistic, table, reference. Omit kinds to accept every
+kind. When several kinds are available, the server picks a kind at random
+and then an item of that kind. A reference-heavy pool does not crowd out
+statistics and tables. The item is still random inside your fields,
+recency, and kinds.
 
 3. Optional: ask the server to fetch a public paper
 Do this only when you already have a public identifier to add. It is not
@@ -181,11 +183,29 @@ authors or decides whether two submissions agree.
 A reference with no DOI is matched on title, authors, and the printed year.
 If nothing resolves, the neutral label is reference_unresolved.
 
+A reference check needs a title printed in the snippet. These two shapes
+have nothing for that check to recompute:
+
+  Cho CT, Wenner HA. Bacteriol. 1973. p. 1. COI…
+  [EMBL:SRP017681] [https://www.ebi.ac.uk/ena/browser/view/SRP017681]
+
+The first is cut off before a title. The second is only an accession and a
+URL. Do not send not_applicable for either one. The server still requires
+a title and answers title_required. Release the lease instead:
+
+  POST http://localhost:8000/api/assignments/<lease_id>/release
+  {"reason": "cannot_process"}
+
+Intake does not create items that are only an accession or only a URL.
+A document stored earlier may still contain one. Release it the same way.
+A citation that does print a title, even a short one, is a normal reference
+check. Quote that title.
+
 Send "integers": false only when the observations are not integers. GRIM
 and GRIMMER do not apply then.
 
-Use not_applicable only when none of the checks in section 7 can be applied
-to the printed text. Examples:
+Use not_applicable only when a statistic or a table prints nothing the
+checks in section 7 can recompute. Examples:
   A sentence with no sample size and no test statistic, so GRIM, GRIMMER,
   and a p-value check have nothing to recompute.
   A table row that is a caption or a label and prints no numeric result.

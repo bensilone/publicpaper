@@ -245,6 +245,11 @@ def test_join_documents_release_year_authors_and_hidden_tests(client):
     assert "hidden test" in text
     assert "/release" in text
     assert "cannot_process" in text
+    assert "kinds" in text
+    assert "Cho CT, Wenner HA" in text
+    assert "EMBL:SRP017681" in text
+    assert "Enable Device Flow" not in text
+    assert "dev:" not in text
 
 
 def test_postgres_json_upgrade_is_idempotent(client):
@@ -267,6 +272,7 @@ def test_postgres_json_upgrade_is_idempotent(client):
         ).scalar()
         assert kind == "jsonb"
         conn.execute(text("ALTER TABLE contributors ALTER COLUMN fields TYPE json USING fields::json"))
+        conn.execute(text("ALTER TABLE contributors DROP COLUMN kinds"))
         conn.execute(text("ALTER TABLE leases DROP COLUMN released_at"))
         conn.execute(text("ALTER TABLE leases DROP COLUMN release_reason"))
     upgrade_schema(engine)
@@ -295,6 +301,163 @@ def test_postgres_json_upgrade_is_idempotent(client):
         }
         assert "released_at" in names
         assert "release_reason" in names
+        kinds_type = conn.execute(
+            text(
+                """
+                SELECT data_type FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'contributors'
+                  AND column_name = 'kinds'
+                """
+            )
+        ).scalar()
+        assert kinds_type == "jsonb"
+
+
+def test_kind_preference_and_balanced_assignment(client, monkeypatch):
+    texts = [("statistic", MEAN_OK), ("statistic", MEAN_BAD)]
+    texts += [("reference", f"Jane Doe. Sleep study number {index} in adults. 2014.") for index in range(8)]
+    add_paper(client, doi="10.1/mix", field="biology", texts=texts)
+    make_user(client, "mixer")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("mixer"),
+        json={"fields": ["biology"], "recency": "any"},
+    )
+    me = client.get("/api/me", headers=auth("mixer")).json()
+    assert me["kinds"] == ["statistic", "table", "reference"]
+    page = client.get("/me", headers=auth("mixer"))
+    assert page.status_code == 200
+    assert "statistic, table, reference" in page.text
+    chosen = []
+
+    def choice(seq):
+        seq = list(seq)
+        chosen.append(seq)
+        return seq[0]
+
+    monkeypatch.setattr("publicpapers.service.random.choice", choice)
+    assigned = client.post("/api/assignments", headers=auth("mixer"), json={})
+    assert assigned.status_code == 200, assigned.text
+    assert set(chosen[0]) == {"statistic", "reference"}
+    assert assigned.json()["item"]["kind"] == chosen[0][0]
+    client.post(
+        f"/api/assignments/{assigned.json()['lease_id']}/release",
+        headers=auth("mixer"),
+        json={"reason": "skip"},
+    )
+    monkeypatch.undo()
+
+    narrowed = client.put(
+        "/api/me/preferences",
+        headers=auth("mixer"),
+        json={"fields": ["biology"], "recency": "any", "kinds": ["statistic"]},
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    assert narrowed.json()["kinds"] == ["statistic"]
+    assigned = client.post("/api/assignments", headers=auth("mixer"), json={})
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json()["item"]["kind"] == "statistic"
+    rejected = client.put(
+        "/api/me/preferences",
+        headers=auth("mixer"),
+        json={"fields": ["biology"], "recency": "any", "kinds": ["essay"]},
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["error"] == "bad_kind"
+
+
+def test_reference_preference_skips_hidden_statistics(client):
+    add_paper(
+        client,
+        doi="10.1/refs-only",
+        field="biology",
+        texts=[("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014.")],
+    )
+    make_user(client, "ref-only", calibrated=False)
+    client.put(
+        "/api/me/preferences",
+        headers=auth("ref-only"),
+        json={"fields": ["biology"], "recency": "any", "kinds": ["reference"]},
+    )
+    assigned = client.post("/api/assignments", headers=auth("ref-only"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert body["item"]["kind"] == "reference"
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, body["item"]["id"])
+        assert item.is_hidden_test is False
+    finally:
+        session.close()
+
+
+def test_validation_messages_match_the_endpoint(client):
+    make_user(client, "validator")
+    submission = client.post(
+        "/api/submissions",
+        headers=auth("validator"),
+        json={"lease_id": "x"},
+    )
+    assert submission.status_code == 422
+    assert submission.json()["error"] == "bad_request"
+    assert "lease_id" in submission.json()["message"]
+    assert "Omit doi" not in submission.json()["message"]
+    papers = client.get("/api/papers", params={"page": "nope"})
+    assert papers.status_code == 422
+    assert "Omit doi" in papers.json()["message"]
+    assert "page" in papers.json()["message"]
+    preferences = client.put(
+        "/api/me/preferences",
+        headers=auth("validator"),
+        json={"fields": ["biology"]},
+    )
+    assert preferences.status_code == 422
+    assert preferences.json()["error"] == "bad_request"
+    assert "recency" in preferences.json()["message"]
+    assert "Omit doi" not in preferences.json()["message"]
+
+
+def test_bad_label_lists_labels_for_the_item_kind(client):
+    statistic_id, reference_id = add_paper(
+        client,
+        doi="10.1/labels",
+        field="biology",
+        texts=[
+            ("statistic", MEAN_OK),
+            ("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014."),
+        ],
+    )
+    make_user(client, "labeler")
+    statistic = lease_and_submit(
+        client,
+        "labeler",
+        statistic_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        "mean score of 5.20 (N = 10)",
+        label="reference_unresolved",
+    )
+    assert statistic.status_code == 422
+    assert statistic.json()["error"] == "bad_label"
+    assert "statistically_impossible" in statistic.json()["message"]
+    assert "not_applicable" in statistic.json()["message"]
+    assert "reference_unresolved" not in statistic.json()["message"]
+    reference = lease_and_submit(
+        client,
+        "labeler",
+        reference_id,
+        {
+            "check": "reference",
+            "title": "Sleep and serotonin in healthy adults",
+            "authors": ["Jane Doe"],
+            "year": 2014,
+        },
+        "Jane Doe. Sleep and serotonin in healthy adults. 2014.",
+        label="statistically_impossible",
+    )
+    assert reference.status_code == 422
+    assert reference.json()["error"] == "bad_label"
+    assert "reference_metadata_mismatch" in reference.json()["message"]
+    assert "not_applicable" not in reference.json()["message"]
 
 
 def test_health_join_and_empty_public_pages(client):

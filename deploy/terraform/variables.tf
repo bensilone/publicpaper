@@ -1,0 +1,50 @@
+variable "project_id" {
+  type        = string
+  description = "GCP project that will be billed."
+}
+
+variable "region" {
+  type        = string
+  description = "Region for Cloud Run and Cloud SQL."
+  default     = "us-central1"
+}
+
+variable "image" {
+  type        = string
+  description = "API image, for example REGION-docker.pkg.dev/PROJECT/publicpapers/api:TAG."
+}
+
+variable "bucket_name" {
+  type        = string
+  description = "Globally unique bucket name for snapshots and private logs."
+}
+
+variable "domain" {
+  type        = string
+  description = "Public site origin, without a path."
+  default     = "https://publicpapers.io"
+}
+
+variable "db_tier" {
+  type        = string
+  description = "Cloud SQL machine tier. db-f1-micro is the small starting size."
+  default     = "db-f1-micro"
+}
+
+variable "deletion_protection" {
+  type        = bool
+  description = "Protect the Cloud SQL instance from terraform destroy."
+  default     = true
+}
+
+variable "github_client_id" {
+  type        = string
+  description = "GitHub OAuth client id. The redirect URI is DOMAIN/auth/github/callback."
+  sensitive   = true
+}
+
+variable "github_client_secret" {
+  type        = string
+  description = "GitHub OAuth client secret."
+  sensitive   = true
+}

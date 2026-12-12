@@ -1,0 +1,65 @@
+"""Runtime settings. Environment variables use the PUBLICPAPERS_ prefix."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from urllib.parse import urlparse
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="PUBLICPAPERS_",
+        extra="ignore",
+        protected_namespaces=(),
+    )
+
+    database_url: str = "sqlite+pysqlite:///./data/publicpapers.db"
+    storage_backend: str = "local"
+    storage_dir: str = "./data"
+    gcs_bucket: str = ""
+    public_base_url: str = "http://localhost:8000"
+    dev_auth: bool = False
+    secret_key: str = "dev-only-change-me"
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    contact_email: str = "agents@publicpapers.io"
+    retraction_watch_csv: str = ""
+
+    clean_pass_weight: float = 5.0
+    flag_weight: float = 8.0
+    lease_minutes: int = 30
+    max_leases_per_item: int = 3
+    cluster_min_accounts: int = 4
+    cluster_window_hours: int = 24
+    new_account_days: int = 30
+    calibration_tests: int = 3
+    test_item_rate: float = 0.1
+    recency_cutoff_year: int = 2015
+
+    # Field() is here so a deployer can see the knobs in one class.
+    # The defaults above are the MVP thresholds from the product rules.
+    serve_host: str = Field(default="0.0.0.0")
+
+    @property
+    def base_is_https(self) -> bool:
+        return urlparse(self.public_base_url).scheme == "https"
+
+    def assert_dev_auth_is_local(self) -> None:
+        if not self.dev_auth:
+            return
+        host = (urlparse(self.public_base_url).hostname or "").lower()
+        if host not in {"localhost", "127.0.0.1", "::1"}:
+            raise RuntimeError(
+                "PUBLICPAPERS_DEV_AUTH is only allowed when "
+                "PUBLICPAPERS_PUBLIC_BASE_URL is a localhost address."
+            )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    settings.assert_dev_auth_is_local()
+    return settings

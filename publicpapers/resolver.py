@@ -1,0 +1,138 @@
+"""Resolve a citation to one bibliographic record. Network failures are not 'unresolved'."""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+
+from publicpapers.checks.references import (
+    ResolvedWork,
+    norm_doi,
+    title_similarity,
+    work_from_crossref,
+    work_from_openalex,
+)
+from publicpapers.intake.fetch import UpstreamError, user_agent
+
+
+class WorkResolver:
+    def resolve(self, extraction: dict) -> ResolvedWork:
+        raise NotImplementedError
+
+
+class CrossrefResolver(WorkResolver):
+    def __init__(self, contact: str, retraction_dois: set[str] | None = None, client: httpx.Client | None = None):
+        self.contact = contact
+        self.retraction_dois = {norm_doi(doi) for doi in (retraction_dois or set())}
+        self.client = client or httpx.Client(timeout=20.0)
+        self._cache: dict[str, ResolvedWork] = {}
+
+    def resolve(self, extraction: dict) -> ResolvedWork:
+        doi = norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else "")
+        if doi:
+            cached = self._cache.get(doi)
+            if cached is not None:
+                return cached
+            work = self._by_doi(doi)
+            self._cache[doi] = work
+            return work
+        title = extraction.get("title") if isinstance(extraction.get("title"), str) else ""
+        if title.strip():
+            return self._by_title(title)
+        return ResolvedWork(found=False)
+
+    def _headers(self) -> dict[str, str]:
+        return {"User-Agent": user_agent(self.contact), "Accept": "application/json"}
+
+    def _by_doi(self, doi: str) -> ResolvedWork:
+        url = f"https://api.crossref.org/works/{quote(doi, safe='')}"
+        try:
+            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise UpstreamError("crossref_failed") from exc
+        if response.status_code == 404:
+            return self._openalex(doi) or ResolvedWork(found=False, doi=doi)
+        if response.status_code != 200:
+            raise UpstreamError("crossref_failed")
+        message = (response.json() or {}).get("message") or {}
+        if not isinstance(message, dict):
+            raise UpstreamError("crossref_failed")
+        return work_from_crossref(message, self.retraction_dois)
+
+    def _openalex(self, doi: str) -> ResolvedWork | None:
+        url = f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}"
+        try:
+            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise UpstreamError("openalex_failed") from exc
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise UpstreamError("openalex_failed")
+        payload = response.json()
+        if not isinstance(payload, dict) or not payload.get("id"):
+            return None
+        return work_from_openalex(payload, self.retraction_dois)
+
+    def _by_title(self, title: str) -> ResolvedWork:
+        try:
+            response = self.client.get(
+                "https://api.crossref.org/works",
+                params={"query.bibliographic": title, "rows": "3"},
+                headers=self._headers(),
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as exc:
+            raise UpstreamError("crossref_failed") from exc
+        if response.status_code != 200:
+            raise UpstreamError("crossref_failed")
+        items = ((response.json() or {}).get("message") or {}).get("items") or []
+        best: tuple[float, ResolvedWork] | None = None
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            work = work_from_crossref(item, self.retraction_dois)
+            score = title_similarity(title, work.title or "")
+            if best is None or score > best[0]:
+                best = (score, work)
+        if best is None or best[0] < 0.82:
+            return ResolvedWork(found=False)
+        return best[1]
+
+
+def load_retraction_dois(path: str | None) -> set[str]:
+    if not path:
+        return set()
+    file_path = Path(path)
+    if not file_path.is_file():
+        return set()
+    dois: set[str] = set()
+    with file_path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            raw = ""
+            for key, value in row.items():
+                if key and key.casefold().replace(" ", "") in {"originalpaperdoi", "doi"}:
+                    raw = value or ""
+                    break
+            doi = norm_doi(raw)
+            if doi:
+                dois.add(doi)
+    return dois
+
+
+class FixedResolver(WorkResolver):
+    """Test double. Returns one record, or raises UpstreamError when asked."""
+
+    def __init__(self, work: ResolvedWork | None = None, error: Exception | None = None):
+        self.work = work or ResolvedWork(found=False)
+        self.error = error
+
+    def resolve(self, extraction: dict) -> ResolvedWork:
+        del extraction
+        if self.error is not None:
+            raise self.error
+        return self.work

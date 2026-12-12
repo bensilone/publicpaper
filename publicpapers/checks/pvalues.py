@@ -1,0 +1,202 @@
+"""Recompute a p-value from a test statistic, statcheck-style.
+
+Supported tests are two-tailed t, z, and r by default, and one-tailed F and
+chi-square. Equality is consistent when the p-value interval implied by the
+statistic's rounding overlaps the rounding bin of the reported p. An
+inequality is consistent when some statistic inside the rounding bin
+satisfies it. When both the report and the recomputation are decisive about
+the 0.05 threshold and they disagree, the label is
+significance_threshold_mismatch. Otherwise a failed match is p_value_mismatch.
+"""
+
+from __future__ import annotations
+
+import math
+from decimal import Decimal
+
+from publicpapers.checks.errors import ExtractionError
+from publicpapers.checks.numbers import (
+    decimal_places,
+    parse_reported,
+    require_number_str,
+    rounding_bin,
+)
+from publicpapers.checks.special import (
+    chi2_survival,
+    f_survival,
+    normal_one_tailed_upper,
+    normal_two_tailed,
+    student_t_one_tailed_upper,
+    student_t_two_tailed,
+)
+from publicpapers.labels import (
+    CONSISTENT,
+    P_VALUE_MISMATCH,
+    SIGNIFICANCE_THRESHOLD_MISMATCH,
+)
+
+_ALPHA = Decimal("0.05")
+_TEST_ALIASES = {
+    "t": "t",
+    "student_t": "t",
+    "z": "z",
+    "f": "f",
+    "r": "r",
+    "correlation": "r",
+    "pearson": "r",
+    "chi_square": "chi_square",
+    "chi2": "chi_square",
+    "chisq": "chi_square",
+    "chi-square": "chi_square",
+}
+
+
+def _as_float(raw: str) -> float:
+    return float(parse_reported(raw))
+
+
+def _df(extraction: dict, field: str, *, required: bool) -> float | None:
+    value = extraction.get(field)
+    if value is None:
+        if required:
+            raise ExtractionError("incomplete")
+        return None
+    if isinstance(value, bool):
+        raise ExtractionError("incomplete")
+    if isinstance(value, int):
+        return float(value)
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, str):
+        return _as_float(value)
+    raise ExtractionError("incomplete")
+
+
+def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tails: int) -> float:
+    if test == "t":
+        if df1 is None or df1 <= 0:
+            raise ExtractionError("incomplete")
+        if tails == 1:
+            return student_t_one_tailed_upper(statistic, df1)
+        return student_t_two_tailed(statistic, df1)
+    if test == "z":
+        if tails == 1:
+            return normal_one_tailed_upper(statistic)
+        return normal_two_tailed(statistic)
+    if test == "f":
+        if df1 is None or df2 is None or df1 <= 0 or df2 <= 0 or statistic < 0:
+            raise ExtractionError("incomplete")
+        return f_survival(statistic, df1, df2)
+    if test == "chi_square":
+        if df1 is None or df1 <= 0 or statistic < 0:
+            raise ExtractionError("incomplete")
+        return chi2_survival(statistic, df1)
+    if test == "r":
+        if df1 is None or df1 <= 0:
+            raise ExtractionError("incomplete")
+        # Rounding bins can step slightly past ±1. Clip only the evaluated point.
+        if abs(statistic) > 1:
+            statistic = math.copysign(1.0, statistic)
+        if abs(statistic) == 1:
+            p_two = 0.0
+        else:
+            t_stat = statistic * (df1 / (1.0 - statistic * statistic)) ** 0.5
+            p_two = student_t_two_tailed(t_stat, df1)
+        if tails == 1:
+            return p_two / 2.0 if statistic >= 0 else 1.0 - p_two / 2.0
+        return p_two
+    raise ExtractionError("incomplete")
+
+
+def pvalue_result(extraction: dict) -> tuple[str, dict]:
+    raw_test = str(extraction.get("test") or "").strip().lower()
+    test = _TEST_ALIASES.get(raw_test)
+    if test is None:
+        raise ExtractionError("incomplete")
+    statistic_s = require_number_str(extraction.get("statistic"), "statistic")
+    reported = require_number_str(extraction.get("p"), "p")
+    comparison = str(extraction.get("comparison") or "=").strip()
+    if comparison not in {"=", "<", ">"}:
+        raise ExtractionError("incomplete")
+    df1 = _df(extraction, "df", required=test in {"t", "f", "chi_square"})
+    df2 = _df(extraction, "df2", required=test == "f")
+    if test == "r" and df1 is None:
+        n_value = extraction.get("n")
+        if isinstance(n_value, int) and not isinstance(n_value, bool):
+            df1 = float(n_value - 2)
+        else:
+            raise ExtractionError("incomplete")
+    default_tails = 1 if test in {"f", "chi_square"} else 2
+    tails = extraction.get("tails", default_tails)
+    if tails not in (1, 2):
+        raise ExtractionError("incomplete")
+    if test in {"f", "chi_square"}:
+        tails = 1
+
+    stat_lo, stat_hi = rounding_bin(statistic_s)
+    # A two-tailed probability depends on |t|. Evaluate the printed sign's bin.
+    points = [float(stat_lo), float(stat_hi), _as_float(statistic_s)]
+    if stat_lo < 0 < stat_hi:
+        points.append(0.0)
+    probabilities = [
+        _p_of(test, point, df1, df2, int(tails)) for point in points
+    ]
+    p_point = _p_of(test, _as_float(statistic_s), df1, df2, int(tails))
+    p_lo = min(probabilities)
+    p_hi = max(probabilities)
+    rep_lo, rep_hi = rounding_bin(reported)
+    target = parse_reported(reported)
+
+    if comparison == "=":
+        consistent = p_lo < float(rep_hi) and float(rep_lo) <= p_hi
+    elif comparison == "<":
+        consistent = p_lo < float(target)
+    else:
+        consistent = p_hi > float(target)
+
+    reported_sig: bool | None
+    if comparison == "<":
+        reported_sig = bool(target <= _ALPHA and target > 0)
+    elif comparison == ">":
+        reported_sig = False if target >= _ALPHA else None
+    else:
+        if target < _ALPHA:
+            reported_sig = True
+        elif target > _ALPHA:
+            reported_sig = False
+        else:
+            reported_sig = None
+    if p_hi < 0.05:
+        recomputed_sig: bool | None = True
+    elif p_lo >= 0.05:
+        recomputed_sig = False
+    else:
+        recomputed_sig = None
+
+    if consistent:
+        label = CONSISTENT
+    elif (
+        reported_sig is not None
+        and recomputed_sig is not None
+        and reported_sig != recomputed_sig
+    ):
+        label = SIGNIFICANCE_THRESHOLD_MISMATCH
+    else:
+        label = P_VALUE_MISMATCH
+
+    evidence = {
+        "check": "pvalue",
+        "test": test,
+        "statistic": statistic_s,
+        "df": df1,
+        "df2": df2,
+        "tails": int(tails),
+        "p_reported": format(target, "f"),
+        "comparison": comparison,
+        "p_recomputed": p_point,
+        "p_interval": [p_lo, p_hi],
+        "alpha": 0.05,
+        "intervals_overlap": comparison == "=" and consistent,
+        "decimal_places_p": decimal_places(reported),
+    }
+    return label, evidence

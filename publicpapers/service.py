@@ -1,0 +1,910 @@
+"""Assignment, submission, consensus, and the public read models.
+
+Unconfirmed submissions stay in the database. Public serializers read a paper
+only after every one of its items has cleared its threshold.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import re
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from publicpapers.calibration import calibration_specs
+from publicpapers.checks.errors import ExtractionError, IncompleteSearch
+from publicpapers.checks.runner import run_check
+from publicpapers.config import Settings
+from publicpapers.fields import ANY, FIELDS
+from publicpapers.fingerprint import fingerprint
+from publicpapers.grounding import assert_grounded
+from publicpapers.intake.fetch import (
+    DocumentTooLarge,
+    NotOpenAccess,
+    UpstreamError,
+    normalize_pmcid,
+    pmcid_for_doi,
+    pmcid_from_allowed_url,
+)
+from publicpapers.intake.pipeline import VersionFixed, ingest_xml
+from publicpapers.labels import BOT_LABELS, label_text
+from publicpapers.models import (
+    ApiToken,
+    ClusterFlag,
+    Contributor,
+    Item,
+    Lease,
+    Paper,
+    PrivateLog,
+    Submission,
+)
+from publicpapers.checks.references import norm_doi
+from publicpapers.resolver import WorkResolver
+from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
+from publicpapers.storage import Storage
+
+_DEV_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}$")
+_PUBLIC_EVIDENCE = {
+    "check",
+    "consistent",
+    "mean",
+    "sd",
+    "n",
+    "decimal_places",
+    "sd_kind",
+    "sd_divisor",
+    "low",
+    "high",
+    "reason",
+    "test",
+    "statistic",
+    "df",
+    "df2",
+    "tails",
+    "p_reported",
+    "comparison",
+    "p_recomputed",
+    "p_interval",
+    "alpha",
+    "intervals_overlap",
+    "resolved",
+    "doi",
+    "retracted",
+    "record_title",
+    "record_year",
+    "record_authors",
+    "title_similarity",
+    "authors_jaccard",
+    "year_matches",
+    "title_matches",
+    "authors_match",
+    "doi_matches",
+    "source",
+    "possible_totals",
+    "total",
+    "sum_of_squares",
+}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _parse_dt(value: str) -> datetime:
+    text = value.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    return as_utc(parsed)
+
+
+def private_log(
+    session: Session,
+    storage: Storage,
+    *,
+    kind: str,
+    payload: dict,
+    paper_id: str | None = None,
+    item_id: str | None = None,
+    contributor_id: str | None = None,
+) -> None:
+    row = PrivateLog(
+        id=new_id(),
+        kind=kind,
+        paper_id=paper_id,
+        item_id=item_id,
+        contributor_id=contributor_id,
+        payload=payload,
+        created_at=utcnow(),
+    )
+    session.add(row)
+    session.flush()
+    storage.put_bytes(
+        f"private-logs/{row.id}.json",
+        json.dumps(payload, default=str, sort_keys=True).encode(),
+        "application/json",
+    )
+
+
+def sanitize_evidence(evidence: dict | None) -> dict:
+    if not evidence:
+        return {}
+    public: dict = {}
+    for key, value in evidence.items():
+        if key not in _PUBLIC_EVIDENCE:
+            continue
+        if isinstance(value, float):
+            public[key] = round(value, 6)
+        elif isinstance(value, list) and value and isinstance(value[0], float):
+            public[key] = [round(item, 6) for item in value]
+        else:
+            public[key] = value
+    return public
+
+
+def ensure_hidden_tests(session: Session, storage: Storage) -> Paper:
+    existing = session.scalar(select(Paper).where(Paper.source == "calibration"))
+    if existing is not None:
+        return existing
+    specs = calibration_specs()
+    for spec in specs:
+        assert_grounded(spec["answer_key"], spec["text"], spec["text"], spec["kind"])
+    blob = json.dumps(specs, sort_keys=True).encode()
+    digest = "sha256:" + hashlib.sha256(blob).hexdigest()
+    paper = Paper(
+        id=new_id(),
+        pmcid=None,
+        doi=None,
+        title="Calibration items",
+        authors=[],
+        year=None,
+        field="other",
+        license=None,
+        source="calibration",
+        public=False,
+        content_hash=digest,
+        storage_key="",
+        byte_size=len(blob),
+        created_at=utcnow(),
+    )
+    session.add(paper)
+    session.flush()
+    paper.storage_key = storage.put_bytes(
+        f"snapshots/{paper.id}/calibration.json",
+        blob,
+        "application/json",
+    )
+    for position, spec in enumerate(specs):
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind=spec["kind"],
+                position=position,
+                text=spec["text"],
+                is_hidden_test=True,
+                answer_key=spec["answer_key"],
+            )
+        )
+    session.flush()
+    return paper
+
+
+def contributor_from_bearer(
+    session: Session,
+    settings: Settings,
+    token: str,
+    *,
+    dev_created_at: str | None = None,
+    dev_github_id: str | None = None,
+) -> Contributor:
+    if settings.dev_auth and token.startswith("dev:"):
+        login = token[4:]
+        if not _DEV_LOGIN.match(login):
+            raise ApiError(401, "unauthorized")
+        github_id = dev_github_id or f"dev:{login}"
+        if not _DEV_LOGIN.match(github_id) and not github_id.startswith("dev:"):
+            raise ApiError(401, "unauthorized")
+        existing = session.scalar(select(Contributor).where(Contributor.github_id == github_id))
+        if existing is not None:
+            return existing
+        created = _parse_dt(dev_created_at) if dev_created_at else utcnow()
+        row = Contributor(
+            id=new_id(),
+            github_id=github_id,
+            github_login=login,
+            github_created_at=created,
+            created_at=utcnow(),
+            fields=[],
+            recency="any",
+            payout_account=None,
+            test_correct=0,
+            test_total=0,
+        )
+        session.add(row)
+        session.flush()
+        return row
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    found = session.scalar(select(ApiToken).where(ApiToken.token_hash == digest))
+    if found is None:
+        raise ApiError(401, "unauthorized")
+    contributor = session.get(Contributor, found.contributor_id)
+    if contributor is None:
+        raise ApiError(401, "unauthorized")
+    return contributor
+
+
+def issue_token(session: Session, contributor: Contributor) -> str:
+    raw = secrets.token_urlsafe(32)
+    session.add(
+        ApiToken(
+            id=new_id(),
+            contributor_id=contributor.id,
+            token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            created_at=utcnow(),
+        )
+    )
+    session.flush()
+    return raw
+
+
+def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:
+    github_id = str(profile["id"])
+    login = str(profile["login"])
+    created = _parse_dt(str(profile["created_at"]))
+    row = session.scalar(select(Contributor).where(Contributor.github_id == github_id))
+    if row is None:
+        row = Contributor(
+            id=new_id(),
+            github_id=github_id,
+            github_login=login,
+            github_created_at=created,
+            created_at=utcnow(),
+            fields=[],
+            recency="any",
+            payout_account=None,
+            test_correct=0,
+            test_total=0,
+        )
+        session.add(row)
+        session.flush()
+    else:
+        row.github_login = login
+    token = issue_token(session, row)
+    return row, token
+
+
+def set_preferences(contributor: Contributor, fields: list[str], recency: str) -> None:
+    if recency not in {"older", "newer", "any"}:
+        raise ApiError(422, "bad_recency")
+    if not isinstance(fields, list) or not fields:
+        raise ApiError(422, "bad_field")
+    cleaned: list[str] = []
+    for field in fields:
+        if not isinstance(field, str):
+            raise ApiError(422, "bad_field")
+        if field == ANY:
+            cleaned = [ANY]
+            break
+        if field not in FIELDS or field in cleaned:
+            if field not in FIELDS:
+                raise ApiError(422, "bad_field")
+            continue
+        cleaned.append(field)
+    contributor.fields = cleaned
+    contributor.recency = recency
+
+
+def contributor_public(contributor: Contributor) -> dict:
+    accuracy = None
+    if contributor.test_total >= 3:
+        accuracy = round(contributor.test_correct / contributor.test_total, 4)
+    return {
+        "login": contributor.github_login,
+        "github_created_at": as_utc(contributor.github_created_at).isoformat(),
+        "fields": list(contributor.fields or []),
+        "recency": contributor.recency,
+        "test_total": contributor.test_total,
+        "test_accuracy": accuracy,
+    }
+
+
+def _open_lease(session: Session, contributor: Contributor, now: datetime) -> Lease | None:
+    return session.scalar(
+        select(Lease).where(
+            Lease.contributor_id == contributor.id,
+            Lease.submitted_at.is_(None),
+            Lease.expires_at > now,
+        )
+    )
+
+
+def _submitted_ids(session: Session, contributor: Contributor):
+    return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
+
+
+def _hidden_remaining(session: Session, contributor: Contributor) -> list[Item]:
+    return list(
+        session.scalars(
+            select(Item).where(
+                Item.is_hidden_test.is_(True),
+                Item.id.not_in(_submitted_ids(session, contributor)),
+            )
+        )
+    )
+
+
+def _active_leases(session: Session, item_id: str, now: datetime) -> int:
+    return int(
+        session.scalar(
+            select(func.count())
+            .select_from(Lease)
+            .where(
+                Lease.item_id == item_id,
+                Lease.submitted_at.is_(None),
+                Lease.expires_at > now,
+            )
+        )
+        or 0
+    )
+
+
+def _eligible_items(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
+    statement = (
+        select(Item)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(
+            Paper.public.is_(True),
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_at.is_(None),
+            Item.id.not_in(_submitted_ids(session, contributor)),
+        )
+    )
+    fields = list(contributor.fields or [])
+    if fields and ANY not in fields:
+        statement = statement.where(Paper.field.in_(fields))
+    if contributor.recency == "older":
+        statement = statement.where(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
+    elif contributor.recency == "newer":
+        statement = statement.where(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+    kept: list[Item] = []
+    for item in session.scalars(statement):
+        if _active_leases(session, item.id, now) < settings.max_leases_per_item:
+            kept.append(item)
+    return kept
+
+
+def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
+    """Data for the bot. No answer key, DOI, or title: the snippet is the document."""
+    return {
+        "lease_id": lease.id,
+        "expires_at": as_utc(lease.expires_at).isoformat(),
+        "item": {
+            "id": item.id,
+            "kind": item.kind,
+            "field": None if paper is None or not paper.public else paper.field,
+            "year": None if paper is None or not paper.public else paper.year,
+            "text": item.text,
+        },
+    }
+
+
+def assign_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+) -> tuple[Lease, Item]:
+    now = utcnow()
+    existing = _open_lease(session, contributor, now)
+    if existing is not None:
+        item = session.get(Item, existing.item_id)
+        if item is None:
+            raise ApiError(404, "no_items")
+        return existing, item
+    hidden = _hidden_remaining(session, contributor)
+    choice: Item | None = None
+    if contributor.test_total < settings.calibration_tests and hidden:
+        choice = random.choice(hidden)
+    elif hidden and random.random() < settings.test_item_rate:
+        choice = random.choice(hidden)
+    if choice is None:
+        eligible = _eligible_items(session, contributor, settings, now)
+        if not eligible:
+            raise ApiError(404, "no_items")
+        choice = random.choice(eligible)
+    lease = Lease(
+        id=new_id(),
+        contributor_id=contributor.id,
+        item_id=choice.id,
+        created_at=now,
+        expires_at=now + timedelta(minutes=settings.lease_minutes),
+        submitted_at=None,
+    )
+    session.add(lease)
+    session.flush()
+    return lease, choice
+
+
+def _record_cluster(
+    session: Session,
+    storage: Storage,
+    paper_id: str,
+    reason: str,
+    contributor_ids: set[str],
+    now: datetime,
+) -> None:
+    key = tuple(sorted(contributor_ids))
+    flags = session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper_id)).all()
+    for flag in flags:
+        if flag.reason == reason and tuple(sorted(flag.contributor_ids or [])) == key:
+            return
+    session.add(
+        ClusterFlag(
+            id=new_id(),
+            paper_id=paper_id,
+            reason=reason,
+            contributor_ids=list(key),
+            created_at=now,
+        )
+    )
+    private_log(
+        session,
+        storage,
+        kind="cluster",
+        paper_id=paper_id,
+        payload={"reason": reason, "contributor_ids": list(key)},
+    )
+
+
+def zeroed_contributor_ids(
+    session: Session,
+    storage: Storage,
+    paper: Paper,
+    settings: Settings,
+    now: datetime,
+) -> set[str]:
+    rows = session.scalars(
+        select(Contributor)
+        .join(Submission, Submission.contributor_id == Contributor.id)
+        .join(Item, Item.id == Submission.item_id)
+        .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+        .distinct()
+    )
+    people_by_id: dict[str, Person] = {}
+    for contributor in rows:
+        people_by_id[contributor.id] = Person(
+            contributor.id,
+            as_utc(contributor.github_created_at),
+            as_utc(contributor.created_at),
+        )
+    people = list(people_by_id.values())
+    fresh = new_account_cluster_ids(
+        people,
+        now=now,
+        min_accounts=settings.cluster_min_accounts,
+        new_account_age=timedelta(days=settings.new_account_days),
+    )
+    if fresh:
+        _record_cluster(session, storage, paper.id, "new_account_cluster", fresh, now)
+    for group in same_day_groups(
+        people,
+        window=timedelta(hours=settings.cluster_window_hours),
+        min_accounts=settings.cluster_min_accounts,
+    ):
+        _record_cluster(session, storage, paper.id, "same_day_github", group, now)
+    sticky: set[str] = set()
+    for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper.id)):
+        if flag.reason == "new_account_cluster":
+            sticky.update(flag.contributor_ids or [])
+    sticky.update(fresh)
+    return sticky
+
+
+def _mark_paper_results(session: Session, paper: Paper) -> None:
+    items = list(
+        session.scalars(
+            select(Item).where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+        )
+    )
+    confirmed = bool(items) and paper.confirmed_at is not None and all(item.confirmed_at for item in items)
+    if not confirmed:
+        paper.confirmed_at = None
+    item_by_id = {item.id: item for item in items}
+    submissions = list(
+        session.scalars(select(Submission).where(Submission.item_id.in_(item_by_id.keys() or {""})))
+    )
+    for submission in submissions:
+        item = item_by_id.get(submission.item_id)
+        if item is None or not confirmed:
+            submission.in_confirmed_result = False
+            continue
+        supporters = set(item.confirmed_contributor_ids or [])
+        submission.in_confirmed_result = (
+            submission.fingerprint == item.confirmed_fingerprint
+            and submission.contributor_id in supporters
+        )
+
+
+def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
+    if not paper.public:
+        return
+    items = list(
+        session.scalars(
+            select(Item).where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+        )
+    )
+    if items and all(item.confirmed_at is not None for item in items):
+        if paper.confirmed_at is None:
+            paper.confirmed_at = now
+    else:
+        paper.confirmed_at = None
+    _mark_paper_results(session, paper)
+
+
+def recompute_item(
+    session: Session,
+    storage: Storage,
+    item: Item,
+    settings: Settings,
+    now: datetime | None = None,
+) -> None:
+    if item.is_hidden_test:
+        return
+    now = now or utcnow()
+    paper = session.get(Paper, item.paper_id)
+    if paper is None or not paper.public:
+        return
+    zeroed = zeroed_contributor_ids(session, storage, paper, settings, now)
+    submissions = list(session.scalars(select(Submission).where(Submission.item_id == item.id)))
+    touches: list[Touch] = []
+    for submission in submissions:
+        contributor = session.get(Contributor, submission.contributor_id)
+        if contributor is None:
+            continue
+        weight = touch_weight(
+            github_created_at=as_utc(contributor.github_created_at),
+            now=now,
+            test_correct=contributor.test_correct,
+            test_total=contributor.test_total,
+            clustered=contributor.id in zeroed,
+        )
+        touches.append(
+            Touch(
+                contributor_id=contributor.id,
+                fingerprint=submission.fingerprint,
+                label=submission.server_label,
+                weight=weight,
+                quote=submission.quote,
+                evidence=sanitize_evidence(submission.server_evidence),
+                created_at=as_utc(submission.created_at),
+            )
+        )
+    decision = decide(
+        touches,
+        clean_weight=settings.clean_pass_weight,
+        flag_weight=settings.flag_weight,
+    )
+    if decision is None:
+        item.confirmed_label = None
+        item.confirmed_fingerprint = None
+        item.confirmed_quote = None
+        item.confirmed_evidence = None
+        item.confirmed_contributor_ids = None
+        item.confirmed_at = None
+        item.supporter_count = 0
+    else:
+        item.confirmed_label = decision.label
+        item.confirmed_fingerprint = decision.fingerprint
+        item.confirmed_quote = decision.quote
+        item.confirmed_evidence = decision.evidence
+        item.confirmed_contributor_ids = list(decision.contributor_ids)
+        item.supporter_count = decision.supporters
+        if item.confirmed_at is None:
+            item.confirmed_at = now
+    private_log(
+        session,
+        storage,
+        kind="consensus",
+        paper_id=paper.id,
+        item_id=item.id,
+        payload={
+            "label": item.confirmed_label,
+            "supporters": item.supporter_count,
+            "zeroed": sorted(zeroed),
+        },
+    )
+    recompute_paper(session, paper, now)
+
+
+def recompute_all(session: Session, storage: Storage, settings: Settings) -> int:
+    now = utcnow()
+    items = list(session.scalars(select(Item).where(Item.is_hidden_test.is_(False))))
+    for item in items:
+        recompute_item(session, storage, item, settings, now)
+    return len(items)
+
+
+def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> bool:
+    if not item.answer_key:
+        return False
+    return fingerprint(extraction, item.kind) == fingerprint(item.answer_key, item.kind)
+
+
+def accept_submission(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    contributor: Contributor,
+    resolver: WorkResolver,
+    *,
+    lease_id: str,
+    model: str,
+    quote: str,
+    extraction: dict,
+    bot_label: str,
+) -> Submission:
+    if not isinstance(model, str) or not model.strip() or len(model) > 200:
+        raise ApiError(422, "bad_model")
+    if bot_label not in BOT_LABELS:
+        raise ApiError(422, "bad_label")
+    if not isinstance(extraction, dict) or len(json.dumps(extraction)) > 20_000:
+        raise ApiError(422, "bad_extraction")
+    now = utcnow()
+    lease = session.get(Lease, lease_id)
+    if lease is None or lease.contributor_id != contributor.id:
+        raise ApiError(404, "lease_not_found")
+    if lease.submitted_at is not None:
+        raise ApiError(409, "lease_already_submitted")
+    if as_utc(lease.expires_at) <= now:
+        raise ApiError(409, "lease_expired")
+    item = session.get(Item, lease.item_id)
+    if item is None:
+        raise ApiError(404, "lease_not_found")
+    try:
+        assert_grounded(extraction, item.text, quote, item.kind)
+        work = None
+        check_name = str(extraction.get("check") or "")
+        needs_record = item.kind == "reference" or check_name == "reference" or extraction.get("title") or extraction.get("doi")
+        if item.kind != "reference" and check_name in {"grim", "grimmer", "pvalue"}:
+            needs_record = False
+        if needs_record and not item.is_hidden_test:
+            work = resolver.resolve(extraction)
+        label, evidence = run_check(extraction, item_kind=item.kind, work=work)
+        digest = fingerprint(extraction, item.kind)
+    except ExtractionError as exc:
+        raise ApiError(422, exc.code) from exc
+    except IncompleteSearch as exc:
+        raise ApiError(503, "check_inconclusive") from exc
+    except UpstreamError as exc:
+        raise ApiError(503, "upstream_unavailable") from exc
+    submission = Submission(
+        id=new_id(),
+        contributor_id=contributor.id,
+        item_id=item.id,
+        lease_id=lease.id,
+        model=model.strip(),
+        quote=quote,
+        extraction=extraction,
+        bot_label=bot_label,
+        server_label=label,
+        server_evidence=evidence,
+        fingerprint=digest,
+        in_confirmed_result=False,
+        created_at=now,
+    )
+    session.add(submission)
+    lease.submitted_at = now
+    session.flush()
+    private_log(
+        session,
+        storage,
+        kind="submission",
+        paper_id=item.paper_id,
+        item_id=item.id,
+        contributor_id=contributor.id,
+        payload={
+            "model": submission.model,
+            "bot_label": bot_label,
+            "server_label": label,
+            "fingerprint": digest,
+            "hidden_test": item.is_hidden_test,
+        },
+    )
+    if item.is_hidden_test:
+        matched = _score_hidden(contributor, item, extraction)
+        contributor.test_total += 1
+        if matched:
+            contributor.test_correct += 1
+        private_log(
+            session,
+            storage,
+            kind="test_score",
+            item_id=item.id,
+            contributor_id=contributor.id,
+            payload={"matched": matched, "test_total": contributor.test_total},
+        )
+        touched = session.scalars(
+            select(Item)
+            .join(Submission, Submission.item_id == Item.id)
+            .where(
+                Submission.contributor_id == contributor.id,
+                Item.is_hidden_test.is_(False),
+            )
+        )
+        seen: set[str] = set()
+        for other in touched:
+            if other.id in seen:
+                continue
+            seen.add(other.id)
+            recompute_item(session, storage, other, settings, now)
+        return submission
+    recompute_item(session, storage, item, settings, now)
+    return submission
+
+
+def public_paper(session: Session, doi: str) -> dict:
+    needle = norm_doi(doi)
+    if not needle:
+        raise ApiError(422, "bad_doi")
+    paper = session.scalar(select(Paper).where(Paper.doi == needle, Paper.public.is_(True)))
+    if paper is None:
+        return {"doi": needle, "status": "unknown"}
+    if paper.confirmed_at is None:
+        return {
+            "doi": paper.doi,
+            "status": "unconfirmed",
+            "title": paper.title,
+            "year": paper.year,
+            "content_hash": paper.content_hash,
+        }
+    items = session.scalars(
+        select(Item)
+        .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+        .order_by(Item.position)
+    )
+    findings = []
+    for item in items:
+        if not item.confirmed_label:
+            continue
+        findings.append(
+            {
+                "kind": item.kind,
+                "label": item.confirmed_label,
+                "label_text": label_text(item.confirmed_label),
+                "quote": item.confirmed_quote,
+                "evidence": sanitize_evidence(item.confirmed_evidence),
+                "supporters": item.supporter_count,
+            }
+        )
+    return {
+        "doi": paper.doi,
+        "status": "confirmed",
+        "title": paper.title,
+        "authors": paper.authors,
+        "year": paper.year,
+        "field": paper.field,
+        "content_hash": paper.content_hash,
+        "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
+        "findings": findings,
+    }
+
+
+def recent_confirmed(session: Session, limit: int = 20) -> list[dict]:
+    papers = session.scalars(
+        select(Paper)
+        .where(
+            Paper.public.is_(True),
+            Paper.confirmed_at.is_not(None),
+            Paper.doi.is_not(None),
+        )
+        .order_by(Paper.confirmed_at.desc())
+        .limit(limit)
+    )
+    return [{"doi": paper.doi, "title": paper.title, "year": paper.year} for paper in papers]
+
+
+def leaderboard_rows(session: Session, limit: int = 100) -> list[dict]:
+    counted = func.count(Submission.id)
+    rows = session.execute(
+        select(Contributor, counted)
+        .join(Submission, Submission.contributor_id == Contributor.id)
+        .where(Submission.in_confirmed_result.is_(True))
+        .group_by(Contributor.id)
+        .order_by(counted.desc(), Contributor.github_login)
+        .limit(limit)
+    ).all()
+    result = []
+    for contributor, count in rows:
+        accuracy = None
+        if contributor.test_total >= 3:
+            accuracy = round(contributor.test_correct / contributor.test_total, 4)
+        result.append(
+            {
+                "login": contributor.github_login,
+                "confirmed_checks": int(count),
+                "github_since": as_utc(contributor.github_created_at).year,
+                "test_accuracy": accuracy,
+            }
+        )
+    return result
+
+
+def ingest_identifier(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    *,
+    pmcid: str | None,
+    doi: str | None,
+    url: str | None,
+    client,
+) -> Paper:
+    """Fetch by PMCID, DOI, or an allowlisted URL. There is no file parameter."""
+    from publicpapers.intake.fetch import fetch_pmc_xml, openalex_work
+
+    try:
+        if pmcid:
+            target = normalize_pmcid(pmcid)
+        elif doi:
+            target = pmcid_for_doi(client, doi, contact=settings.contact_email)
+        elif url:
+            target = pmcid_from_allowed_url(url)
+        else:
+            raise ApiError(422, "identifier_required")
+        xml = fetch_pmc_xml(client, target, contact=settings.contact_email)
+        parsed_doi = None
+        try:
+            from publicpapers.intake.jats import parse_jats
+
+            parsed_doi = parse_jats(xml).doi
+        except ValueError as exc:
+            raise ApiError(422, "not_open_full_text") from exc
+        openalex = None
+        if parsed_doi:
+            try:
+                openalex = openalex_work(client, parsed_doi, contact=settings.contact_email)
+            except UpstreamError:
+                openalex = None
+        paper = ingest_xml(session, storage, pmcid=target, xml=xml, openalex=openalex)
+    except ApiError:
+        raise
+    except NotOpenAccess as exc:
+        raise ApiError(422, "not_open_full_text") from exc
+    except VersionFixed as exc:
+        raise ApiError(409, "version_fixed") from exc
+    except DocumentTooLarge as exc:
+        raise ApiError(422, "document_too_large") from exc
+    except UpstreamError as exc:
+        raise ApiError(503, "upstream_unavailable") from exc
+    except ValueError as exc:
+        code = str(exc) if str(exc) in {"bad_pmcid", "bad_doi", "url_not_allowed", "url_has_no_pmcid", "not_jats"} else "bad_identifier"
+        raise ApiError(422, code) from exc
+    private_log(
+        session,
+        storage,
+        kind="intake",
+        paper_id=paper.id,
+        payload={"pmcid": paper.pmcid, "doi": paper.doi, "content_hash": paper.content_hash},
+    )
+    return paper

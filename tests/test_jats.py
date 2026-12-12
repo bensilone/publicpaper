@@ -1,0 +1,93 @@
+from publicpapers.intake.jats import parse_jats
+from publicpapers.intake.pipeline import VersionFixed, ingest_xml
+from publicpapers.storage import LocalStorage
+
+FIXTURE = b"""<?xml version="1.0"?>
+<article>
+  <front>
+    <article-meta>
+      <article-id pub-id-type="doi">10.1234/example.paper</article-id>
+      <article-id pub-id-type="pmcid">PMC123</article-id>
+      <title-group><article-title>Example study of integer scores</article-title></title-group>
+      <contrib-group>
+        <contrib contrib-type="author">
+          <name><surname>Smith</surname><given-names>Ada</given-names></name>
+        </contrib>
+      </contrib-group>
+      <pub-date pub-type="epub"><year>2019</year></pub-date>
+      <license license-type="open-access">
+        <license-p>This is an open access article under CC-BY.</license-p>
+      </license>
+    </article-meta>
+  </front>
+  <body>
+    <p>The groups differed, t(18) = 2.10, p = .050, which we report directly.</p>
+    <p>The mean score was M = 5.23 (N = 10) in the sample.</p>
+    <table-wrap>
+      <caption><p>Scores by group</p></caption>
+      <table>
+        <tr><th>Group</th><th>Mean</th></tr>
+        <tr><td>A</td><td>5.23</td></tr>
+      </table>
+    </table-wrap>
+  </body>
+  <back>
+    <ref-list>
+      <ref id="r1">
+        <element-citation>
+          <article-title>Sleep and serotonin in healthy adults</article-title>
+          <year>2014</year>
+          <person-group><name><surname>Doe</surname><given-names>Jane</given-names></name></person-group>
+          <pub-id pub-id-type="doi">10.5555/sleep</pub-id>
+        </element-citation>
+      </ref>
+    </ref-list>
+  </back>
+</article>
+"""
+
+
+def test_parser_splits_statistic_table_and_reference():
+    paper = parse_jats(FIXTURE)
+    assert paper.doi == "10.1234/example.paper"
+    assert paper.year == 2019
+    assert paper.authors == ["Ada Smith"]
+    assert paper.closed is False
+    kinds = [item.kind for item in paper.items]
+    assert kinds.count("statistic") == 2
+    assert kinds.count("table") == 1
+    assert kinds.count("reference") == 1
+    assert any("t(18)" in item.text for item in paper.items)
+    assert any("10.5555/sleep" in item.text for item in paper.items)
+
+
+def test_closed_license_is_detected():
+    xml = FIXTURE.replace(
+        b'<license license-type="open-access">\n        <license-p>This is an open access article under CC-BY.</license-p>\n      </license>',
+        b"<license><license-p>All rights reserved.</license-p></license>",
+    )
+    paper = parse_jats(xml)
+    assert paper.closed is True
+
+
+def test_ingest_fixes_the_first_hash(tmp_path, client):
+    storage = LocalStorage(tmp_path / "snap")
+    session = client.app.state.Session()
+    try:
+        first = ingest_xml(session, storage, pmcid="PMC123", xml=FIXTURE)
+        session.commit()
+        again = ingest_xml(session, storage, pmcid="PMC123", xml=FIXTURE)
+        session.commit()
+        assert again.id == first.id
+        assert first.content_hash.startswith("sha256:")
+        changed = FIXTURE.replace(b"Example study", b"Example report")
+        try:
+            ingest_xml(session, storage, pmcid="PMC123", xml=changed)
+            raise AssertionError("expected the first snapshot to stay fixed")
+        except VersionFixed:
+            session.rollback()
+        session.expire_all()
+        stored = session.get(type(first), first.id)
+        assert stored.content_hash == first.content_hash
+    finally:
+        session.close()

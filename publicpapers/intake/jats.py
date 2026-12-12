@@ -1,0 +1,254 @@
+"""Split JATS XML into tables, reported statistics, and references."""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ParsedItem:
+    kind: str
+    text: str
+
+
+@dataclass
+class ParsedPaper:
+    title: str = ""
+    doi: str | None = None
+    pmcid: str | None = None
+    year: int | None = None
+    authors: list[str] = field(default_factory=list)
+    license: str | None = None
+    closed: bool = False
+    subjects: list[str] = field(default_factory=list)
+    items: list[ParsedItem] = field(default_factory=list)
+
+
+def local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def norm_ws(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip()
+
+
+_P_T = re.compile(
+    r"\bt\s*\(\s*\d+(?:\.\d+)?\s*\)\s*=\s*[-+]?\d*\.?\d+\s*,?\s*p\s*[<>=]\s*\.?\d*\.?\d+",
+    re.I,
+)
+_P_F = re.compile(
+    r"\bF\s*\(\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*\)\s*=\s*[-+]?\d*\.?\d+\s*,?\s*p\s*[<>=]\s*\.?\d*\.?\d+",
+    re.I,
+)
+_P_CHI = re.compile(
+    r"(?:χ\s*(?:\^?2|²)|chi(?:\s*[- ]?\s*square|\s*2))\s*\(\s*\d+(?:\.\d+)?\s*\)\s*=\s*[-+]?\d*\.?\d+",
+    re.I,
+)
+_P_Z = re.compile(r"\bz\s*=\s*[-+]?\d*\.?\d+\s*,?\s*p\s*[<>=]\s*\.?\d*\.?\d+", re.I)
+_P_R = re.compile(
+    r"\br\s*(?:\(\s*\d+(?:\.\d+)?\s*\))?\s*=\s*[-+]?\d*\.?\d+\s*,?\s*p\s*[<>=]\s*\.?\d*\.?\d+",
+    re.I,
+)
+_P_MEAN = re.compile(
+    r"\b(?:mean|M)\b[^.]{0,80}?\d+\.\d+[^.]{0,60}?\b[Nn]\s*=\s*\d+",
+    re.I,
+)
+_STAT_PATTERNS = (_P_T, _P_F, _P_CHI, _P_Z, _P_R, _P_MEAN)
+
+
+def is_statistic_sentence(sentence: str) -> bool:
+    return any(pattern.search(sentence) for pattern in _STAT_PATTERNS)
+
+
+def sentences(text: str) -> list[str]:
+    compact = norm_ws(text)
+    if not compact:
+        return []
+    parts = re.split(r"(?<=[.?!])\s+", compact)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _parent_map(root: ET.Element) -> dict[ET.Element, ET.Element]:
+    return {child: node for node in root.iter() for child in list(node)}
+
+
+def _skipped(element: ET.Element, parents: dict[ET.Element, ET.Element]) -> bool:
+    skip = {"ref-list", "ref", "table", "table-wrap", "fn", "ack", "back"}
+    current: ET.Element | None = element
+    while current is not None:
+        if local(current.tag) in skip:
+            return True
+        current = parents.get(current)
+    return False
+
+
+def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: str) -> bool:
+    current = parents.get(element)
+    while current is not None:
+        if local(current.tag) == name:
+            return True
+        current = parents.get(current)
+    return False
+
+
+def _text(element: ET.Element) -> str:
+    parts: list[str] = []
+    for node in element.iter():
+        if node.text and node.text.strip():
+            parts.append(node.text.strip())
+        if node.tail and node.tail.strip():
+            parts.append(node.tail.strip())
+    return norm_ws(" ".join(parts))
+
+
+def _table_text(element: ET.Element) -> str:
+    lines: list[str] = []
+    for child in element.iter():
+        if local(child.tag) in {"caption", "label"} and child is not element:
+            caption = _text(child)
+            if caption and caption not in lines:
+                lines.append(caption)
+    for row in element.iter():
+        if local(row.tag) not in {"tr", "row"}:
+            continue
+        cells = [
+            norm_ws("".join(cell.itertext()))
+            for cell in list(row)
+            if local(cell.tag) in {"td", "th", "cell"}
+        ]
+        if any(cells):
+            lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def _license_blob(element: ET.Element) -> str:
+    hrefs = " ".join(str(value) for value in element.attrib.values())
+    return norm_ws(hrefs + " " + "".join(element.itertext()))
+
+
+def _closed_license(root: ET.Element) -> tuple[str | None, bool]:
+    blobs: list[str] = []
+    open_markers = ("creativecommons", "cc-by", "cc by", "public domain", "open access", "open-access")
+    for element in root.iter():
+        if local(element.tag) != "license":
+            continue
+        blob = _license_blob(element)
+        if blob:
+            blobs.append(blob)
+    if not blobs:
+        return None, False
+    joined = " ".join(blobs)
+    folded = joined.casefold()
+    if any(marker in folded for marker in open_markers):
+        return joined[:500], False
+    if "all rights reserved" in folded:
+        return joined[:500], True
+    return joined[:500], False
+
+
+def _year(root: ET.Element) -> int | None:
+    candidates: list[tuple[int, int]] = []
+    for element in root.iter():
+        if local(element.tag) != "pub-date":
+            continue
+        year_text = ""
+        for child in element.iter():
+            if local(child.tag) == "year" and child.text:
+                year_text = child.text.strip()
+                break
+        if not year_text.isdigit():
+            continue
+        kind = str(element.attrib.get("pub-type") or element.attrib.get("date-type") or "")
+        rank = 0 if kind in {"epub", "collection", "pmc-release"} else 1
+        candidates.append((rank, int(year_text)))
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][1]
+
+
+def _authors(root: ET.Element) -> list[str]:
+    names: list[str] = []
+    for element in root.iter():
+        if local(element.tag) != "contrib":
+            continue
+        if element.attrib.get("contrib-type", "author") not in {"author", ""}:
+            continue
+        surname = ""
+        given = ""
+        for child in element.iter():
+            if local(child.tag) == "surname" and child.text:
+                surname = child.text.strip()
+            elif local(child.tag) == "given-names" and child.text:
+                given = child.text.strip()
+        if surname or given:
+            names.append(norm_ws(f"{given} {surname}"))
+    return names
+
+
+def _article_id(root: ET.Element, kind: str) -> str | None:
+    for element in root.iter():
+        if local(element.tag) != "article-id":
+            continue
+        pub_type = str(element.attrib.get("pub-id-type") or "").casefold()
+        if pub_type == kind and element.text:
+            return element.text.strip()
+    return None
+
+
+def parse_jats(xml: bytes) -> ParsedPaper:
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise ValueError("not_jats") from exc
+    if local(root.tag) not in {"article", "pmc-articleset"}:
+        # Some responses wrap a single article.
+        article = next((node for node in root.iter() if local(node.tag) == "article"), None)
+        if article is None:
+            raise ValueError("not_jats")
+        root = article
+    parents = _parent_map(root)
+    license_text, closed = _closed_license(root)
+    subjects = [
+        _text(element)
+        for element in root.iter()
+        if local(element.tag) in {"subject", "kwd"} and _text(element)
+    ]
+    title = ""
+    for element in root.iter():
+        if local(element.tag) == "article-title" and not title:
+            title = _text(element)
+            break
+    paper = ParsedPaper(
+        title=title,
+        doi=_article_id(root, "doi"),
+        pmcid=_article_id(root, "pmcid"),
+        year=_year(root),
+        authors=_authors(root),
+        license=license_text,
+        closed=closed,
+        subjects=subjects,
+    )
+    seen: set[str] = set()
+    for element in root.iter():
+        name = local(element.tag)
+        if name == "p" and not _skipped(element, parents):
+            for sentence in sentences(_text(element)):
+                if len(sentence) > 2000 or sentence in seen:
+                    continue
+                if is_statistic_sentence(sentence):
+                    paper.items.append(ParsedItem("statistic", sentence))
+                    seen.add(sentence)
+        elif name == "table-wrap" or (name == "table" and not _inside(element, parents, "table-wrap")):
+            text = _table_text(element)
+            if len(text) >= 20 and re.search(r"\d", text) and text not in seen:
+                paper.items.append(ParsedItem("table", text))
+                seen.add(text)
+        elif name == "ref":
+            text = _text(element)
+            if len(text) >= 30 and text not in seen:
+                paper.items.append(ParsedItem("reference", text))
+                seen.add(text)
+    return paper

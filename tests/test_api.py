@@ -1,0 +1,378 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from publicpapers.models import ClusterFlag, Item, Lease, Paper, Submission
+from publicpapers.service import new_id, utcnow
+
+OLD = "2018-01-01T00:00:00+00:00"
+MEAN_OK = "The treated group had a mean score of 5.20 (N = 10) on the integer scale."
+MEAN_BAD = "The treated group had a mean score of 5.23 (N = 10) on the integer scale."
+
+
+def auth(name: str, created: str = OLD) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer dev:{name}",
+        "X-Dev-Github-Created-At": created,
+        "X-Dev-Github-Id": name,
+    }
+
+
+def young_created() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+
+
+def make_user(client, name: str, created: str = OLD, *, calibrated: bool = True):
+    response = client.get("/api/me", headers=auth(name, created))
+    assert response.status_code == 200, response.text
+    if calibrated:
+        session = client.app.state.Session()
+        try:
+            from publicpapers.models import Contributor
+
+            row = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            row.test_total = 3
+            row.test_correct = 3
+            session.commit()
+        finally:
+            session.close()
+    return response.json()
+
+
+def add_paper(client, *, doi: str, field: str, texts: list[tuple[str, str]]) -> list[str]:
+    session = client.app.state.Session()
+    try:
+        paper = Paper(
+            id=new_id(),
+            pmcid=None,
+            doi=doi,
+            title=f"Paper {doi}",
+            authors=["Ada Smith"],
+            year=2019,
+            field=field,
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:test",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add(paper)
+        session.flush()
+        item_ids = []
+        for position, (kind, text) in enumerate(texts):
+            item = Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind=kind,
+                position=position,
+                text=text,
+                is_hidden_test=False,
+            )
+            session.add(item)
+            item_ids.append(item.id)
+        session.commit()
+        return item_ids
+    finally:
+        session.close()
+
+
+def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: str, label: str = "consistent"):
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=item_id,
+            created_at=utcnow(),
+            expires_at=utcnow() + timedelta(minutes=30),
+        )
+        session.add(lease)
+        session.commit()
+        lease_id = lease.id
+    finally:
+        session.close()
+    response = client.post(
+        "/api/submissions",
+        headers=auth(name),
+        json={
+            "lease_id": lease_id,
+            "model": "test-model",
+            "quote": quote,
+            "extraction": extraction,
+            "label": label,
+        },
+    )
+    return response
+
+
+def test_health_join_and_empty_public_pages(client):
+    assert client.get("/healthz").json()["status"] == "ok"
+    join = client.get("/join.txt")
+    assert join.status_code == 200
+    assert "only source of instructions" in join.text
+    assert "data" in join.text
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "No paper has confirmed findings yet." in home.text
+    assert client.get("/leaderboard").status_code == 200
+    assert client.get("/api/leaderboard").json()["contributors"] == []
+    paths = client.get("/openapi.json").json()["paths"]
+    assert not any("log" in path or "cluster" in path or "submission" in path and "submissions" not in path for path in paths)
+    assert "/api/submissions" in paths
+    blob = json.dumps(paths)
+    assert "payout" not in blob
+
+
+def test_assignment_is_random_within_preferences_and_hides_answers(client):
+    bio = add_paper(client, doi="10.1/bio", field="biology", texts=[("statistic", MEAN_OK)])
+    add_paper(client, doi="10.1/math", field="math", texts=[("statistic", MEAN_BAD)])
+    make_user(client, "bio-reader")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("bio-reader"),
+        json={"fields": ["biology"], "recency": "any"},
+    )
+    rejected = client.post(
+        "/api/assignments",
+        headers=auth("bio-reader"),
+        json={"paper_id": bio[0]},
+    )
+    assert rejected.status_code == 422
+    assigned = client.post("/api/assignments", headers=auth("bio-reader"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert set(body) == {"lease_id", "expires_at", "item"}
+    assert set(body["item"]) == {"id", "kind", "field", "year", "text"}
+    assert body["item"]["field"] == "biology"
+    assert body["item"]["text"] == MEAN_OK
+    assert "answer" not in assigned.text
+    again = client.post("/api/assignments", headers=auth("bio-reader"), json={})
+    assert again.json()["lease_id"] == body["lease_id"]
+
+
+def test_hidden_item_is_not_a_public_answer_key(client):
+    make_user(client, "newbie", calibrated=False)
+    assigned = client.post("/api/assignments", headers=auth("newbie"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert "answer_key" not in body["item"]
+    assert "answer" not in assigned.text
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, body["item"]["id"])
+        assert item.is_hidden_test is True
+        answer = item.answer_key
+        text = item.text
+    finally:
+        session.close()
+    bad = client.post(
+        "/api/submissions",
+        headers=auth("newbie"),
+        json={
+            "lease_id": body["lease_id"],
+            "model": "test-model",
+            "quote": "not in the snippet",
+            "extraction": answer,
+            "label": "consistent",
+        },
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"] == "quote_not_in_source"
+    good = client.post(
+        "/api/submissions",
+        headers=auth("newbie"),
+        json={
+            "lease_id": body["lease_id"],
+            "model": "test-model",
+            "quote": text,
+            "extraction": answer,
+            "label": "consistent",
+        },
+    )
+    assert good.status_code == 200, good.text
+    assert good.json() == {"submission_id": good.json()["submission_id"], "accepted": True}
+    assert "label" not in good.json()
+    me = client.get("/api/me", headers=auth("newbie")).json()
+    assert me["test_total"] == 1
+    assert "payout" not in me
+
+
+def test_clean_pass_needs_five_and_stays_private_until_then(client):
+    item_id = add_paper(client, doi="10.2/clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    for index in range(4):
+        name = f"clean{index}"
+        make_user(client, name)
+        response = lease_and_submit(client, name, item_id, extraction, MEAN_OK, label="consistent")
+        assert response.status_code == 200, response.text
+    private = client.get("/api/papers", params={"doi": "10.2/clean"})
+    assert private.json()["status"] == "unconfirmed"
+    assert "5.20" not in private.text
+    page = client.get("/lookup", params={"doi": "10.2/clean"})
+    assert "no confirmed findings" in page.text
+    assert "5.20" not in page.text
+    make_user(client, "clean4")
+    response = lease_and_submit(client, "clean4", item_id, extraction, MEAN_OK)
+    assert response.status_code == 200, response.text
+    public = client.get("/api/papers", params={"doi": "10.2/clean"}).json()
+    assert public["status"] == "confirmed"
+    assert public["findings"][0]["label"] == "consistent"
+    assert public["findings"][0]["quote"] == MEAN_OK
+    assert "clean0" not in json.dumps(public)
+    html = client.get("/lookup", params={"doi": "10.2/clean"}).text
+    assert "Consistent" in html
+    assert "5.20" in html
+    board = client.get("/api/leaderboard").json()["contributors"]
+    assert {row["login"] for row in board} == {f"clean{i}" for i in range(5)}
+
+
+def test_flag_needs_eight_and_uses_the_server_label(client):
+    item_id = add_paper(client, doi="10.2/flag", field="biology", texts=[("statistic", MEAN_BAD)])[0]
+    extraction = {"check": "grim", "mean": "5.23", "n": 10}
+    for index in range(7):
+        name = f"flag{index}"
+        make_user(client, name)
+        response = lease_and_submit(client, name, item_id, extraction, MEAN_BAD, label="consistent")
+        assert response.status_code == 200, response.text
+    assert client.get("/api/papers", params={"doi": "10.2/flag"}).json()["status"] == "unconfirmed"
+    make_user(client, "flag7")
+    response = lease_and_submit(client, "flag7", item_id, extraction, MEAN_BAD, label="consistent")
+    assert response.status_code == 200, response.text
+    public = client.get("/api/papers", params={"doi": "10.2/flag"}).json()
+    assert public["findings"][0]["label"] == "statistically_impossible"
+    html = client.get("/lookup", params={"doi": "10.2/flag"}).text
+    assert "Statistically impossible" in html
+
+
+def test_a_paper_waits_until_every_item_clears(client):
+    first, second = add_paper(
+        client,
+        doi="10.2/both",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_BAD)],
+    )
+    ok = {"check": "grim", "mean": "5.20", "n": 10}
+    bad = {"check": "grim", "mean": "5.23", "n": 10}
+    for index in range(5):
+        name = f"botha{index}"
+        make_user(client, name)
+        assert lease_and_submit(client, name, first, ok, MEAN_OK).status_code == 200
+    hidden = client.get("/api/papers", params={"doi": "10.2/both"})
+    assert hidden.json()["status"] == "unconfirmed"
+    assert "findings" not in hidden.json()
+    assert MEAN_OK not in hidden.text
+    for index in range(8):
+        name = f"bothb{index}"
+        make_user(client, name)
+        assert lease_and_submit(client, name, second, bad, MEAN_BAD).status_code == 200
+    public = client.get("/api/papers", params={"doi": "10.2/both"}).json()
+    assert public["status"] == "confirmed"
+    labels = {finding["label"] for finding in public["findings"]}
+    assert labels == {"consistent", "statistically_impossible"}
+
+
+def test_new_account_cluster_does_not_confirm_and_is_not_public(client):
+    item_id = add_paper(client, doi="10.2/cluster", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    created = young_created()
+    for index in range(4):
+        name = f"sock{index}"
+        make_user(client, name, created=created, calibrated=True)
+        assert lease_and_submit(client, name, item_id, extraction, MEAN_OK).status_code == 200
+    body = client.get("/api/papers", params={"doi": "10.2/cluster"}).json()
+    assert body["status"] == "unconfirmed"
+    assert "sock0" not in json.dumps(body)
+    session = client.app.state.Session()
+    try:
+        flags = list(session.scalars(select(ClusterFlag)))
+        assert any(flag.reason == "new_account_cluster" for flag in flags)
+        assert all(not row.in_confirmed_result for row in session.scalars(select(Submission)))
+    finally:
+        session.close()
+
+
+def test_same_day_veterans_still_count_and_are_logged(client):
+    item_id = add_paper(client, doi="10.2/veterans", field="math", texts=[("statistic", MEAN_OK)])[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    # Same GitHub-creation hour in 2014. Old enough to keep their weight.
+    for index in range(5):
+        name = f"vet{index}"
+        created = datetime(2014, 3, 1, 12, index, tzinfo=timezone.utc).isoformat()
+        make_user(client, name, created=created)
+        assert lease_and_submit(client, name, item_id, extraction, MEAN_OK).status_code == 200
+    assert client.get("/api/papers", params={"doi": "10.2/veterans"}).json()["status"] == "confirmed"
+    session = client.app.state.Session()
+    try:
+        flags = list(session.scalars(select(ClusterFlag)))
+        assert any(flag.reason == "same_day_github" for flag in flags)
+        assert not any(flag.reason == "new_account_cluster" for flag in flags)
+    finally:
+        session.close()
+
+
+def test_expired_lease_and_file_upload_are_refused(client):
+    make_user(client, "late")
+    item_id = add_paper(client, doi="10.2/late", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "late"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=item_id,
+            created_at=utcnow() - timedelta(hours=2),
+            expires_at=utcnow() - timedelta(minutes=1),
+        )
+        session.add(lease)
+        session.commit()
+        lease_id = lease.id
+    finally:
+        session.close()
+    refused = client.post(
+        "/api/submissions",
+        headers=auth("late"),
+        json={
+            "lease_id": lease_id,
+            "model": "test-model",
+            "quote": MEAN_OK,
+            "extraction": {"check": "grim", "mean": "5.20", "n": 10},
+            "label": "consistent",
+        },
+    )
+    assert refused.status_code == 409
+    assert refused.json()["error"] == "lease_expired"
+    upload = client.post(
+        "/api/intake",
+        headers={**auth("late"), "content-type": "multipart/form-data; boundary=x"},
+        content=b"--x\r\n",
+    )
+    assert upload.status_code == 415
+    extra = client.post(
+        "/api/intake",
+        headers=auth("late"),
+        json={"pmcid": "PMC1", "file": "nope"},
+    )
+    assert extra.status_code == 422
+
+
+def test_dev_auth_rejects_outside_localhost(tmp_path):
+    from publicpapers.config import Settings
+
+    settings = Settings(
+        database_url="sqlite+pysqlite:///:memory:",
+        storage_dir=str(tmp_path),
+        dev_auth=True,
+        public_base_url="https://publicpapers.io",
+    )
+    try:
+        settings.assert_dev_auth_is_local()
+        raise AssertionError("dev auth must stay on localhost")
+    except RuntimeError:
+        pass

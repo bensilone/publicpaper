@@ -1,0 +1,92 @@
+"""Store one fetched document and its atomic items. The first hash is the version."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from publicpapers.fields import field_from_openalex, field_from_text
+from publicpapers.intake.fetch import NotOpenAccess
+from publicpapers.intake.jats import parse_jats
+from publicpapers.models import Item, Paper
+from publicpapers.storage import Storage
+
+
+class VersionFixed(Exception):
+    """A different byte string arrived for a document that is already fixed."""
+
+
+def _new_id() -> str:
+    import uuid
+
+    return str(uuid.uuid4())
+
+
+def ingest_xml(
+    session: Session,
+    storage: Storage,
+    *,
+    pmcid: str | None,
+    xml: bytes,
+    openalex: dict | None = None,
+    source: str = "pmc_oa",
+) -> Paper:
+    parsed = parse_jats(xml)
+    if parsed.closed:
+        raise NotOpenAccess()
+    digest = "sha256:" + hashlib.sha256(xml).hexdigest()
+    pmcid = (pmcid or parsed.pmcid or "").upper() or None
+    doi = (parsed.doi or "").strip() or None
+    existing = None
+    if pmcid:
+        existing = session.scalar(select(Paper).where(Paper.pmcid == pmcid))
+    if existing is None and doi:
+        existing = session.scalar(select(Paper).where(Paper.doi == doi))
+    if existing is not None:
+        if existing.content_hash == digest:
+            return existing
+        raise VersionFixed()
+    field = field_from_openalex(openalex) or field_from_text(" ".join(parsed.subjects)) or "medicine"
+    year = parsed.year
+    if year is None and openalex and openalex.get("publication_year"):
+        try:
+            year = int(openalex["publication_year"])
+        except (TypeError, ValueError):
+            year = None
+    paper = Paper(
+        id=_new_id(),
+        pmcid=pmcid,
+        doi=doi,
+        title=parsed.title,
+        authors=parsed.authors,
+        year=year,
+        field=field,
+        license=parsed.license,
+        source=source,
+        public=True,
+        content_hash=digest,
+        storage_key="",
+        openalex_id=(openalex or {}).get("id") if isinstance(openalex, dict) else None,
+        byte_size=len(xml),
+        created_at=datetime.now(timezone.utc),
+    )
+    session.add(paper)
+    session.flush()
+    key = f"snapshots/{paper.id}/{digest.removeprefix('sha256:')}.xml"
+    paper.storage_key = storage.put_bytes(key, xml, "application/xml")
+    for position, item in enumerate(parsed.items):
+        session.add(
+            Item(
+                id=_new_id(),
+                paper_id=paper.id,
+                kind=item.kind,
+                position=position,
+                text=item.text,
+                is_hidden_test=False,
+            )
+        )
+    session.flush()
+    return paper

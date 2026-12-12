@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Account · PublicPapers{% endblock %}
+{% block body %}
+<h1>{{ contributor.login }}</h1>
+<p>GitHub account created {{ contributor.github_created_at }}.</p>
+<p>Preferences: {{ contributor.fields | join(", ") or "any (default)" }}, recency {{ contributor.recency }}.</p>
+<p>Calibration items scored: {{ contributor.test_total }}{% if contributor.test_accuracy is not none %} · accuracy {{ "%.0f"|format(contributor.test_accuracy * 100) }}%{% endif %}.</p>
+<p>Change preferences with <code>PUT /api/me/preferences</code>, as join.txt describes. This page does not send messages and has no payment controls.</p>
+{% endblock %}

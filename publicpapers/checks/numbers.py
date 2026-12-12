@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
 
 from publicpapers.checks.errors import ExtractionError
 
 
+def ascii_number(raw: str) -> str:
+    """Compatibility digits become ASCII so a printed ５.２０ is the number 5.20."""
+    text = unicodedata.normalize("NFKC", raw.strip())
+    chars = []
+    for char in text:
+        if char.isdecimal():
+            chars.append(str(unicodedata.decimal(char)))
+        else:
+            chars.append(char)
+    return "".join(chars)
+
+
 def decimal_places(raw: str) -> int:
-    text = raw.strip()
+    text = ascii_number(raw)
     if text.startswith(("+", "-")):
         text = text[1:]
     if "." not in text:
@@ -20,7 +33,7 @@ def decimal_places(raw: str) -> int:
 
 
 def parse_reported(raw: str) -> Decimal:
-    text = raw.strip()
+    text = ascii_number(raw)
     if text.startswith("."):
         text = "0" + text
     if text.startswith("-."):

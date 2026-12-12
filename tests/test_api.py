@@ -250,6 +250,11 @@ def test_join_documents_release_year_authors_and_hidden_tests(client):
     assert "EMBL:SRP017681" in text
     assert "Enable Device Flow" not in text
     assert "dev:" not in text
+    assert "translated" in text
+    assert "caption" in text
+    assert "number_not_in_quote" in text
+    assert "bad_label" in text
+    assert "omit doi" in text.casefold()
 
 
 def test_postgres_json_upgrade_is_idempotent(client):

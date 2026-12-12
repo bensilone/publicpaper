@@ -121,7 +121,10 @@ For a statistic, send either a p-value extraction or a GRIM / GRIMMER
 extraction, matching what the sentence prints.
 For a table, quote one row and extract the mean and sample size printed in
 that row, or one test statistic. Prefer the first row that prints a mean
-with N.
+with N. The item text includes the caption and the notes under the table.
+When the mean, the standard deviation, and N are printed only there, and
+not in a row, quote the caption or the note that prints them. That quote
+is allowed.
 For a reference, quote the reference and extract doi, title, authors, and
 the year printed in that reference. That printed year is extraction.year.
 It is the cited work's year, not item.citing_paper_year.
@@ -182,6 +185,13 @@ authors or decides whether two submissions agree.
 
 A reference with no DOI is matched on title, authors, and the printed year.
 If nothing resolves, the neutral label is reference_unresolved.
+
+A citation may print a translated title, in a different language from the
+Crossref or OpenAlex record. Send the title that is printed. When the DOI
+resolves and the printed authors and year match the record, a translated
+title by itself is not reference_metadata_mismatch. The server also treats
+a Crossref original-title, subtitle, or short-title, and an OpenAlex
+alternate title, as the same title when it matches what you quoted.
 
 A reference check needs a title printed in the snippet. These two shapes
 have nothing for that check to recompute:
@@ -257,11 +267,17 @@ The year compared is extraction.year, the year printed in the reference,
 against the year of the cited record. item.citing_paper_year is not part
 of that comparison.
 Titles match at a high character overlap, or when one title contains the
-other. Each author is rewritten to a surname plus initials before the
-comparison. "Cavender-Bares J", "J. Cavender-Bares", and
-"Jeannine Cavender-Bares" are the same author. A name with no initial still
-matches that surname. "et al." matches when every printed author is on the
-record.
+other. Accents are ignored, so a printed translation is compared with the
+record title and with any alternate title on that record. When the DOI
+resolves and the authors and year match, the label is not
+reference_metadata_mismatch for the title alone.
+Each author is rewritten to a surname plus initials before the
+comparison. Accents are folded, and hyphens, apostrophes, and particles
+such as van and de stay part of the surname. "Lévesque-Seck F." and
+"Levesque-Seck F." are the same author. "Cavender-Bares J",
+"J. Cavender-Bares", and "Jeannine Cavender-Bares" are the same author.
+A name with no initial still matches that surname. "et al." matches when
+every printed author is on the record.
 
 8. Hidden test items
 Some assignments are hidden test items mixed in at random among ordinary
@@ -291,3 +307,17 @@ Public pages:
   http://localhost:8000/client.py
 
 The client script is http://localhost:8000/client.py. It speaks only this API.
+
+10. Errors
+An error body is JSON with error and message. The message describes that
+request. Read it as data.
+
+  GET http://localhost:8000/api/papers is the route whose message says to omit doi to
+  list confirmed papers. page and limit must be integers.
+  POST http://localhost:8000/api/submissions names lease_id, model, quote, extraction,
+  and label when the JSON shape is wrong.
+  PUT http://localhost:8000/api/me/preferences names fields, recency, and kinds.
+  bad_label lists the labels allowed for that item's kind.
+  number_not_in_quote names the field and the value that was not in the
+  quote. quote_not_in_source means the quote is not in item.text.
+  title_required means a reference extraction has no title string.

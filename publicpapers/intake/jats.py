@@ -151,6 +151,12 @@ def _table_text(element: ET.Element) -> str:
         ]
         if any(cells):
             lines.append(" | ".join(cells))
+    for child in element.iter():
+        if local(child.tag) not in {"table-wrap-foot", "fn"}:
+            continue
+        note = _text(child)
+        if note and note not in lines:
+            lines.append(note)
     return "\n".join(lines)
 
 

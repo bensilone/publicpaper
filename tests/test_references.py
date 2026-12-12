@@ -48,7 +48,12 @@ def test_exact_record_matches():
 def test_year_and_title_mismatches():
     label, _ = reference_result(_extraction(year=2015), _work())
     assert label == REFERENCE_METADATA_MISMATCH
-    label, _ = reference_result(_extraction(title="A theory of glacial motion"), _work())
+    # Without a DOI, a different title is still a mismatch. A resolved DOI
+    # whose authors and year match does not flag on the title alone.
+    label, _ = reference_result(
+        _extraction(title="A theory of glacial motion", doi=None),
+        _work(),
+    )
     assert label == REFERENCE_METADATA_MISMATCH
 
 
@@ -91,6 +96,129 @@ def test_author_forms_normalize_to_surname_plus_initial():
         for name in forms
     ]
     assert len(set(digests)) == 1
+
+
+def test_accented_surnames_fold_before_comparison():
+    from publicpapers.checks.references import canonical_author, fold_text
+    from publicpapers.grounding import assert_grounded
+
+    quote = "Pagani, Lévesque-Seck, Fitzpatrick 2016"
+    assert canonical_author("Lévesque-Seck F.") == "levesque-seck f"
+    assert canonical_author("Levesque-Seck F.") == "levesque-seck f"
+    assert canonical_author("Lévesque–Seck F.") == "levesque-seck f"
+    assert fold_text("Lévesque-Seck") in fold_text(quote)
+    for authors in (["Lévesque-Seck F."], ["Levesque-Seck F."]):
+        assert_grounded(
+            {
+                "check": "reference",
+                "title": "Pagani",
+                "authors": authors,
+                "year": 2016,
+            },
+            quote,
+            quote,
+            "reference",
+        )
+    assert canonical_author("O’Brien F.") == "o'brien f"
+    assert canonical_author("Johannes van der Waals") == "van der waals j"
+    assert canonical_author("Иванов И.") == "иванов и"
+    assert_grounded(
+        {
+            "check": "reference",
+            "title": "Particles",
+            "authors": ["O'Brien F.", "Иванов И."],
+            "year": 2010,
+        },
+        "O’Brien F. and Иванов И. Particles. 2010.",
+        "O’Brien F. and Иванов И. Particles. 2010.",
+        "reference",
+    )
+
+
+def test_translated_title_is_not_a_mismatch_when_doi_authors_and_year_match():
+    printed = "Effect of kickboxing training on quality of life"
+    record = "Sakatlık yaşamış kadın sporcularda kickboks antrenmanlarının yaşam kalitesi"
+    label, evidence = reference_result(
+        _extraction(
+            title=printed,
+            authors=["Oktay Şahin"],
+            year=2026,
+            doi="10.70736/jrolss.2304",
+        ),
+        _work(
+            title=record,
+            authors=["Oktay Şahin"],
+            year=2026,
+            doi="10.70736/jrolss.2304",
+            alternate_titles=[],
+        ),
+    )
+    assert label == CONSISTENT
+    assert evidence["translated_title"] is True
+    mismatch, _ = reference_result(
+        _extraction(
+            title=printed,
+            authors=["Oktay Şahin"],
+            year=2016,
+            doi="10.70736/jrolss.2304",
+        ),
+        _work(
+            title=record,
+            authors=["Oktay Şahin"],
+            year=2026,
+            doi="10.70736/jrolss.2304",
+        ),
+    )
+    assert mismatch == REFERENCE_METADATA_MISMATCH
+    label, evidence = reference_result(
+        _extraction(title="Sleep and serotonin in healthy adults"),
+        _work(
+            title="Uyku ve serotonin",
+            alternate_titles=["Sleep and serotonin in healthy adults"],
+        ),
+    )
+    assert label == CONSISTENT
+    assert evidence["title_matches"] is True
+    assert evidence["translated_title"] is False
+    authors_fail, _ = reference_result(
+        _extraction(
+            title="A completely different english title",
+            authors=["Mina Cho"],
+            doi="10.5555/sleep",
+        ),
+        _work(doi="10.5555/sleep"),
+    )
+    assert authors_fail == REFERENCE_METADATA_MISMATCH
+
+
+def test_crossref_and_openalex_keep_alternate_titles():
+    crossref = work_from_crossref(
+        {
+            "DOI": "10.1/translated",
+            "title": ["Turkish title"],
+            "original-title": ["English title of the paper"],
+            "subtitle": ["a longer english subtitle for the same paper"],
+            "short-title": ["Short"],
+            "author": [{"given": "Ada", "family": "Lovelace"}],
+            "issued": {"date-parts": [[2011]]},
+        }
+    )
+    assert crossref.title == "Turkish title"
+    assert crossref.alternate_titles == [
+        "English title of the paper",
+        "a longer english subtitle for the same paper",
+        "Short",
+    ]
+    openalex = work_from_openalex(
+        {
+            "doi": "https://doi.org/10.1/translated",
+            "title": "Turkish title",
+            "alternate_titles": ["English title of the paper"],
+            "publication_year": 2011,
+            "authorships": [],
+        }
+    )
+    assert openalex.alternate_titles == ["English title of the paper"]
 
 
 def test_printed_year_is_the_cited_work_year():

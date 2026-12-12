@@ -33,15 +33,18 @@ def repair_latin1_utf8(text: str) -> str | None:
 def _repair_partial(text: str) -> str:
     """NBSP mojibake and a leftover lead byte after the rest was stripped.
 
-    Â + NBSP is U+00A0 read as Latin-1. Â before a normal space is that same
-    byte after the NBSP was turned into a space. A lone â between letters
+    Â + NBSP is U+00A0 read as Latin-1. Â next to whitespace, or alone between
+    cell borders, is that byte after the NBSP was turned into space. A lone â between letters
     (GCâMS) or after a number (1.74 â) is an en dash whose continuation
     bytes were dropped. Complete three-byte sequences are left for the
     Latin-1 round trip.
     """
     text = text.replace("\u00c2\u00a0", " ")
     text = text.replace("\u00a0", " ")
-    text = re.sub(r"\u00c2(?= |\Z)", "", text)
+    # A second NBSP conversion leaves a lone Â next to whitespace, or as the
+    # only character in a cell. Â before a letter (Âge) is a real character.
+    text = re.sub(r"(?<!\S)\u00c2(?!\S)", "", text)
+    text = re.sub(r"(?<=\|)\u00c2(?=\|)", "", text)
     text = re.sub(r"(?<=[A-Za-z0-9])\u00e2(?=[A-Za-z0-9])", "-", text)
     text = re.sub(r"(?<=\d) ?\u00e2(?![\u0080-\u00bf])", "", text)
     return text

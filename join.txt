@@ -425,16 +425,20 @@ rounding rule applies.
   {"check":"flow_count","location":"Figure 1","relations":[{"count":"1720","percent":"92.8","of":"1854"}],"sums":[{"parts":["940","780"],"total":"1720"}]}
 
 Regression row. regression_row recomputes t or z as beta / SE, the
-two-tailed p that implies, and the 95% interval. With no df the interval
-is beta ± 1.96·SE. With df and test t, the critical value is the two-tailed
-t critical value for that df. Send only the pieces the row prints. If the
-row prints beta, a confidence interval, and p, and does not print SE, omit
-se. The server derives SE from the interval's rounding bins. A bootstrap
-or percentile interval is not_applicable: send method bootstrap or
-percentile when the table or methods say so. An interval that is not
-symmetric around the coefficient, once rounding is allowed, is also
-not_applicable. The label is inconsistent when a printed Wald piece has
-no reconciling value inside the rounding bins.
+two-tailed p that implies, and the 95% interval. When df is printed and
+test is t, the critical value is the two-tailed t critical value for that
+df. A fractional df is allowed, including a Satterthwaite or Kenward-Roger
+df such as 95.71. When df is not printed, the normal approximation is used
+only when test is z, or method is z or wald, or method is large-sample and
+the quote says large-sample or asymptotic. Otherwise the p part is
+not_applicable. Omitting df is not a 422. Send only the pieces the row
+prints. If the row prints beta, a confidence interval, and p, and does not
+print SE, omit se. The server derives SE from the interval when a critical
+value is defined. A bootstrap or percentile interval is not_applicable:
+send method bootstrap or percentile when the table or methods say so. An
+interval that is not symmetric around the coefficient, once rounding is
+allowed, is also not_applicable. The label is inconsistent when a printed
+Wald or t piece has no reconciling value inside the rounding bins.
 
   Worked example. The quote is this span of item.text:
 
@@ -458,12 +462,26 @@ When the quote says exact, Firth, or profile, send method as exact, firth,
 or profile. The outcome is not_applicable. The same outcome is used when
 the upper bound divided by the lower bound is over 20, which is too wide
 for this comparison. Do not call that inconsistent.
+The printed p is compared with that Wald p only when p_method is wald, or
+when the quote says the p is the Wald test for the same estimate. p_method
+is wald, chi2, fisher, lr, or unknown. A chi-square p, including Yates, a
+Fisher exact p, or a likelihood-ratio p is not the Wald p: send p_method
+chi2, fisher, or lr. The p part is not_applicable, and the estimate and
+the interval are still checked. If the quote does not state which test
+produced p, omit p_method. The p part is not_applicable. Do not treat the
+row as inconsistent on the p comparison alone.
 
   Worked example. The quote is this span of item.text:
 
-    Table 4. OR 2.00 (1.00 to 4.00), p 0.050.
+    Table 4. OR 2.00 (1.00 to 4.00), Wald p 0.050.
 
-  {"check":"ratio_ci","location":"Table 4","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.050"}
+  {"check":"ratio_ci","location":"Table 4","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.050","p_method":"wald"}
+
+  The p column is a Yates chi-square, not the Wald p for the OR:
+
+    Table 2. OR 2.00 (1.00 to 4.00). Yates chi-square p 0.031.
+
+  {"check":"ratio_ci","location":"Table 2","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.031","p_method":"chi2"}
 
 Significance markers. sig_stars recomputes p from r and n (df = n − 2) or
 from beta / SE, then reads the marker off the legend printed in the quote.

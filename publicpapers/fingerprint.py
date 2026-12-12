@@ -102,6 +102,13 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
     return payload
 
 
+def _canonical_df(value: object) -> int | str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    shown = _num(value, "df")
+    return int(shown) if "." not in shown else shown
+
+
 def _num(value: object, field: str) -> str:
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
@@ -148,7 +155,9 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         if extraction.get("p") not in (None, ""):
             payload["p"] = str(extraction.get("p"))
         if extraction.get("df") not in (None, ""):
-            payload["df"] = int(extraction.get("df"))
+            payload["df"] = _canonical_df(extraction.get("df"))
+        if extraction.get("method"):
+            payload["method"] = str(extraction.get("method"))
     elif kind == "ratio_ci":
         payload["ratio"] = str(extraction.get("ratio") or "OR")
         payload["estimate"] = _num(extraction.get("estimate"), "estimate")
@@ -159,6 +168,8 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
             payload["p"] = str(extraction.get("p"))
         if extraction.get("method"):
             payload["method"] = str(extraction.get("method"))
+        if extraction.get("p_method"):
+            payload["p_method"] = str(extraction.get("p_method"))
     else:
         payload["stars"] = str(extraction.get("stars") or "")
         legend = extraction.get("legend") or []

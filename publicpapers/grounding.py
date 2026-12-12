@@ -275,6 +275,14 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
             _operator, number = split_p_operator(p_value)
             fields.append(("p", number))
         method = str(extraction.get("method") or "")
+        if method == "large-sample":
+            from publicpapers.checks.regression import large_sample_documented
+
+            if not large_sample_documented(quote):
+                raise ExtractionError(
+                    "number_not_in_quote",
+                    "The method value 'large-sample' was not found in the quote.",
+                )
         if method == "bootstrap" and not appears("bootstrap", quote):
             raise ExtractionError(
                 "number_not_in_quote",
@@ -310,6 +318,15 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
 
             _operator, number = split_p_operator(p_value)
             fields.append(("p", number))
+        p_method = str(extraction.get("p_method") or "")
+        if p_method and p_method != "unknown":
+            from publicpapers.checks.ratio import p_method_in_quote
+
+            if not p_method_in_quote(p_method, quote):
+                raise ExtractionError(
+                    "number_not_in_quote",
+                    f"The p_method value {p_method!r} was not found in the quote.",
+                )
     else:
         for field in ("r", "n", "beta", "se", "df"):
             fields.append((field, extraction.get(field)))

@@ -141,6 +141,7 @@ def test_ratio_p_is_the_printed_point_and_the_bin_range_is_separate():
                 "ci_low": "1.00",
                 "ci_high": "1.04",
                 "p": "0.048",
+                "p_method": "wald",
             },
             "table",
         )

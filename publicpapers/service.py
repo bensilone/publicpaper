@@ -65,6 +65,9 @@ from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids,
 from publicpapers.storage import Storage
 
 logger = logging.getLogger("publicpapers")
+# Exact text returned by GET. Restore and reevaluate leave this void in place.
+REOPEN_VOID_REASON = "item reopened for full resubmission"
+_ID_TOKEN = re.compile(r"^[0-9a-f-]{1,36}$")
 _stats_lock = threading.Lock()
 _stats_cached_at: datetime | None = None
 _stats_cached: dict | None = None
@@ -474,14 +477,24 @@ def contributor_public(contributor: Contributor) -> dict:
 
 
 def _open_lease(session: Session, contributor: Contributor, now: datetime) -> Lease | None:
-    return session.scalar(
-        select(Lease).where(
-            Lease.contributor_id == contributor.id,
-            Lease.submitted_at.is_(None),
-            Lease.released_at.is_(None),
-            Lease.expires_at > now,
+    rows = list(
+        session.scalars(
+            select(Lease)
+            .where(
+                Lease.contributor_id == contributor.id,
+                Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
+                Lease.expires_at > now,
+            )
+            .order_by(Lease.created_at)
         )
     )
+    for lease in rows:
+        # An operator lease for a reopened item is handed back as-is.
+        # The random draw is not involved.
+        if lease.purpose == "reopen":
+            return lease
+    return rows[0] if rows else None
 
 
 def _recently_released_item_ids(contributor: Contributor, settings: Settings, now: datetime):
@@ -1144,7 +1157,7 @@ def _evaluate_rows(
         work = None
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(normalized)
-        label, evidence = run_check(normalized, item_kind=item.kind, work=work)
+        label, evidence = run_check(normalized, item_kind=item.kind, work=work, quote=quote)
         evaluated.append(
             {
                 "check": check_name,
@@ -1371,7 +1384,7 @@ def reevaluate_submissions(
     # startup voided before the quote was compared in repaired form.
     submissions = list(session.scalars(select(Submission)))
     for submission in submissions:
-        if (submission.void_reason or "").startswith("admin:"):
+        if _void_is_sticky(submission.void_reason):
             continue
         if not isinstance(submission.extraction, dict):
             continue
@@ -1386,7 +1399,7 @@ def reevaluate_submissions(
             evaluated = []
             for payload in payloads:
                 normalized = normalize_extraction(payload, item.kind)
-                label, evidence = run_check(normalized, item_kind=item.kind)
+                label, evidence = run_check(normalized, item_kind=item.kind, quote=submission.quote)
                 evaluated.append(
                     {
                         "check": str(normalized.get("check") or ""),
@@ -1423,11 +1436,44 @@ def reevaluate_submissions(
     return changed
 
 
-def void_submission(session: Session, storage: Storage, settings: Settings, submission_id: str, reason: str) -> None:
-    """Operator void. The reason is kept, and a later restore does not clear it."""
-    submission = session.get(Submission, submission_id)
-    if submission is None:
-        raise ApiError(404, "submission_not_found", f"No submission {submission_id}.")
+def _void_is_sticky(reason: str | None) -> bool:
+    text = reason or ""
+    return text.startswith("admin:") or text == REOPEN_VOID_REASON
+
+
+def resolve_by_prefix(session: Session, model, ident: str, label: str):
+    """One row by full id or by a prefix that matches one row.
+
+    A short prefix used to miss, because lookup required the whole id.
+    """
+    token = ident.strip().lower()
+    if not token or _ID_TOKEN.match(token) is None:
+        raise ApiError(404, "not_found", f"No {label} {ident}.")
+    if len(token) == 36:
+        row = session.get(model, token)
+        if row is None:
+            raise ApiError(404, "not_found", f"No {label} {ident}.")
+        return row
+    rows = list(session.scalars(select(model).where(model.id.startswith(token)).limit(2)))
+    if not rows:
+        raise ApiError(404, "not_found", f"No {label} {ident}.")
+    if len(rows) > 1:
+        raise ApiError(409, "ambiguous_id", f"Prefix {ident} matches more than one {label}.")
+    return rows[0]
+
+
+def void_submission(session: Session, storage: Storage, settings: Settings, submission_id: str, reason: str) -> str:
+    """Operator void. The reason is kept, and a later restore does not clear it.
+
+    ``submission_id`` may be the full id or a prefix that matches one row.
+    Returns the full id.
+    """
+    try:
+        submission = resolve_by_prefix(session, Submission, submission_id, "submission")
+    except ApiError as exc:
+        if exc.status == 404:
+            raise ApiError(404, "submission_not_found", f"No submission {submission_id}.") from exc
+        raise
     text_reason = reason.strip()
     if not text_reason:
         raise ApiError(422, "bad_reason", "A void reason is required.")
@@ -1436,17 +1482,43 @@ def void_submission(session: Session, storage: Storage, settings: Settings, subm
     if item is not None and not item.is_hidden_test:
         recompute_item(session, storage, item, settings)
     logger.warning("admin_void id=%s reason=%s", submission.id, text_reason)
+    return submission.id
 
 
-def reopen_for_resubmission(session: Session, storage: Storage, settings: Settings, ident: str) -> str:
-    """Drop one submission so that item can be assigned and submitted again.
+def _reopen_matches(session: Session, ident: str) -> list:
+    """The one submission, lease, or item named by a full id or a unique prefix."""
+    found = []
+    for model, label in ((Submission, "submission"), (Lease, "lease"), (Item, "item")):
+        try:
+            found.append(resolve_by_prefix(session, model, ident, label))
+        except ApiError as exc:
+            if exc.code == "ambiguous_id":
+                raise
+            continue
+    if len(found) > 1:
+        raise ApiError(409, "ambiguous_id", f"Prefix {ident} matches more than one row.")
+    return found
 
-    ``ident`` is a submission id, a lease id, or an item id. The lease is
-    released. The next assignment can hand the item out for a full set of rows.
+
+def reopen_for_resubmission(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    ident: str,
+    *,
+    for_original: bool = False,
+) -> dict:
+    """Void one submission so that item can be assigned and submitted again.
+
+    The old row stays, with void_reason 'item reopened for full resubmission'.
+    ``ident`` is a submission id, a lease id, or an item id, full or a unique
+    prefix. ``for_original`` opens a lease that the original account's next
+    assignment returns. Other accounts still draw at random.
     """
-    submission = session.get(Submission, ident)
-    lease = session.get(Lease, ident)
-    item = session.get(Item, ident)
+    found = _reopen_matches(session, ident)
+    submission = next((row for row in found if isinstance(row, Submission)), None)
+    lease = next((row for row in found if isinstance(row, Lease)), None)
+    item = next((row for row in found if isinstance(row, Item)), None)
     if lease is None and submission is not None:
         lease = session.get(Lease, submission.lease_id)
     if submission is None and lease is not None:
@@ -1457,18 +1529,134 @@ def reopen_for_resubmission(session: Session, storage: Storage, settings: Settin
         item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "not_found", f"No submission, lease, or item {ident}.")
-    if submission is not None:
-        session.delete(submission)
-        session.flush()
+    if submission is None:
+        live = list(
+            session.scalars(
+                select(Submission).where(
+                    Submission.item_id == item.id,
+                    Submission.voided_at.is_(None),
+                )
+            )
+        )
+        if len(live) > 1:
+            raise ApiError(
+                409,
+                "ambiguous_id",
+                "That item has more than one submission. Pass the submission id.",
+            )
+        if len(live) == 1:
+            submission = live[0]
+            if lease is None:
+                lease = session.get(Lease, submission.lease_id)
     now = utcnow()
+    if submission is not None:
+        _mark_void(submission, now, REOPEN_VOID_REASON)
+        session.flush()
     if lease is not None:
         lease.submitted_at = None
         lease.released_at = now
         lease.release_reason = "reopened"
+        lease.purpose = None
+    if item.retired_at is not None:
+        item.retired_at = None
     if not item.is_hidden_test:
         recompute_item(session, storage, item, settings, now)
-    logger.warning("reopened_item item=%s ident=%s", item.id, ident)
-    return item.id
+    held: Lease | None = None
+    if for_original:
+        contributor_id = _original_contributor_id(session, item, submission, lease)
+        held = _lease_for_original(session, contributor_id, item, settings, now)
+    block = pool_block_reason(session, item)
+    logger.warning(
+        "reopened_item item=%s ident=%s in_pool=%s block=%s lease=%s",
+        item.id,
+        ident,
+        block is None,
+        block or "",
+        None if held is None else held.id,
+    )
+    return {
+        "item_id": item.id,
+        "submission_id": None if submission is None else submission.id,
+        "in_pool": block is None,
+        "block": block,
+        "lease_id": None if held is None else held.id,
+    }
+
+
+def _original_contributor_id(
+    session: Session,
+    item: Item,
+    submission: Submission | None,
+    lease: Lease | None,
+) -> str:
+    if submission is not None:
+        return submission.contributor_id
+    if lease is not None:
+        return lease.contributor_id
+    previous = session.scalar(
+        select(Lease)
+        .where(Lease.item_id == item.id, Lease.release_reason == "reopened")
+        .order_by(Lease.created_at.desc())
+    )
+    if previous is None:
+        previous = session.scalar(
+            select(Lease).where(Lease.item_id == item.id).order_by(Lease.created_at.desc())
+        )
+    if previous is None:
+        raise ApiError(404, "submission_not_found", "No original submission is on record for this item.")
+    return previous.contributor_id
+
+
+def _lease_for_original(
+    session: Session,
+    contributor_id: str,
+    item: Item,
+    settings: Settings,
+    now: datetime,
+) -> Lease:
+    existing = session.scalar(
+        select(Lease).where(
+            Lease.contributor_id == contributor_id,
+            Lease.item_id == item.id,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at > now,
+            Lease.purpose == "reopen",
+        )
+    )
+    if existing is not None:
+        existing.expires_at = now + timedelta(minutes=settings.lease_minutes)
+        return existing
+    lease = Lease(
+        id=new_id(),
+        contributor_id=contributor_id,
+        item_id=item.id,
+        created_at=now,
+        expires_at=now + timedelta(minutes=settings.lease_minutes),
+        purpose="reopen",
+    )
+    session.add(lease)
+    session.flush()
+    return lease
+
+
+def pool_block_reason(session: Session, item: Item) -> str | None:
+    """Why a random assignment cannot draw this item. None when it is in the pool.
+
+    Preferences and the random draw still decide who receives it.
+    """
+    paper = session.get(Paper, item.paper_id)
+    if item.is_hidden_test:
+        return "hidden"
+    if paper is None or not paper.public:
+        return "paper_not_public"
+    if item.retired_at is not None:
+        return "retired"
+    if item.confirmed_at is not None:
+        return "confirmed"
+    if item.sample_key is None:
+        return "no_sample_key"
+    return None
 
 
 def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
@@ -1566,6 +1754,9 @@ def retire_uncheckable_references(session: Session) -> int:
     Items that already have a submission are left as they are.
     """
     touched = set(session.scalars(select(Submission.item_id).distinct()))
+    reopened = set(
+        session.scalars(select(Lease.item_id).where(Lease.release_reason == "reopened"))
+    )
     rows = session.scalars(
         select(Item).where(
             Item.kind == "reference",
@@ -1576,7 +1767,7 @@ def retire_uncheckable_references(session: Session) -> int:
     now = utcnow()
     retired = 0
     for item in rows:
-        if item.id in touched or reference_is_assignable(item.text):
+        if item.id in touched or item.id in reopened or reference_is_assignable(item.text):
             continue
         item.retired_at = now
         open_leases = session.scalars(
@@ -1615,7 +1806,7 @@ def _submission_still_valid(submission: Submission, item: Item) -> str | None:
             if kind == "pvalue":
                 pvalue_result(extraction)
             elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
-                run_check(extraction, item_kind=item.kind)
+                run_check(extraction, item_kind=item.kind, quote=submission.quote)
     except ExtractionError as exc:
         return exc.code
     return None
@@ -1662,6 +1853,89 @@ def void_invalid_submissions(session: Session, storage: Storage, settings: Setti
     return len(voided_ids)
 
 
+def infer_legacy_void_reason(submission: Submission, item: Item | None) -> str:
+    """Why a void stored no reason.
+
+    Startup used to void on any extraction error before void_reason existed.
+    Grounding ran first, so a quote that failed before both sides were repaired
+    is quote_not_in_source. sig_stars that raised because the marker was not a
+    legend key is bad_stars. The quote for that second case was still in the item.
+    """
+    if item is None:
+        return "item_missing"
+    if not isinstance(submission.extraction, dict):
+        return "extraction_not_object"
+    from publicpapers.checks.stars import _legend, _normalize_printed, _stars
+    from publicpapers.grounding import _folded
+    from publicpapers.textrepair import repair_text
+
+    raw_quote = submission.quote or ""
+    raw_item = item.text or ""
+    quote_raw_miss = _folded(raw_quote) not in _folded(raw_item)
+    quote_repaired_hit = _folded(repair_text(raw_quote)) in _folded(repair_text(raw_item))
+    bad_stars = False
+    for payload in _bundle_extraction(submission.extraction):
+        if str(payload.get("check") or "") != "sig_stars":
+            continue
+        try:
+            legend_value = payload.get("legend")
+            if isinstance(legend_value, list):
+                legend_value = {
+                    row.get("marker"): row.get("alpha")
+                    for row in legend_value
+                    if isinstance(row, dict)
+                }
+            legend = _legend(legend_value)
+            stars = _stars(payload.get("stars"))
+        except ExtractionError:
+            bad_stars = True
+            break
+        if legend and _normalize_printed(stars, legend) is None:
+            bad_stars = True
+            break
+    if quote_raw_miss and quote_repaired_hit:
+        return "quote_not_in_source"
+    if bad_stars:
+        return "bad_stars"
+    current = _submission_still_valid(submission, item)
+    if current:
+        return current
+    return "legacy_startup_void"
+
+
+def backfill_void_reasons(session: Session, storage: Storage | None = None) -> list[tuple[str, str]]:
+    """Fill void_reason where startup voided a row before the column existed.
+
+    Does not restore. The restore pass runs next and clears a reason when the
+    row passes current grounding, which repairs the quote and the item text.
+    """
+    rows = list(
+        session.scalars(
+            select(Submission).where(
+                Submission.voided_at.is_not(None),
+                Submission.void_reason.is_(None),
+            )
+        )
+    )
+    found: list[tuple[str, str]] = []
+    for submission in rows:
+        item = session.get(Item, submission.item_id)
+        reason = infer_legacy_void_reason(submission, item)
+        submission.void_reason = reason
+        found.append((submission.id, reason))
+        logger.warning("backfilled_void_reason id=%s reason=%s", submission.id, reason)
+        if storage is not None:
+            private_log(
+                session,
+                storage,
+                kind="void_reason_backfill",
+                item_id=submission.item_id,
+                contributor_id=submission.contributor_id,
+                payload={"submission_id": submission.id, "void_reason": reason},
+            )
+    return found
+
+
 def restore_voided_submissions(session: Session, storage: Storage, settings: Settings) -> int:
     """Clear automatic voids that pass the current quote rules.
 
@@ -1671,8 +1945,7 @@ def restore_voided_submissions(session: Session, storage: Storage, settings: Set
     restored: list[str] = []
     touched_items: set[str] = set()
     for submission in rows:
-        reason = submission.void_reason or ""
-        if reason.startswith("admin:"):
+        if _void_is_sticky(submission.void_reason):
             continue
         item = session.get(Item, submission.item_id)
         if item is None or item.is_hidden_test:
@@ -1694,6 +1967,67 @@ def restore_voided_submissions(session: Session, storage: Storage, settings: Set
         if item is not None:
             recompute_item(session, storage, item, settings, now)
     return len(restored)
+
+
+def release_reopened_items(session: Session, storage: Storage, settings: Settings) -> int:
+    """Put a reopened item back in the random pool.
+
+    Deleting the submission left some items confirmed, or the next boot retired
+    a reference that no longer had a row. A reopened lease is the record.
+    An item whose every submission is voided is not confirmed. A second boot
+    changes nothing.
+    """
+    reopened_ids = set(
+        session.scalars(select(Lease.item_id).where(Lease.release_reason == "reopened"))
+    )
+    reopened_ids.update(
+        session.scalars(
+            select(Submission.item_id).where(Submission.void_reason == REOPEN_VOID_REASON)
+        )
+    )
+    live = select(Submission.item_id).where(Submission.voided_at.is_(None))
+    stuck = list(
+        session.scalars(
+            select(Item).where(
+                Item.is_hidden_test.is_(False),
+                Item.confirmed_at.is_not(None),
+                Item.id.not_in(live),
+            )
+        )
+    )
+    item_ids = set(reopened_ids)
+    item_ids.update(item.id for item in stuck)
+    returned = 0
+    now = utcnow()
+    for item_id in item_ids:
+        item = session.get(Item, item_id)
+        if item is None or item.is_hidden_test:
+            continue
+        live_here = session.scalar(
+            select(Submission.id).where(
+                Submission.item_id == item.id,
+                Submission.voided_at.is_(None),
+            )
+        )
+        changed = False
+        if item.id in reopened_ids and item.retired_at is not None:
+            item.retired_at = None
+            changed = True
+        if item.confirmed_at is not None and live_here is None:
+            changed = True
+        if not changed:
+            continue
+        recompute_item(session, storage, item, settings, now)
+        block = pool_block_reason(session, item)
+        logger.warning(
+            "reopened_pool id=%s in_pool=%s block=%s",
+            item.id,
+            block is None,
+            block or "",
+        )
+        if block is None:
+            returned += 1
+    return returned
 
 
 def invalidate_public_stats() -> None:

@@ -13,7 +13,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -112,11 +111,13 @@ class Lease(Base):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "reopen" marks a lease created for the original submitter. Assignment
+    # returns it. It is not a way for anyone else to request the item.
+    purpose: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class Submission(Base):
     __tablename__ = "submissions"
-    __table_args__ = (UniqueConstraint("contributor_id", "item_id", name="uq_submission_once"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
@@ -131,8 +132,9 @@ class Submission(Base):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     in_confirmed_result: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # Set when a stored submission fails a later validation rule. The row stays.
-    # Consensus ignores it. void_reason says why; an admin: prefix is not restored.
+    # Set when a stored submission fails a later validation rule, or when an
+    # operator reopens the item. The row stays. Consensus ignores it.
+    # void_reason says why. An admin: prefix, and the reopen reason, are not restored.
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     void_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 

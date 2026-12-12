@@ -7,6 +7,7 @@ printed. Each comparison uses the printed rounding bins.
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
@@ -16,6 +17,21 @@ from publicpapers.checks.special import normal_two_tailed, student_t_two_tailed
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
 _Z95 = Decimal("1.96")
+_METHODS = {
+    "bootstrap": "bootstrap",
+    "percentile": "percentile",
+    "wald": "wald",
+    "z": "z",
+    "large sample": "large-sample",
+    "large-sample": "large-sample",
+    "largesample": "large-sample",
+    "asymptotic": "large-sample",
+    "satterthwaite": "satterthwaite",
+    "kenward roger": "kenward-roger",
+    "kenward-roger": "kenward-roger",
+    "welch": "welch",
+}
+_LARGE_SAMPLE = re.compile(r"large[\s\-]*sample|asymptotic", re.IGNORECASE)
 
 
 def _optional(data: dict, field: str) -> str | None:
@@ -49,17 +65,10 @@ def normalize_regression(data: dict, item_kind: str | None) -> dict:
     df = data.get("df")
     if df not in (None, ""):
         shown = as_printed(df, "df")
-        if "." in shown:
-            raise ExtractionError("bad_df", "df must be a positive integer.")
-        number = int(shown)
-        if number <= 0:
-            raise ExtractionError("bad_df", "df must be a positive integer.")
-        out["df"] = number
-    if test == "t" and "df" not in out and any(field in out for field in ("statistic", "p", "ci_low", "ci_high")):
-        # A z interval is still defined. A t without df cannot pick a critical value,
-        # but beta/SE itself does not need df. Require df only when a t p or t interval is sent.
-        if "p" in out or "ci_low" in out or "ci_high" in out:
-            raise ExtractionError("incomplete", "A t row needs df when p or a confidence interval is printed.")
+        if Decimal(shown) <= 0:
+            raise ExtractionError("bad_df", "df must be positive.")
+        # Whole df stays an int so an existing fingerprint does not change.
+        out["df"] = int(shown) if "." not in shown else shown
     if ("ci_low" in out) ^ ("ci_high" in out):
         raise ExtractionError("incomplete", "Send both ci_low and ci_high, or neither.")
     if "se" not in out and "ci_low" not in out:
@@ -67,15 +76,57 @@ def normalize_regression(data: dict, item_kind: str | None) -> dict:
             "incomplete",
             "A regression row needs se, or both ci_low and ci_high so SE can be derived.",
         )
-    method = str(data.get("method") or "").strip().lower().replace("_", "-")
-    if method in {"bootstrap", "percentile"}:
+    method = _normalize_method(data.get("method"))
+    if method:
         out["method"] = method
-    elif method not in {"", "wald"}:
-        raise ExtractionError("bad_method", "method is wald, bootstrap, or percentile.")
     return out
 
 
-def _critical(df: int | None) -> Decimal:
+def _normalize_method(value: object) -> str | None:
+    if value in (None, ""):
+        return None
+    token = " ".join(str(value).strip().lower().replace("_", "-").split())
+    method = _METHODS.get(token) or _METHODS.get(token.replace("-", " "))
+    if method is None:
+        raise ExtractionError(
+            "bad_method",
+            "method is wald, z, large-sample, satterthwaite, kenward-roger, welch, bootstrap, or percentile.",
+        )
+    return method
+
+
+def large_sample_documented(quote: str | None) -> bool:
+    return bool(quote) and _LARGE_SAMPLE.search(quote) is not None
+
+
+def _df_value(extraction: dict) -> float | None:
+    df = extraction.get("df")
+    if df in (None, ""):
+        return None
+    return float(df)
+
+
+def _use_normal(extraction: dict, quote: str | None) -> bool:
+    """Normal approximation when df is absent.
+
+    A printed df, including a fractional Satterthwaite or Kenward-Roger df,
+    uses the t distribution. With no df, z / Wald uses the normal curve.
+    large-sample does too only when the quote documents it. Otherwise the
+    p part is left not_applicable.
+    """
+    if (extraction.get("test") or "z") != "t":
+        return True
+    if _df_value(extraction) is not None:
+        return False
+    method = str(extraction.get("method") or "")
+    if method in {"z", "wald"}:
+        return True
+    if method == "large-sample" and large_sample_documented(quote):
+        return True
+    return False
+
+
+def _critical(df: float | None) -> Decimal:
     if df is None:
         return _Z95
     lo, hi = 0.0, 50.0
@@ -88,7 +139,7 @@ def _critical(df: int | None) -> Decimal:
     return Decimal(str((lo + hi) / 2.0))
 
 
-def _p_span(stat_low: Decimal, stat_high: Decimal, *, test: str, df: int | None) -> tuple[float, float]:
+def _p_span(stat_low: Decimal, stat_high: Decimal, *, test: str, df: float | None) -> tuple[float, float]:
     points = [float(stat_low), float(stat_high)]
     if stat_low < 0 < stat_high:
         points.append(0.0)
@@ -134,7 +185,7 @@ def _se_image(extraction: dict, crit: Decimal) -> tuple[Decimal, Decimal] | None
         if high <= 0:
             return None
         return low, high
-    if not extraction.get("ci_low") or not extraction.get("ci_high") or crit <= 0:
+    if not extraction.get("ci_low") or not extraction.get("ci_high") or crit is None or crit <= 0:
         return None
     low_lo, low_hi = printed_bin(extraction["ci_low"])
     high_lo, high_hi = printed_bin(extraction["ci_high"])
@@ -162,7 +213,7 @@ def _clearly_asymmetric(beta: str, ci_low: str, ci_high: str) -> bool:
     return not (left_lo < right_hi and right_lo < left_hi)
 
 
-def regression_result(extraction: dict) -> tuple[str, dict]:
+def regression_result(extraction: dict, quote: str | None = None) -> tuple[str, dict]:
     beta = extraction["beta"]
     if extraction.get("method") in {"bootstrap", "percentile"}:
         return NOT_APPLICABLE, {
@@ -184,9 +235,14 @@ def regression_result(extraction: dict) -> tuple[str, dict]:
     se = extraction.get("se")
     test = extraction.get("test") or "z"
     df = extraction.get("df")
+    df_value = _df_value(extraction)
+    use_normal = _use_normal(extraction, quote)
+    # A t row with no df and no stated z, Wald, or documented large-sample
+    # method cannot pick a critical value. beta/SE itself does not need one.
+    skip_tail = test == "t" and df_value is None and not use_normal
     derived = not se
-    crit = _critical(df if test == "t" else None)
-    se_image = _se_image(extraction, crit)
+    crit = None if skip_tail else _critical(df_value if test == "t" and not use_normal else None)
+    se_image = _se_image(extraction, crit) if crit is not None or se else None
     ratio = None if se_image is None or se_image[0] <= 0 else quotient_image(printed_bin(beta), se_image)
     failures: list[str] = []
     checked = 0
@@ -208,24 +264,33 @@ def regression_result(extraction: dict) -> tuple[str, dict]:
         else:
             evidence["statistic"] = extraction["statistic"]
     if extraction.get("p"):
-        checked += 1
-        if ratio is None:
-            failures.append("SE is not a positive number, so p was not recomputed")
+        evidence["p_reported"] = extraction["p"]
+        if skip_tail:
+            evidence["p_part"] = NOT_APPLICABLE
+            evidence["p_reason"] = "df_not_printed"
         else:
-            p_low, p_high = _p_span(ratio[0], ratio[1], test=test, df=df if test == "t" else None)
-            evidence["p_recomputed"] = (p_low + p_high) / 2.0
-            evidence["p_interval"] = [p_low, p_high]
-            evidence["p_reported"] = extraction["p"]
-            if not _p_matches(p_low, p_high, extraction["p"]):
-                failures.append("the p implied by beta / SE does not meet the printed p")
+            checked += 1
+            if ratio is None:
+                failures.append("SE is not a positive number, so p was not recomputed")
+            else:
+                p_df = None if use_normal or test != "t" else df_value
+                p_low, p_high = _p_span(ratio[0], ratio[1], test="z" if p_df is None else "t", df=p_df)
+                evidence["p_recomputed"] = (p_low + p_high) / 2.0
+                evidence["p_interval"] = [p_low, p_high]
+                if not _p_matches(p_low, p_high, extraction["p"]):
+                    failures.append("the p implied by beta / SE does not meet the printed p")
     if extraction.get("ci_low") and extraction.get("ci_high"):
-        evidence["crit"] = format(crit, "f")
         evidence["ci_low"] = extraction["ci_low"]
         evidence["ci_high"] = extraction["ci_high"]
-        if derived:
+        if skip_tail:
+            evidence["ci_part"] = NOT_APPLICABLE
+            evidence["ci_reason"] = "df_not_printed"
+        elif derived:
+            evidence["crit"] = format(crit, "f")
             # The interval is the source of SE. Checking it against itself adds nothing.
             checked += 1
         else:
+            evidence["crit"] = format(crit, "f")
             checked += 1
             if se_image is None or se_image[0] <= 0:
                 failures.append("SE is not a positive number, so the interval was not recomputed")
@@ -239,10 +304,16 @@ def regression_result(extraction: dict) -> tuple[str, dict]:
                 if not meets_printed(high_image[0], high_image[1], extraction["ci_high"]):
                     failures.append("the upper interval bound does not meet beta + critical·SE")
     if checked == 0:
+        reason = "df_not_printed" if skip_tail else "nothing to recompute"
+        summary = (
+            "df is not printed, and the row does not state a z, Wald, or documented large-sample method, so p was not compared."
+            if skip_tail
+            else "The row has a coefficient and SE but no t, z, p, or interval to compare."
+        )
         return NOT_APPLICABLE, {
             "check": "regression_row",
-            "reason": "nothing to recompute",
-            "summary": "The row has a coefficient and SE but no t, z, p, or interval to compare.",
+            "reason": reason,
+            "summary": summary,
         }
     summary = "Recomputed the regression row from the coefficient and its standard error."
     if failures:

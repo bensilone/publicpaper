@@ -2,17 +2,35 @@
 
 from __future__ import annotations
 
+from publicpapers.checks.counts import flow_result, pct_result
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.grim import grim_result
 from publicpapers.checks.grimmer import grimmer_result
 from publicpapers.checks.pvalues import pvalue_result
+from publicpapers.checks.ratio import ratio_result
 from publicpapers.checks.references import ResolvedWork, reference_result
+from publicpapers.checks.regression import regression_result
 from publicpapers.checks.rng.result import rng_result
+from publicpapers.checks.stars import stars_result
 from publicpapers.labels import NOT_APPLICABLE
 
-_CHECKS = {"grim", "grimmer", "pvalue", "reference", "rng_match", "not_applicable", "none"}
+_CHECKS = {
+    "grim",
+    "grimmer",
+    "pvalue",
+    "reference",
+    "rng_match",
+    "pct_count",
+    "flow_count",
+    "regression_row",
+    "ratio_ci",
+    "sig_stars",
+    "not_applicable",
+    "none",
+}
 _INCOMPLETE = (
-    "The extraction is incomplete. Send the grim, grimmer, pvalue, rng_match, or reference "
+    "The extraction is incomplete. Send the grim, grimmer, pvalue, rng_match, "
+    "pct_count, flow_count, regression_row, ratio_ci, sig_stars, or reference "
     "fields from join.txt, or {\"check\":\"not_applicable\",\"reason\":\"...\"} "
     "when the snippet has nothing those checks can recompute."
 )
@@ -60,4 +78,14 @@ def run_check(
         return reference_result(extraction, work)
     if kind == "rng_match":
         return rng_result(extraction, item_kind=item_kind)
+    if kind == "pct_count":
+        return pct_result(extraction)
+    if kind == "flow_count":
+        return flow_result(extraction)
+    if kind == "regression_row":
+        return regression_result(extraction)
+    if kind == "ratio_ci":
+        return ratio_result(extraction)
+    if kind == "sig_stars":
+        return stars_result(extraction)
     return NOT_APPLICABLE, {"check": kind, "reason": "not_integer_data"}

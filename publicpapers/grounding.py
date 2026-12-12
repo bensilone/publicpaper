@@ -219,7 +219,77 @@ def assert_grounded(
 
         ground_rng(extraction, item_text, quote, check_files=check_files)
         return
+    if kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+        _ground_recompute(kind, extraction, quote)
+        return
     raise ExtractionError(
         "incomplete",
-        "The extraction did not match grim, grimmer, pvalue, rng_match, reference, or not_applicable.",
+        "The extraction did not match grim, grimmer, pvalue, rng_match, pct_count, "
+        "flow_count, regression_row, ratio_ci, sig_stars, reference, or not_applicable.",
     )
+
+
+def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
+    location = extraction.get("location")
+    if not isinstance(location, str) or not appears(location, quote):
+        raise ExtractionError(
+            "quote_not_in_source",
+            "The quote does not include the location label.",
+        )
+    fields: list[tuple[str, object]] = []
+    if kind == "pct_count":
+        fields.append(("total", extraction.get("total")))
+        for row in extraction.get("rows") or []:
+            fields.append(("count", row.get("count")))
+            fields.append(("percent", row.get("percent")))
+    elif kind == "flow_count":
+        for row in extraction.get("relations") or []:
+            fields.append(("count", row.get("count")))
+            fields.append(("percent", row.get("percent")))
+            fields.append(("of", row.get("of")))
+        for row in extraction.get("sums") or []:
+            for part in row.get("parts") or []:
+                fields.append(("parts", part))
+            fields.append(("total", row.get("total")))
+    elif kind == "regression_row":
+        for field in ("beta", "se", "statistic", "df", "ci_low", "ci_high"):
+            fields.append((field, extraction.get(field)))
+        p_value = extraction.get("p")
+        if isinstance(p_value, str):
+            from publicpapers.checks.numbers import split_p_operator
+
+            _operator, number = split_p_operator(p_value)
+            fields.append(("p", number))
+    elif kind == "ratio_ci":
+        for field in ("estimate", "ci_low", "ci_high"):
+            fields.append((field, extraction.get(field)))
+        p_value = extraction.get("p")
+        if isinstance(p_value, str):
+            from publicpapers.checks.numbers import split_p_operator
+
+            _operator, number = split_p_operator(p_value)
+            fields.append(("p", number))
+    else:
+        for field in ("r", "n", "beta", "se", "df"):
+            fields.append((field, extraction.get(field)))
+        for row in extraction.get("legend") or []:
+            fields.append(("legend", row.get("alpha")))
+        stars = str(extraction.get("stars") or "")
+        if stars and stars.casefold() not in {"ns", "n.s.", "n.s"} and not appears(stars, quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                f"The stars value {stars!r} was not found in the quote.",
+            )
+    # The same printed figure may be both a step and a total. Each distinct
+    # number still has to appear. Different numbers cannot share one span.
+    distinct: list[tuple[str, object]] = []
+    seen: set[str] = set()
+    for field, value in fields:
+        if value is None or value == "" or isinstance(value, bool):
+            continue
+        key = str(value)
+        if key in seen:
+            continue
+        seen.add(key)
+        distinct.append((field, value))
+    _ground_numbers(quote, distinct)

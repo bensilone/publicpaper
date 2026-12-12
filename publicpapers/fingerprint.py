@@ -10,6 +10,7 @@ from publicpapers.checks.numbers import canon_decimal
 from publicpapers.checks.references import canonical_author, coerce_year, norm_doi, norm_title
 from publicpapers.checks.rng.schema import canonical_rng
 from publicpapers.checks.runner import infer_check
+from publicpapers.checks.rounding import as_printed
 
 
 def _dec(value: object, field: str) -> str:
@@ -69,6 +70,8 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             payload["n"] = _int(extraction.get("n"), "n")
     elif kind == "rng_match":
         payload = canonical_rng(extraction)
+    elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+        payload = _canonical_recompute(kind, extraction)
     elif kind == "not_applicable":
         reason = extraction.get("reason")
         payload = {
@@ -96,6 +99,75 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             "incomplete",
             "The extraction is incomplete, so it has no fingerprint. See join.txt.",
         )
+    return payload
+
+
+def _num(value: object, field: str) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    return as_printed(value, field)
+
+
+def _canonical_recompute(kind: str, extraction: dict) -> dict:
+    location = " ".join(str(extraction.get("location") or "").split()).casefold()
+    payload: dict = {"check": kind, "location": location}
+    if kind == "pct_count":
+        rows = []
+        for row in extraction.get("rows") or []:
+            item = {"count": _num(row.get("count"), "count")}
+            if row.get("percent") not in (None, ""):
+                item["percent"] = _num(row.get("percent"), "percent")
+            rows.append(item)
+        payload["rows"] = rows
+        if extraction.get("total") not in (None, ""):
+            payload["total"] = _num(extraction.get("total"), "total")
+    elif kind == "flow_count":
+        payload["relations"] = [
+            {
+                "count": _num(row.get("count"), "count"),
+                "percent": _num(row.get("percent"), "percent"),
+                "of": _num(row.get("of"), "of"),
+            }
+            for row in extraction.get("relations") or []
+        ]
+        payload["sums"] = [
+            {
+                "parts": [_num(part, "parts") for part in row.get("parts") or []],
+                "total": _num(row.get("total"), "total"),
+            }
+            for row in extraction.get("sums") or []
+        ]
+    elif kind == "regression_row":
+        payload["beta"] = _num(extraction.get("beta"), "beta")
+        payload["se"] = _num(extraction.get("se"), "se")
+        payload["test"] = str(extraction.get("test") or "z")
+        for field in ("statistic", "ci_low", "ci_high"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+        if extraction.get("p") not in (None, ""):
+            payload["p"] = str(extraction.get("p"))
+        if extraction.get("df") not in (None, ""):
+            payload["df"] = int(extraction.get("df"))
+    elif kind == "ratio_ci":
+        payload["ratio"] = str(extraction.get("ratio") or "OR")
+        payload["estimate"] = _num(extraction.get("estimate"), "estimate")
+        for field in ("ci_low", "ci_high"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+        if extraction.get("p") not in (None, ""):
+            payload["p"] = str(extraction.get("p"))
+    else:
+        payload["stars"] = str(extraction.get("stars") or "")
+        legend = extraction.get("legend") or []
+        payload["legend"] = [
+            {"marker": row["marker"], "alpha": _num(row["alpha"], "legend")}
+            for row in legend
+        ]
+        for field in ("r", "n", "beta", "se"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+        if extraction.get("df") not in (None, ""):
+            payload["df"] = int(extraction.get("df"))
     return payload
 
 

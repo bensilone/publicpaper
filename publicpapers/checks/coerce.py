@@ -6,11 +6,15 @@ and it is a 422, not a server error.
 
 from __future__ import annotations
 
+from publicpapers.checks.counts import normalize_flow, normalize_pct
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import ascii_number, split_p_operator
+from publicpapers.checks.ratio import normalize_ratio
 from publicpapers.checks.references import coerce_year
+from publicpapers.checks.regression import normalize_regression
 from publicpapers.checks.rng.schema import normalize_rng
 from publicpapers.checks.runner import infer_check
+from publicpapers.checks.stars import normalize_stars
 
 _INT_FIELDS = ("n", "low", "high", "tails")
 
@@ -48,6 +52,16 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         return {"check": "not_applicable", "reason": reason.strip()}
     if kind == "rng_match":
         return normalize_rng(data, item_kind)
+    if kind == "pct_count":
+        return normalize_pct(data, item_kind)
+    if kind == "flow_count":
+        return normalize_flow(data, item_kind)
+    if kind == "regression_row":
+        return normalize_regression(data, item_kind)
+    if kind == "ratio_ci":
+        return normalize_ratio(data, item_kind)
+    if kind == "sig_stars":
+        return normalize_stars(data, item_kind)
     if kind == "reference":
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():

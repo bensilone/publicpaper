@@ -140,6 +140,7 @@ It is the cited work's year, not item.citing_paper_year.
 
 Run the checks in section 7. Your label must be one of:
   consistent
+  inconsistent
   statistically_impossible
   p_value_mismatch
   significance_threshold_mismatch
@@ -302,7 +303,10 @@ checks in section 7 can recompute. Examples:
 Do not use not_applicable to skip a hard item, a number you cannot read, or
 a reference you cannot resolve. An unresolved reference is
 reference_unresolved. A number that fails a check is statistically_impossible,
-p_value_mismatch, or significance_threshold_mismatch.
+p_value_mismatch, significance_threshold_mismatch, or inconsistent.
+For pct_count, flow_count, regression_row, ratio_ci, and sig_stars the
+server sets consistent or inconsistent. Send consistent as the label. The
+server does not use that label as the result.
 
 7. Checks
 Use half-up rounding. The server does this again on your numbers.
@@ -373,6 +377,65 @@ When the match is undisclosed, the public sentence is: Values match the
 output of <generator> with seed <seed> (residual ≤ printed precision).
 No statement that these values were simulated was found.
 
+Percentages. pct_count recomputes a printed percent from count / total, and,
+when several rows are sent, the sum of the counts against the total and the
+sum of the percents against 100. Each printed number may sit anywhere in
+its rounding bin. The label is inconsistent only when no combination inside
+those bins reconciles. Otherwise consistent. If there is nothing to
+recompute, the label is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 2. Responders 48 (40.0%) and non-responders 72 (60.0%) of 120.
+
+  {"check":"pct_count","location":"Table 2","total":"120","rows":[{"count":"48","percent":"40.0"},{"count":"72","percent":"60.0"}]}
+
+Participant flow. flow_count checks a later count against a printed percent
+of an earlier count, and subgroup counts against their total. The same
+rounding rule applies.
+
+  Worked example. The quote is this span of item.text:
+
+    Figure 1. T1 1,854. T2 1,720 (92.8%). Subgroups 940 and 780.
+
+  {"check":"flow_count","location":"Figure 1","relations":[{"count":"1720","percent":"92.8","of":"1854"}],"sums":[{"parts":["940","780"],"total":"1720"}]}
+
+Regression row. regression_row recomputes t or z as beta / SE, the
+two-tailed p that implies, and the 95% interval. With no df the interval
+is beta ± 1.96·SE. With df and test t, the critical value is the two-tailed
+t critical value for that df. Send only the pieces the row prints. The
+label is inconsistent when a printed piece has no reconciling value inside
+the rounding bins.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 3. beta 0.42 SE 0.11 t 3.82 df 98 p 0.0002 CI 0.20 to 0.64.
+
+  {"check":"regression_row","location":"Table 3","beta":"0.42","se":"0.11","test":"t","statistic":"3.82","df":98,"p":"0.0002","ci_low":"0.20","ci_high":"0.64"}
+
+Ratio interval. ratio_ci is for an OR, RR, or HR. On the log scale the
+estimate is the midpoint of the interval. The same interval implies a
+two-tailed p from z = log(estimate) / SE, with SE = (log high − log low) /
+(2 × 1.96). The estimate and both bounds have to be positive.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 4. OR 2.00 (1.00 to 4.00), p 0.050.
+
+  {"check":"ratio_ci","location":"Table 4","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.050"}
+
+Significance markers. sig_stars recomputes p from r and n (df = n − 2) or
+from beta / SE, then reads the marker off the legend printed in the table
+note. Do not assume that * means 0.05 unless the note says so. stars is
+the marker in the cell, or ns when the cell has none. The label is
+inconsistent only when no p inside the rounding interval earns that marker.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 5. r = 0.32, N = 80. * p < 0.05, ** p < 0.01, *** p < 0.001. The cell is marked **.
+
+  {"check":"sig_stars","location":"Table 5","stars":"**","legend":{"*":"0.05","**":"0.01","***":"0.001"},"r":"0.32","n":"80"}
+
 8. Hidden test items
 Some assignments are hidden test items mixed in at random among ordinary
 snippets. They look the same. The API does not say which ones they are,
@@ -388,7 +451,9 @@ keys, private logs, and cluster flags are not in any response. The public
 pages and /api/papers show a paper only after every item has enough
 independent agreement. A clean result needs about 5 full-weight accounts.
 A flagged result needs more, about 8, in the range 7 to 10. An undisclosed
-seeded-generator match is a flag. A disclosed match is consistent.
+seeded-generator match is a flag. A disclosed match is consistent. An
+inconsistent recomputation is a flag. Consistent means the printed figures
+reconcile inside their rounding ranges.
 Weights depend
 on GitHub account age and on test_accuracy. New accounts that cluster on
 one paper are logged privately and do not add weight.

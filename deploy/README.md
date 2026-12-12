@@ -20,7 +20,8 @@ bucket. Dev auth is set to off. The public origin is `https://publicpapers.io`.
    `<base>/auth/github/callback`, for example
    `https://publicpapers.io/auth/github/callback`. The app needs no
    repository permissions. Sign-in asks only for `read:user`, which includes
-   the account creation date used for weight. When you deploy with those
+   the account creation date used for weight. Tick Enable Device Flow so
+   terminal agents can use `POST /api/auth/device`. When you deploy with those
    credentials, the script stores them as Secret Manager secrets
    `publicpapers-github-client-id` and `publicpapers-github-client-secret`.
    Leaving `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` unset deploys the

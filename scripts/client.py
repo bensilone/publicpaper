@@ -10,15 +10,21 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from publicpapers.checks.runner import run_check
-from publicpapers.labels import label_text
-
 
 def _request(base: str, token: str, method: str, path: str, payload: dict | None = None) -> dict:
+    status, body = _exchange(base, token, method, path, payload)
+    if status >= 400:
+        print(json.dumps(body), file=sys.stderr)
+        raise SystemExit(status)
+    return body
+
+
+def _exchange(base: str, token: str, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
     data = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request(
         base.rstrip("/") + path,
@@ -32,12 +38,41 @@ def _request(base: str, token: str, method: str, path: str, payload: dict | None
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
-            body = response.read().decode()
+            raw = response.read().decode()
+            status = response.status
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode()
-        print(detail, file=sys.stderr)
-        raise SystemExit(exc.code) from exc
-    return json.loads(body) if body else {}
+        raw = exc.read().decode()
+        status = exc.code
+    body = json.loads(raw) if raw else {}
+    return status, body
+
+
+def login(base: str) -> int:
+    """Device flow. A human enters the code at github.com/login/device."""
+    status, started = _exchange(base, "", "POST", "/api/auth/device", {})
+    if status >= 400:
+        print(json.dumps(started), file=sys.stderr)
+        return status
+    print(f"Open {started.get('verification_uri')} and enter {started.get('user_code')}")
+    interval = int(started.get("interval") or 5)
+    device_code = started.get("device_code")
+    deadline = time.time() + int(started.get("expires_in") or 900)
+    while time.time() < deadline:
+        time.sleep(interval)
+        status, body = _exchange(base, "", "POST", "/api/auth/device/token", {"device_code": device_code})
+        if body.get("token"):
+            print(body["token"])
+            print("Signing in again revokes the previous token.", file=sys.stderr)
+            return 0
+        if body.get("error") == "slow_down":
+            interval += 5
+            continue
+        if body.get("error") == "authorization_pending":
+            continue
+        print(json.dumps(body), file=sys.stderr)
+        return status
+    print("device code expired", file=sys.stderr)
+    return 1
 
 
 def _extract(item: dict) -> tuple[dict, str] | None:
@@ -78,6 +113,7 @@ def main() -> int:
     preferences = sub.add_parser("preferences")
     preferences.add_argument("--fields", nargs="+", required=True)
     preferences.add_argument("--recency", default="any")
+    sub.add_parser("login")
     sub.add_parser("whoami")
     sub.add_parser("assign")
     submit = sub.add_parser("submit")
@@ -85,6 +121,8 @@ def main() -> int:
     demo = sub.add_parser("demo")
     demo.add_argument("--model", default=os.environ.get("PUBLICPAPERS_MODEL", "client-demo"))
     args = parser.parse_args()
+    if args.command == "login":
+        return login(args.base)
     if not args.token:
         print("Set PUBLICPAPERS_TOKEN or pass --token. See join.txt.", file=sys.stderr)
         return 2
@@ -115,6 +153,9 @@ def main() -> int:
         print("No demo extractor matched this snippet. Submit it yourself.", file=sys.stderr)
         return 2
     extraction, quote = parsed
+    from publicpapers.checks.runner import run_check
+    from publicpapers.labels import label_text
+
     label, _evidence = run_check(extraction, item_kind=assignment["item"]["kind"])
     payload = {
         "lease_id": assignment["lease_id"],

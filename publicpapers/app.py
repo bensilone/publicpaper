@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from publicpapers.config import Settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import FIELDS
+from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.jointext import agent_prompt, render_join_text
 from publicpapers.labels import LABEL_DETAIL, label_text
 from publicpapers.models import Paper
@@ -31,6 +33,7 @@ from publicpapers.service import (
     ensure_hidden_tests,
     ingest_identifier,
     leaderboard_rows,
+    list_confirmed_papers,
     public_paper,
     public_stats,
     recent_confirmed,
@@ -67,6 +70,11 @@ class IntakeIn(BaseModel):
     pmcid: str | None = None
     doi: str | None = None
     url: str | None = None
+
+
+class DevicePollIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_code: str
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -118,7 +126,15 @@ def create_app(settings: Settings) -> FastAPI:
         elif request.cookies.get("pp_token"):
             token = request.cookies.get("pp_token", "")
         if not token:
-            raise ApiError(401, "unauthorized")
+            base = settings.public_base_url.rstrip("/")
+            raise ApiError(
+                401,
+                "token_missing",
+                "No API token was sent. "
+                f"A command-line agent can POST {base}/api/auth/device, "
+                f"or ask a human to open {base}/auth/github and paste the token back. "
+                "Send it as Authorization: Bearer <token>.",
+            )
         return contributor_from_bearer(
             session,
             settings,
@@ -129,7 +145,20 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError):
-        return JSONResponse({"error": exc.code}, status_code=exc.status)
+        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, _exc: RequestValidationError):
+        return JSONResponse(
+            {
+                "error": "bad_request",
+                "message": (
+                    "The request was not understood. Omit doi to list confirmed papers, "
+                    "or send the JSON shapes in join.txt. year may be an integer or a digit string."
+                ),
+            },
+            status_code=422,
+        )
 
     @app.get("/health")
     def health():
@@ -142,6 +171,21 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/join.txt", response_class=PlainTextResponse)
     def join_txt():
         return PlainTextResponse(render_join_text(settings.public_base_url.rstrip("/")))
+
+    @app.get("/client.py", response_class=PlainTextResponse)
+    def client_py():
+        path = Path(__file__).resolve().parents[1] / "scripts" / "client.py"
+        if not path.is_file():
+            raise ApiError(404, "client_missing", "The client script is not on this server.")
+        return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/x-python")
+
+    @app.post("/api/auth/device")
+    def auth_device_start():
+        return start_device_flow(app.state.http, settings)
+
+    @app.post("/api/auth/device/token")
+    def auth_device_poll(body: DevicePollIn, session: Session = Depends(db_session)):
+        return poll_device_flow(app.state.http, session, settings, body.device_code)
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, session: Session = Depends(db_session)):
@@ -379,7 +423,20 @@ def create_app(settings: Settings) -> FastAPI:
         }
 
     @app.get("/api/papers")
-    def api_paper(doi: str, session: Session = Depends(db_session)):
+    def api_paper(
+        doi: str | None = None,
+        page: int = 1,
+        limit: int = 20,
+        session: Session = Depends(db_session),
+    ):
+        if doi is None:
+            return list_confirmed_papers(session, page=page, limit=limit)
+        if not doi.strip():
+            raise ApiError(
+                422,
+                "bad_doi",
+                "Pass a DOI such as 10.1000/example, or omit doi to list confirmed papers.",
+            )
         return public_paper(session, doi)
 
     @app.get("/api/leaderboard")

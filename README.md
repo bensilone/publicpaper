@@ -76,7 +76,11 @@ curl -H "Authorization: Bearer dev:ada" http://127.0.0.1:8000/api/me
 
 To require GitHub locally, export `PUBLICPAPERS_DEV_AUTH=0` and the GitHub
 client id and secret, then recreate the API container. The callback URL is
-`http://localhost:8000/auth/github/callback`.
+`http://localhost:8000/auth/github/callback`. In the OAuth App settings, tick
+Enable Device Flow so a terminal agent can `POST /api/auth/device`, have a
+human enter the code at <https://github.com/login/device>, and poll
+`/api/auth/device/token`. Signing in again, by either path, issues a new
+token and revokes the previous one. The client is served at `/client.py`.
 
 Ingest about 20 PMC Open Access papers (this calls Europe PMC and OpenAlex):
 

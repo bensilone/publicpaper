@@ -7,7 +7,7 @@ import json
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import canon_decimal
-from publicpapers.checks.references import family_name, norm_doi, norm_title
+from publicpapers.checks.references import coerce_year, family_name, norm_doi, norm_title
 from publicpapers.checks.runner import infer_check
 
 
@@ -70,7 +70,7 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             "check": "reference",
             "title": norm_title(str(extraction.get("title") or "")),
             "authors": families,
-            "year": extraction.get("year"),
+            "year": coerce_year(extraction.get("year")),
             "doi": norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else ""),
         }
     else:

@@ -21,6 +21,7 @@ from publicpapers.checks.numbers import (
     parse_reported,
     require_number_str,
     rounding_bin,
+    split_p_operator,
 )
 from publicpapers.checks.special import (
     chi2_survival,
@@ -135,10 +136,23 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
     if test is None:
         raise ExtractionError("incomplete", "test must be t, welch, z, f, chi_square, or r.")
     statistic_s = require_number_str(extraction.get("statistic"), "statistic")
-    reported = require_number_str(extraction.get("p"), "p")
+    p_raw = extraction.get("p")
     comparison = str(extraction.get("comparison") or "=").strip()
-    if comparison not in {"=", "<", ">"}:
-        raise ExtractionError("incomplete", "comparison must be =, <, or >.")
+    comparison = {"<=": "≤", ">=": "≥"}.get(comparison, comparison)
+    if isinstance(p_raw, str):
+        operator, number = split_p_operator(p_raw)
+        if operator is not None:
+            explicit = extraction.get("comparison")
+            if explicit not in (None, "") and {"<=": "≤", ">=": "≥"}.get(str(explicit).strip(), str(explicit).strip()) != operator:
+                raise ExtractionError(
+                    "bad_comparison",
+                    f"p is printed with {operator}, which does not match comparison {explicit!r}.",
+                )
+            comparison = operator
+            p_raw = number
+    if comparison not in {"=", "<", ">", "≤", "≥"}:
+        raise ExtractionError("incomplete", "comparison must be =, <, >, ≤, or ≥.")
+    reported = require_number_str(p_raw, "p")
     df1 = _df(extraction, "df", required=test in {"t", "welch", "f", "chi_square"})
     df2 = _df(extraction, "df2", required=test == "f")
     allow_fraction = test == "welch"
@@ -190,13 +204,17 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
         consistent = p_lo < float(rep_hi) and float(rep_lo) <= p_hi
     elif comparison == "<":
         consistent = p_lo < float(target)
-    else:
+    elif comparison == "≤":
+        consistent = p_lo <= float(target)
+    elif comparison == ">":
         consistent = p_hi > float(target)
+    else:
+        consistent = p_hi >= float(target)
 
     reported_sig: bool | None
-    if comparison == "<":
+    if comparison in {"<", "≤"}:
         reported_sig = bool(target <= _ALPHA and target > 0)
-    elif comparison == ">":
+    elif comparison in {">", "≥"}:
         reported_sig = False if target >= _ALPHA else None
     else:
         if target < _ALPHA:

@@ -414,7 +414,7 @@ def test_validation_messages_match_the_endpoint(client):
     preferences = client.put(
         "/api/me/preferences",
         headers=auth("validator"),
-        json={"fields": ["biology"]},
+        json={"fields": "biology"},
     )
     assert preferences.status_code == 422
     assert preferences.json()["error"] == "bad_request"
@@ -923,6 +923,57 @@ def test_df_cannot_reuse_the_statistic_and_unicode_minus_is_accepted(client):
         assert void_invalid_submissions(session, client.app.state.storage, client.app.state.settings) == 0
     finally:
         session.close()
+
+
+def test_partial_preferences_and_thousands_n(client):
+    make_user(client, "partial")
+    first = client.put(
+        "/api/me/preferences",
+        headers=auth("partial"),
+        json={"fields": ["biology"], "recency": "newer"},
+    )
+    assert first.status_code == 200, first.text
+    kinds_only = client.put(
+        "/api/me/preferences",
+        headers=auth("partial"),
+        json={"kinds": ["statistic"]},
+    )
+    assert kinds_only.status_code == 200, kinds_only.text
+    body = kinds_only.json()
+    assert body["fields"] == ["biology"]
+    assert body["recency"] == "newer"
+    assert body["kinds"] == ["statistic"]
+    text = "The sample was N = 1,128 and the mean score was 5.20."
+    item_id = add_paper(
+        client,
+        doi="10.1/thousands-n",
+        field="biology",
+        texts=[("statistic", text)],
+    )[0]
+    accepted = lease_and_submit(
+        client,
+        "partial",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 1128},
+        "N = 1,128 and the mean score was 5.20",
+    )
+    assert accepted.status_code == 200, accepted.text
+    bound = "The contrast was t(40) = 4.00, p < .001."
+    bound_id = add_paper(
+        client,
+        doi="10.1/p-bound",
+        field="biology",
+        texts=[("statistic", bound)],
+    )[0]
+    bounded = lease_and_submit(
+        client,
+        "partial",
+        bound_id,
+        {"check": "pvalue", "test": "t", "statistic": "4.00", "df": 40, "p": "p<.001"},
+        "t(40) = 4.00, p < .001",
+        label="consistent",
+    )
+    assert bounded.status_code == 200, bounded.text
 
 
 def test_dev_auth_rejects_outside_localhost(tmp_path):

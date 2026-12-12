@@ -30,6 +30,29 @@ def ascii_number(raw: str) -> str:
     return _drop_thousands_commas("".join(chars))
 
 
+_P_OPERATOR = re.compile(r"^(?:[pP]\s*)?(≤|≥|<=|>=|<|>|=)\s*(.+)$")
+
+
+def split_p_operator(raw: str) -> tuple[str | None, str]:
+    """Split a printed bound such as '< .05' or 'p<.001' from its number.
+
+    The operator is <, >, ≤, ≥, or =. The number is whatever remains, still
+    carrying a leading dot or a thousands separator for the other normalizers.
+    """
+    text = raw.strip()
+    match = _P_OPERATOR.match(text)
+    if match is None:
+        return None, text
+    symbol = {"<=": "≤", ">=": "≥"}.get(match.group(1), match.group(1))
+    value = match.group(2).strip()
+    if not value:
+        raise ExtractionError(
+            "not_a_decimal",
+            f"Could not parse p value {raw!r} as a decimal.",
+        )
+    return symbol, value
+
+
 def _drop_thousands_commas(text: str) -> str:
     """1,050 and 12,345.00 lose their grouping commas. 0,021 is left alone."""
 

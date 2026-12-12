@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
@@ -55,8 +55,8 @@ logger = logging.getLogger("publicpapers")
 
 class PreferencesIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    fields: list[str] = Field(min_length=1)
-    recency: str
+    fields: list[str] | None = None
+    recency: str | None = None
     kinds: list[str] | None = None
 
 
@@ -104,8 +104,9 @@ def _validation_message(path: str) -> str:
         )
     if path == "/api/me/preferences":
         return (
-            "Send fields as a list of field names and recency as older, newer, or any. "
-            "kinds, when sent, is a list of statistic, table, or reference."
+            "Send fields, recency, or kinds. Omitted fields keep their current values. "
+            "fields is a list of field names. recency is older, newer, or any. "
+            "kinds is statistic, table, or reference, or [] for every kind."
         )
     if path == "/api/intake":
         return "Send JSON with pmcid, doi, or url as strings. Do not upload a file."

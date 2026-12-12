@@ -37,6 +37,8 @@ from publicpapers.service import (
     ingest_identifier,
     FINDING_KINDS,
     leaderboard_rows,
+    submission_for_contributor,
+    submission_outcome,
     list_confirmed_papers,
     parse_leaderboard_window,
     public_paper,
@@ -523,7 +525,15 @@ def create_app(settings: Settings) -> FastAPI:
             extraction=body.extraction,
             bot_label=body.label,
         )
-        return {"submission_id": submission.id, "accepted": True}
+        return submission_outcome(session, submission)
+
+    @app.get("/api/submissions/{submission_id}")
+    def api_submission(
+        submission_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return submission_for_contributor(session, contributor, submission_id)
 
     @app.post("/api/intake")
     async def api_intake(

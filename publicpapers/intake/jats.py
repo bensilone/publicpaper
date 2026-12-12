@@ -249,6 +249,9 @@ def _article_id(root: ET.Element, kind: str) -> str | None:
 
 
 def parse_jats(xml: bytes) -> ParsedPaper:
+    from publicpapers.textrepair import prepare_xml_bytes, repair_text
+
+    xml = prepare_xml_bytes(xml)
     try:
         root = ET.fromstring(xml)
     except ET.ParseError as exc:
@@ -269,7 +272,7 @@ def parse_jats(xml: bytes) -> ParsedPaper:
     title = ""
     for element in root.iter():
         if local(element.tag) == "article-title" and not title:
-            title = _text(element)
+            title = repair_text(_text(element))
             break
     paper = ParsedPaper(
         title=title,
@@ -285,19 +288,19 @@ def parse_jats(xml: bytes) -> ParsedPaper:
     for element in root.iter():
         name = local(element.tag)
         if name == "p" and not _skipped(element, parents):
-            for sentence in sentences(_text(element)):
+            for sentence in sentences(repair_text(_text(element))):
                 if len(sentence) > 2000 or sentence in seen:
                     continue
                 if is_statistic_sentence(sentence):
                     paper.items.append(ParsedItem("statistic", sentence))
                     seen.add(sentence)
         elif name == "table-wrap" or (name == "table" and not _inside(element, parents, "table-wrap")):
-            text = _table_text(element)
+            text = repair_text(_table_text(element))
             if len(text) >= 20 and re.search(r"\d", text) and text not in seen:
                 paper.items.append(ParsedItem("table", text))
                 seen.add(text)
         elif name == "ref":
-            text = _text(element)
+            text = repair_text(_text(element))
             if text not in seen and reference_is_assignable(text):
                 paper.items.append(ParsedItem("reference", text))
                 seen.add(text)

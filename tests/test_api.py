@@ -552,8 +552,11 @@ def test_hidden_item_is_not_a_public_answer_key(client):
         },
     )
     assert good.status_code == 200, good.text
-    assert good.json() == {"submission_id": good.json()["submission_id"], "accepted": True}
-    assert "label" not in good.json()
+    posted = good.json()
+    assert posted["accepted"] is True
+    assert posted["submission_id"]
+    assert posted["outcome"]
+    assert "label" not in posted
     me = client.get("/api/me", headers=auth("newbie")).json()
     assert me["test_total"] == 1
     assert "payout" not in me

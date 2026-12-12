@@ -139,6 +139,18 @@ _PUBLIC_EVIDENCE = {
     "disclosed",
     "integer",
     "summary",
+    "beta",
+    "se",
+    "se_low",
+    "se_high",
+    "se_from_ci",
+    "ci_low",
+    "ci_high",
+    "estimate",
+    "ratio",
+    "stars",
+    "crit",
+    "method",
 }
 
 
@@ -619,28 +631,34 @@ def _assign_public_item(
     raise ApiError(404, "no_items", "No item is available for these preferences.")
 
 
-def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
-    """Pick a kind, then one indexed row of that kind. Does not load the pool."""
-    filters = _eligible_filters(contributor, settings, now)
-    kind_counts = session.execute(
-        select(Item.kind, func.count())
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*filters)
-        .group_by(Item.kind)
-    ).all()
-    if not kind_counts:
-        raise ApiError(404, "no_items", "No item is available for these preferences.")
-    kind = random.choice([row[0] for row in kind_counts])
-    count = next(int(row[1]) for row in kind_counts if row[0] == kind)
-    offset = random.randrange(count)
-    item = session.scalars(
+def _probe_public_item(session: Session, filters: list, kind: str) -> Item | None:
+    """One indexed range read. OFFSET on a large pool was the slow assignment path."""
+    probe = random.randrange(1, 2_147_483_647)
+    base = (
         select(Item)
         .join(Paper, Paper.id == Item.paper_id)
-        .where(*filters, Item.kind == kind)
-        .order_by(Item.id)
-        .offset(offset)
-        .limit(1)
-    ).first()
+        .where(*filters, Item.kind == kind, Item.sample_key.is_not(None))
+    )
+    for condition in (Item.sample_key >= probe, Item.sample_key < probe):
+        item = session.scalars(base.where(condition).order_by(Item.sample_key).limit(1)).first()
+        if item is not None:
+            return item
+    return None
+
+
+def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
+    """Pick a kind uniformly, then the first eligible row at a random key.
+
+    Kinds the account did not ask for are not probed. An empty kind is skipped,
+    so each kind that still has a row is equally likely.
+    """
+    filters = _eligible_filters(contributor, settings, now)
+    kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
+    available = [kind for kind in kinds if _probe_public_item(session, filters, kind) is not None]
+    if not available:
+        raise ApiError(404, "no_items", "No item is available for these preferences.")
+    kind = random.choice(available)
+    item = _probe_public_item(session, filters, kind)
     if item is None:
         raise ApiError(404, "no_items", "No item is available for these preferences.")
     return item
@@ -1094,6 +1112,37 @@ def accept_submission(
     recompute_item(session, storage, item, settings, now)
     invalidate_public_stats()
     return submission
+
+
+def submission_for_contributor(session: Session, contributor: Contributor, submission_id: str) -> dict:
+    """The server outcome for one submission. Other accounts' rows are not included."""
+    submission = session.get(Submission, submission_id)
+    if submission is None or submission.contributor_id != contributor.id:
+        raise ApiError(404, "submission_not_found", "That submission is not on this account.")
+    return submission_outcome(session, submission)
+
+
+def submission_outcome(session: Session, submission: Submission) -> dict:
+    evidence = sanitize_evidence(submission.server_evidence if isinstance(submission.server_evidence, dict) else None)
+    check = evidence.get("check")
+    if not check and isinstance(submission.extraction, dict):
+        check = submission.extraction.get("check")
+    touches = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Submission)
+            .where(Submission.item_id == submission.item_id, Submission.voided_at.is_(None))
+        )
+        or 0
+    )
+    return {
+        "submission_id": submission.id,
+        "accepted": True,
+        "check": check,
+        "outcome": submission.server_label,
+        "computed": evidence,
+        "touches": touches,
+    }
 
 
 def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:

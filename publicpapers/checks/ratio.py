@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
-from publicpapers.checks.numbers import split_p_operator
+from publicpapers.checks.numbers import parse_reported, split_p_operator
 from publicpapers.checks.regression import _p_matches
 from publicpapers.checks.rounding import as_location, as_printed, ln_image, printed_bin
 from publicpapers.checks.special import normal_two_tailed
@@ -40,6 +40,11 @@ def normalize_ratio(data: dict, item_kind: str | None) -> dict:
         operator, number = split_p_operator(str(data.get("p")))
         printed = as_printed(number, "p")
         out["p"] = f"{operator}{printed}" if operator else printed
+    method = str(data.get("method") or "").strip().lower().replace("_", "-")
+    if method in {"exact", "firth", "profile", "profile-likelihood"}:
+        out["method"] = "profile" if method.startswith("profile") else method
+    elif method not in {"", "wald"}:
+        raise ExtractionError("bad_method", "method is wald, exact, firth, or profile.")
     return out
 
 
@@ -63,6 +68,22 @@ def ratio_result(extraction: dict) -> tuple[str, dict]:
             "check": "ratio_ci",
             "reason": "no interval",
             "summary": "The ratio has no interval to recompute.",
+        }
+    method = str(extraction.get("method") or "")
+    if method in {"exact", "firth", "profile"}:
+        return NOT_APPLICABLE, {
+            "check": "ratio_ci",
+            "reason": "not_wald",
+            "method": method,
+            "summary": "Exact, Firth, and profile-likelihood intervals are not log-symmetric, so they are not compared.",
+        }
+    low = parse_reported(extraction["ci_low"])
+    high = parse_reported(extraction["ci_high"])
+    if low > 0 and high / low > 20:
+        return NOT_APPLICABLE, {
+            "check": "ratio_ci",
+            "reason": "wide_interval",
+            "summary": "The interval is too wide for a log-symmetric comparison.",
         }
     estimate = extraction["estimate"]
     low_bin = printed_bin(extraction["ci_low"])

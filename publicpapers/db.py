@@ -81,6 +81,8 @@ def upgrade_schema(engine) -> None:
     )
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "items", "sample_key", "INTEGER", "INTEGER")
+    _backfill_sample_keys(engine)
     _add_column(
         engine,
         "corpus_papers",
@@ -95,6 +97,8 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_items_kind_paper ON items (kind, paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_items_retired_kind ON items (retired_at, kind)",
     "CREATE INDEX IF NOT EXISTS ix_items_confirmed_at ON items (confirmed_at)",
+    # Assignment probes sample_key inside one kind and stops at the first row.
+    "CREATE INDEX IF NOT EXISTS ix_items_kind_sample ON items (kind, sample_key)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
@@ -111,6 +115,27 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
 )
+
+
+def _backfill_sample_keys(engine) -> None:
+    """Give existing items a probe key. A second boot updates nothing."""
+    if "items" not in set(inspect(engine).get_table_names()):
+        return
+    present = {info["name"] for info in inspect(engine).get_columns("items")}
+    if "sample_key" not in present:
+        return
+    if engine.dialect.name == "postgresql":
+        statement = (
+            "UPDATE items SET sample_key = floor(random() * 2147483646)::int + 1 "
+            "WHERE sample_key IS NULL"
+        )
+    else:
+        statement = (
+            "UPDATE items SET sample_key = abs(random() % 2147483646) + 1 "
+            "WHERE sample_key IS NULL"
+        )
+    with engine.begin() as conn:
+        conn.execute(text(statement))
 
 
 def _ensure_indexes(engine) -> None:

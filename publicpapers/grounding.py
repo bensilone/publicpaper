@@ -70,13 +70,21 @@ def _number_pattern(canonical: str) -> str | None:
     else:
         return None
     sign_pat = r"-" if sign else r"[+]?"
+    # A sentence may end "0.001." The dot is a full stop, not another decimal.
     if "." in canonical or canonical.startswith("."):
-        return rf"(?<![\d.]){sign_pat}{core}(?![\d.])"
+        return rf"(?<![\d.]){sign_pat}{core}(?!\d|\.\d)"
     return rf"(?<![\d.]){sign_pat}{core}(?!\d)(?!\.\d)"
 
 
+def _dash_fold(value: str) -> str:
+    """Unicode minus and dashes are the same sign as ASCII '-'."""
+    for dash in ("\u2212", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014"):
+        value = value.replace(dash, "-")
+    return value
+
+
 def number_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
-    folded = fold_text(haystack)
+    folded = _dash_fold(fold_text(haystack))
     from publicpapers.checks.numbers import ascii_number
 
     canonical = fold_text(ascii_number(needle))
@@ -263,6 +271,22 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
     elif kind == "ratio_ci":
         for field in ("estimate", "ci_low", "ci_high"):
             fields.append((field, extraction.get(field)))
+        method = str(extraction.get("method") or "")
+        if method == "exact" and not appears("exact", quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                "The method value 'exact' was not found in the quote.",
+            )
+        if method == "firth" and not appears("firth", quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                "The method value 'Firth' was not found in the quote.",
+            )
+        if method == "profile" and not appears("profile", quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                "The method value 'profile' was not found in the quote.",
+            )
         p_value = extraction.get("p")
         if isinstance(p_value, str):
             from publicpapers.checks.numbers import split_p_operator
@@ -272,8 +296,14 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
     else:
         for field in ("r", "n", "beta", "se", "df"):
             fields.append((field, extraction.get(field)))
-        for row in extraction.get("legend") or []:
-            fields.append(("legend", row.get("alpha")))
+        legend = list(extraction.get("legend") or [])
+        if legend and all(appears(str(row.get("alpha") or ""), quote) for row in legend):
+            for row in legend:
+                fields.append(("legend", row.get("alpha")))
+        else:
+            # A legend that is not in this quote is not used. The check then
+            # has nothing to compare the marker with.
+            extraction["legend"] = []
         stars = str(extraction.get("stars") or "")
         if stars and stars.casefold() not in {"ns", "n.s.", "n.s"} and not appears(stars, quote):
             raise ExtractionError(

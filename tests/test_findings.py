@@ -310,3 +310,17 @@ def test_recent_findings_cache_ignores_a_later_insert(client):
         service._findings_cached_at = None
     assert cached["total"] == 1
     assert live["total"] == 2
+
+
+def test_findings_recent_rejects_a_bad_query(client):
+    status = client.get("/api/findings/recent", params={"status": "bogus"})
+    assert status.status_code == 422
+    assert status.json()["error"] == "bad_filter"
+    page = client.get("/api/findings/recent", params={"page": 0})
+    assert page.status_code == 422
+    assert page.json()["error"] == "bad_page"
+    limit = client.get("/api/findings/recent", params={"limit": 51})
+    assert limit.status_code == 422
+    assert limit.json()["error"] == "bad_page"
+    ok = client.get("/api/findings/recent")
+    assert ok.status_code == 200

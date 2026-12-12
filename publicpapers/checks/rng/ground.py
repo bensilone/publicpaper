@@ -17,15 +17,15 @@ def ground_rng(extraction: dict, item_text: str, quote: str, *, check_files: boo
     if not appears(location, quote):
         raise ExtractionError(
             "quote_not_in_source",
-            "The quote must name the table, figure, or file in location.",
+            "The quote must include the table or figure label from location.",
+        )
+    if not appears(column, quote):
+        raise ExtractionError(
+            "column_not_in_quote",
+            f"The column name {column!r} was not found in the quote. Copy it as printed.",
         )
     file_text = ""
     if source == "table":
-        if not appears(column, quote):
-            raise ExtractionError(
-                "number_not_in_quote",
-                f"The column name {column!r} was not found in the quote.",
-            )
         _require_in_order(values, quote)
     elif source == "figure":
         if _in_order(values, quote):

@@ -125,6 +125,8 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Copy for your agent" in page.text
     assert "http://localhost:8000/join.txt" in page.text
     assert "check public research papers" in page.text
+    assert "seeded random-number generator" in page.text
+    assert "prize" not in page.text.casefold()
     assert 'id="theme-toggle"' in page.text
     assert CONFIRMED_TITLE in page.text
     for secret in (SECRET_TITLE, SECRET_QUOTE, SECRET_MODEL):

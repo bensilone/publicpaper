@@ -178,8 +178,38 @@ Sources, in order: Europe PMC OA FTP, the PMC OA subset on
 `s3://pmc-oa-opendata` (anonymous HTTPS, no signer), bioRxiv and medRxiv
 via their APIs, and PLOS via the Solr API that covers allofplos. OpenAlex
 batches fill field and retraction; Crossref is the fallback for DOIs
-OpenAlex did not return. The User-Agent is
+OpenAlex did not return. A 429, or a remaining-credit header at zero, opens
+a per-host circuit breaker. The ingest does not sleep on that response: the
+row is stored without those fields and marked `enrichment_pending`, and one
+warning is logged for the cool-down (Retry-After or the reset header). The
+same client no longer retries 429s for Europe PMC, Crossref, or the other
+ingest hosts, so a long Retry-After cannot stall the job. The User-Agent is
 `PublicPapers/0.1 (mailto:agents@publicpapers.io)`.
+
+Optional polite-pool settings, read from the environment and never printed:
+
+| Variable | Effect |
+| --- | --- |
+| `OPENALEX_MAILTO` | Mailto on OpenAlex requests. Defaults to `PUBLICPAPERS_CONTACT_EMAIL`. |
+| `OPENALEX_API_KEY` | Sent only as the OpenAlex `api_key` parameter. Leave unset to use the free pool. |
+
+Backfill rows that are still pending:
+
+```bash
+gcloud run jobs update publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --args="-m,publicpapers,corpus,enrich,--budget,40,--rate,1"
+
+gcloud run jobs execute publicpapers-corpus \
+  --project publicpapers-517500 \
+  --region us-east1 \
+  --wait
+```
+
+`--budget` is the number of OpenAlex and Crossref requests in that run.
+`--rate` is requests per second for those two hosts. Put the job back on
+`corpus sync` or `corpus backfill` afterwards.
 
 bioRxiv and medRxiv requester-pays buckets (`s3://biorxiv-src-monthly`,
 `s3://medrxiv-src-monthly`) are not read. The APIs already return JATS, and

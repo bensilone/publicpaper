@@ -33,6 +33,14 @@ HOST_RATES: tuple[tuple[str, float], ...] = (
 )
 
 
+class RateLimited(Exception):
+    """The host asked us to stop. Callers must not sleep on this."""
+
+    def __init__(self, host: str):
+        self.host = host
+        super().__init__(host)
+
+
 class Limiter:
     def __init__(self, per_second: float, *, pace: bool):
         self.min_interval = 0.0 if per_second <= 0 else 1.0 / per_second
@@ -46,6 +54,28 @@ class Limiter:
         if now < self.next_at:
             time.sleep(self.next_at - now)
         self.next_at = time.monotonic() + self.min_interval
+
+
+class _Breaker:
+    """Per-host cool-down. Tripping logs once; later calls skip until it expires."""
+
+    def __init__(self):
+        self._until: dict[str, float] = {}
+
+    def allow(self, host: str) -> bool:
+        return time.monotonic() >= self._until.get(host, 0.0)
+
+    def trip(self, host: str, seconds: float) -> None:
+        now = time.monotonic()
+        cool = min(max(float(seconds), 1.0), 24 * 3600)
+        if now < self._until.get(host, 0.0):
+            self._until[host] = max(self._until[host], now + cool)
+            return
+        self._until[host] = now + cool
+        print(
+            f"WARNING corpus {host} rate limit; skipping that host for {int(cool)}s",
+            flush=True,
+        )
 
 
 class PoliteClient:
@@ -64,6 +94,13 @@ class PoliteClient:
             host: Limiter(rate, pace=pace) for host, rate in HOST_RATES
         }
         self._default = Limiter(1.0, pace=pace)
+        self._breaker = _Breaker()
+
+    def set_rate(self, host: str, per_second: float) -> None:
+        self._limiters[host] = Limiter(per_second, pace=self.pace)
+
+    def breaker_allow(self, host: str) -> bool:
+        return self._breaker.allow(host)
 
     def close(self) -> None:
         self.client.close()
@@ -71,24 +108,36 @@ class PoliteClient:
     @contextmanager
     def open_stream(self, url: str, *, params: dict | None = None) -> Iterator["_ChunkReader"]:
         """Stream a response body. The caller reads it; the whole object is not buffered."""
+        host = _host(url)
+        if not self._breaker.allow(host):
+            raise RateLimited(host)
         limiter = self._limiter(url)
         last: Exception | None = None
-        for attempt in range(5):
+        for attempt in range(3):
             limiter.wait()
             try:
                 manager = self.client.stream("GET", url, params=params)
                 response = manager.__enter__()
             except httpx.HTTPError as exc:
                 last = exc
+                if attempt == 2:
+                    break
                 if self.pace:
-                    time.sleep(min(2**attempt, 30))
+                    time.sleep(min(2**attempt, 1))
                 continue
             try:
-                if response.status_code in {429, 500, 502, 503, 504}:
+                if response.status_code == 429 or _budget_exhausted(response.headers):
+                    self._breaker.trip(host, _cooldown_seconds(response.headers))
+                    if response.status_code == 429:
+                        response.read()
+                        raise RateLimited(host)
+                if response.status_code in {500, 502, 503, 504}:
                     response.read()
                     last = UpstreamError(f"status_{response.status_code}")
+                    if attempt == 2:
+                        break
                     if self.pace:
-                        time.sleep(_retry_delay(response, attempt))
+                        time.sleep(1)
                     continue
                 if response.status_code != 200:
                     response.read()
@@ -100,21 +149,32 @@ class PoliteClient:
         raise UpstreamError("retries_exhausted") from last
 
     def get(self, url: str, *, params: dict | None = None) -> httpx.Response:
+        host = _host(url)
+        if not self._breaker.allow(host):
+            raise RateLimited(host)
         limiter = self._limiter(url)
         last: Exception | None = None
-        for attempt in range(5):
+        for attempt in range(3):
             limiter.wait()
             try:
                 response = self.client.get(url, params=params)
             except httpx.HTTPError as exc:
                 last = exc
+                if attempt == 2:
+                    break
                 if self.pace:
-                    time.sleep(min(2**attempt, 30))
+                    time.sleep(min(2**attempt, 1))
                 continue
-            if response.status_code in {429, 500, 502, 503, 504}:
+            if response.status_code == 429 or _budget_exhausted(response.headers):
+                self._breaker.trip(host, _cooldown_seconds(response.headers))
+                if response.status_code == 429:
+                    raise RateLimited(host)
+            if response.status_code in {500, 502, 503, 504}:
                 last = UpstreamError(f"status_{response.status_code}")
+                if attempt == 2:
+                    break
                 if self.pace:
-                    time.sleep(_retry_delay(response, attempt))
+                    time.sleep(1)
                 continue
             return response
         raise UpstreamError("retries_exhausted") from last
@@ -135,7 +195,7 @@ class PoliteClient:
         return response.text
 
     def _limiter(self, url: str) -> Limiter:
-        host = (httpx.URL(url).host or "").lower()
+        host = _host(url)
         if host in self._limiters:
             return self._limiters[host]
         for known, limiter in self._limiters.items():
@@ -174,8 +234,56 @@ class _ChunkReader:
         return out
 
 
-def _retry_delay(response: httpx.Response, attempt: int) -> float:
-    raw = (response.headers.get("Retry-After") or "").strip()
-    if raw.isdigit():
-        return min(float(raw), 120.0)
-    return float(min(2**attempt, 30))
+def _host(url: str) -> str:
+    return (httpx.URL(url).host or "").lower()
+
+
+def _budget_exhausted(headers: httpx.Headers) -> bool:
+    """True when a remaining-credit header is present and already at zero."""
+    for key, value in headers.items():
+        name = key.lower()
+        if "remaining" not in name:
+            continue
+        if not any(token in name for token in ("rate", "credit", "budget", "quota")):
+            continue
+        try:
+            if float(value) <= 0:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _cooldown_seconds(headers: httpx.Headers) -> float:
+    """Seconds to stay away. Honors Retry-After and a reset header, capped at a day."""
+    delays: list[float] = []
+    retry = _delay_value(headers.get("Retry-After"))
+    if retry is not None:
+        delays.append(retry)
+    for key, value in headers.items():
+        name = key.lower()
+        if "reset" not in name:
+            continue
+        if not any(token in name for token in ("rate", "credit", "budget", "quota")):
+            continue
+        parsed = _delay_value(value)
+        if parsed is not None:
+            delays.append(parsed)
+    if not delays:
+        return 60.0
+    return min(max(delays), 24 * 3600)
+
+
+def _delay_value(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if number > 1_000_000_000:
+        return max(0.0, number - time.time())
+    return max(0.0, number)

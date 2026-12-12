@@ -1,30 +1,57 @@
 """OpenAlex and Crossref enrichment: field, missing ids, retraction.
 
-OpenAlex is asked in batches. Crossref is asked only for DOIs OpenAlex did
-not return, and only a few per batch, so a 1M run does not double the traffic.
+OpenAlex is asked in batches. A 429 or an exhausted credit header opens a
+circuit breaker and the ingest stores the row without waiting. Crossref is
+asked only for DOIs OpenAlex did not return.
 """
 
 from __future__ import annotations
 
+import os
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from publicpapers.checks.references import _crossref_retracted, norm_doi
 from publicpapers.corpus.dedupe import clean_pmcid, clean_pmid
-from publicpapers.corpus.http import PoliteClient
+from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.records import CorpusDraft
 from publicpapers.fields import field_from_openalex
 from publicpapers.intake.fetch import UpstreamError
+from publicpapers.models import CorpusPaper
 
 _OPENALEX = "https://api.openalex.org/works"
 _CROSSREF = "https://api.crossref.org/works/"
+_OPENALEX_HOST = "api.openalex.org"
+_CROSSREF_HOST = "api.crossref.org"
+
+
+def openalex_credentials(contact: str) -> tuple[str, str]:
+    """Mailto and optional API key. The key is never included in a log line."""
+    mailto = os.environ.get("OPENALEX_MAILTO", "").strip() or contact
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    return mailto, api_key
 
 
 def enrich_drafts(http: PoliteClient, drafts: list[CorpusDraft], *, contact: str) -> None:
-    pending = [draft for draft in drafts if draft.doi]
-    for start in range(0, len(pending), 25):
-        chunk = pending[start : start + 25]
+    """Best-effort. A closed breaker or a 429 marks the row pending and returns."""
+    targets = [draft for draft in drafts if draft.doi]
+    if not targets:
+        return
+    mailto, api_key = openalex_credentials(contact)
+    for start in range(0, len(targets), 25):
+        chunk = targets[start : start + 25]
+        if not http.breaker_allow(_OPENALEX_HOST):
+            _mark_pending(chunk)
+            continue
         try:
-            works = _openalex(http, [draft.doi for draft in chunk if draft.doi], contact)
+            works = _openalex(http, [draft.doi for draft in chunk if draft.doi], mailto, api_key)
+        except RateLimited:
+            _mark_pending(chunk)
+            continue
         except (UpstreamError, ValueError):
-            works = {}
+            _mark_pending(chunk)
+            continue
         missing: list[CorpusDraft] = []
         for draft in chunk:
             work = works.get(draft.doi or "")
@@ -32,30 +59,110 @@ def enrich_drafts(http: PoliteClient, drafts: list[CorpusDraft], *, contact: str
                 missing.append(draft)
                 continue
             _apply_openalex(draft, work)
-        for draft in missing[:5]:
-            if not draft.doi:
+            draft.enrichment_pending = False
+        _crossref_missing(http, missing, mailto, limit=5)
+
+
+def enrich_pending(session: Session, http: PoliteClient, *, budget: int, contact: str) -> dict:
+    """Clear enrichment_pending rows. Each OpenAlex batch or Crossref DOI costs one request."""
+    if budget < 1:
+        return {"requests": 0, "cleared": 0}
+    rows = list(
+        session.scalars(
+            select(CorpusPaper)
+            .where(CorpusPaper.enrichment_pending.is_(True))
+            .order_by(CorpusPaper.id)
+            .limit(budget * 25)
+        )
+    )
+    mailto, api_key = openalex_credentials(contact)
+    used = 0
+    cleared = 0
+    index = 0
+    while index < len(rows) and used < budget:
+        if not http.breaker_allow(_OPENALEX_HOST):
+            break
+        chunk = rows[index : index + 25]
+        index += len(chunk)
+        used += 1
+        try:
+            works = _openalex(http, [row.doi for row in chunk if row.doi], mailto, api_key)
+        except (RateLimited, UpstreamError, ValueError):
+            break
+        missing: list[CorpusPaper] = []
+        for row in chunk:
+            work = works.get(row.doi or "")
+            if work is None:
+                missing.append(row)
                 continue
+            _apply_openalex(row, work)
+            row.enrichment_pending = False
+            cleared += 1
+        for row in missing:
+            if used >= budget or not http.breaker_allow(_CROSSREF_HOST):
+                break
+            if not row.doi:
+                row.enrichment_pending = False
+                cleared += 1
+                continue
+            used += 1
             try:
-                message = _crossref(http, draft.doi, contact)
+                message = _crossref(http, row.doi, mailto)
+            except RateLimited:
+                break
             except (UpstreamError, ValueError):
                 continue
             if message and _crossref_retracted(message):
-                draft.retracted = True
+                row.retracted = True
+            row.enrichment_pending = False
+            cleared += 1
+        session.commit()
+    print(f"corpus enrich requests={used} cleared={cleared} budget={budget}", flush=True)
+    return {"requests": used, "cleared": cleared}
 
 
-def _openalex(http: PoliteClient, dois: list[str], contact: str) -> dict[str, dict]:
+def _mark_pending(drafts: list[CorpusDraft]) -> None:
+    for draft in drafts:
+        draft.enrichment_pending = True
+
+
+def _crossref_missing(http: PoliteClient, missing: list[CorpusDraft], mailto: str, *, limit: int) -> None:
+    if not missing:
+        return
+    if not http.breaker_allow(_CROSSREF_HOST):
+        _mark_pending(missing)
+        return
+    for draft in missing[:limit]:
+        if not draft.doi or not http.breaker_allow(_CROSSREF_HOST):
+            draft.enrichment_pending = True
+            continue
+        try:
+            message = _crossref(http, draft.doi, mailto)
+        except RateLimited:
+            draft.enrichment_pending = True
+            continue
+        except (UpstreamError, ValueError):
+            draft.enrichment_pending = True
+            continue
+        if message and _crossref_retracted(message):
+            draft.retracted = True
+        draft.enrichment_pending = False
+    for draft in missing[limit:]:
+        draft.enrichment_pending = True
+
+
+def _openalex(http: PoliteClient, dois: list[str], mailto: str, api_key: str) -> dict[str, dict]:
     if not dois:
         return {}
-    filt = "|".join(dois)
-    payload = http.get_json(
-        _OPENALEX,
-        params={
-            "filter": f"doi:{filt}",
-            "per-page": str(len(dois)),
-            "mailto": contact,
-            "select": "id,doi,display_name,publication_year,is_retracted,ids,topics,concepts",
-        },
-    )
+    params = {
+        "filter": "doi:" + "|".join(dois),
+        "per-page": str(len(dois)),
+        "mailto": mailto,
+        "select": "id,doi,display_name,publication_year,is_retracted,ids,topics,concepts",
+    }
+    if api_key:
+        params["api_key"] = api_key
+    payload = http.get_json(_OPENALEX, params=params)
     found: dict[str, dict] = {}
     for work in payload.get("results") or []:
         if not isinstance(work, dict):
@@ -66,10 +173,10 @@ def _openalex(http: PoliteClient, dois: list[str], contact: str) -> dict[str, di
     return found
 
 
-def _crossref(http: PoliteClient, doi: str, contact: str) -> dict | None:
+def _crossref(http: PoliteClient, doi: str, mailto: str) -> dict | None:
     response = http.get(
         _CROSSREF + doi,
-        params={"mailto": contact},
+        params={"mailto": mailto},
     )
     if response.status_code == 404:
         return None
@@ -82,7 +189,7 @@ def _crossref(http: PoliteClient, doi: str, contact: str) -> dict | None:
     return message
 
 
-def _apply_openalex(draft: CorpusDraft, work: dict) -> None:
+def _apply_openalex(draft, work: dict) -> None:
     mapped = field_from_openalex(work)
     if mapped:
         draft.field = mapped

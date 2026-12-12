@@ -106,6 +106,7 @@ def accept_draft(
         era=era_for_year(draft.year, settings.recency_cutoff_year),
         openalex_id=draft.openalex_id,
         retracted=draft.retracted,
+        enrichment_pending=bool(draft.enrichment_pending),
         content_hash=content_hash,
         created_at=now,
         updated_at=now,

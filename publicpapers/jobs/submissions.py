@@ -10,27 +10,40 @@ import argparse
 
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.service import reevaluate_submissions
+from publicpapers.service import ApiError, reevaluate_submissions, void_submission
 from publicpapers.storage import build_storage
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Recompute stored submissions")
+    parser = argparse.ArgumentParser(description="Recompute or void stored submissions")
     sub = parser.add_subparsers(dest="cmd", required=True)
     command = sub.add_parser("reevaluate")
     command.add_argument("--check", default="all", help="ratio_ci, or all")
+    void = sub.add_parser("void")
+    void.add_argument("submission_id")
+    void.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
-    if args.cmd != "reevaluate":
-        parser.error(f"unknown command {args.cmd}")
     settings = get_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
     session = make_session_factory(engine)()
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     try:
-        changed = reevaluate_submissions(session, storage, settings, check=args.check)
-        session.commit()
+        if args.cmd == "reevaluate":
+            changed = reevaluate_submissions(session, storage, settings, check=args.check)
+            session.commit()
+            print(f"changed {changed} outcomes", flush=True)
+            return 0
+        if args.cmd == "void":
+            try:
+                void_submission(session, storage, settings, args.submission_id, args.reason)
+            except ApiError as exc:
+                print(exc.message, flush=True)
+                return 1
+            session.commit()
+            print(f"voided {args.submission_id}", flush=True)
+            return 0
     finally:
         session.close()
-    print(f"changed {changed} outcomes", flush=True)
-    return 0
+    parser.error(f"unknown command {args.cmd}")
+    return 2

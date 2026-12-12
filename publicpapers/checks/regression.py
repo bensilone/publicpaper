@@ -67,6 +67,11 @@ def normalize_regression(data: dict, item_kind: str | None) -> dict:
             "incomplete",
             "A regression row needs se, or both ci_low and ci_high so SE can be derived.",
         )
+    method = str(data.get("method") or "").strip().lower().replace("_", "-")
+    if method in {"bootstrap", "percentile"}:
+        out["method"] = method
+    elif method not in {"", "wald"}:
+        raise ExtractionError("bad_method", "method is wald, bootstrap, or percentile.")
     return out
 
 
@@ -147,8 +152,35 @@ def _se_image(extraction: dict, crit: Decimal) -> tuple[Decimal, Decimal] | None
     return low, high
 
 
+def _clearly_asymmetric(beta: str, ci_low: str, ci_high: str) -> bool:
+    """True when no rounding of the printed interval is symmetric around beta."""
+    b_low, b_high = printed_bin(beta)
+    low_lo, low_hi = printed_bin(ci_low)
+    high_lo, high_hi = printed_bin(ci_high)
+    left_lo, left_hi = b_low - low_hi, b_high - low_lo
+    right_lo, right_hi = high_lo - b_high, high_hi - b_low
+    return not (left_lo < right_hi and right_lo < left_hi)
+
+
 def regression_result(extraction: dict) -> tuple[str, dict]:
     beta = extraction["beta"]
+    if extraction.get("method") in {"bootstrap", "percentile"}:
+        return NOT_APPLICABLE, {
+            "check": "regression_row",
+            "reason": "not_wald",
+            "method": extraction.get("method"),
+            "summary": "Bootstrap and percentile intervals are not compared with beta ± critical·SE.",
+        }
+    if (
+        extraction.get("ci_low")
+        and extraction.get("ci_high")
+        and _clearly_asymmetric(beta, extraction["ci_low"], extraction["ci_high"])
+    ):
+        return NOT_APPLICABLE, {
+            "check": "regression_row",
+            "reason": "asymmetric_interval",
+            "summary": "The interval is not symmetric around the coefficient once rounding is allowed.",
+        }
     se = extraction.get("se")
     test = extraction.get("test") or "z"
     df = extraction.get("df")

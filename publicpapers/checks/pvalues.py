@@ -248,7 +248,7 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
         "df": df1,
         "df2": df2,
         "tails": int(tails),
-        "p_reported": format(target, "f"),
+        "p_reported": f"{comparison}{format(target, 'f')}" if comparison not in {"", "="} else format(target, "f"),
         "comparison": comparison,
         "p_recomputed": p_point,
         "p_interval": [p_lo, p_hi],

@@ -422,6 +422,9 @@ invent a legend. If the quote has no legend, the outcome is not_applicable.
 Percentages. pct_count recomputes a printed percent from count / total, and,
 when several rows are sent, the sum of the counts against the total and the
 sum of the percents against 100. The total has to be printed in the quote.
+Each categorical variable is its own group. Do not combine separate
+variables that share a column into one pct_count. A column that mixes two
+variables is not one set of percentages.
 Each printed number may sit anywhere in its rounding bin. The label is
 inconsistent only when no combination inside those bins reconciles.
 Otherwise consistent. If there is nothing to recompute, the label is
@@ -448,9 +451,12 @@ two-tailed p that implies, and the 95% interval. With no df the interval
 is beta ± 1.96·SE. With df and test t, the critical value is the two-tailed
 t critical value for that df. Send only the pieces the row prints. If the
 row prints beta, a confidence interval, and p, and does not print SE, omit
-se. The server derives SE from the interval's rounding bins. The label is
-inconsistent when a printed piece has no reconciling value inside the
-rounding bins.
+se. The server derives SE from the interval's rounding bins. A bootstrap
+or percentile interval is not_applicable: send method bootstrap or
+percentile when the table or methods say so. An interval that is not
+symmetric around the coefficient, once rounding is allowed, is also
+not_applicable. The label is inconsistent when a printed Wald piece has
+no reconciling value inside the rounding bins.
 
   Worked example. The quote is this span of item.text:
 

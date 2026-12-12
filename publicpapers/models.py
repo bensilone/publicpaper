@@ -132,8 +132,9 @@ class Submission(Base):
     in_confirmed_result: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Set when a stored submission fails a later validation rule. The row stays.
-    # Consensus ignores it.
+    # Consensus ignores it. void_reason says why; an admin: prefix is not restored.
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class PrivateLog(Base):

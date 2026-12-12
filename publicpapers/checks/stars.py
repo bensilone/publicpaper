@@ -76,16 +76,24 @@ def _marker_for(p: float, legend: list[tuple[str, str]]) -> str:
     return ""
 
 
-def _normalize_printed(stars: str, legend: list[tuple[str, str]]) -> str:
-    token = stars.strip()
+def _ascii_stars(value: str) -> str:
+    for mark in ("∗", "⁎", "⋆", "★", "✱"):
+        value = value.replace(mark, "*")
+    return value.strip()
+
+
+def _normalize_printed(stars: str, legend: list[tuple[str, str]]) -> str | None:
+    """None when the marker is not in the printed legend.
+
+    That is not_applicable, not an error. Startup must not void a submission
+    whose quote is in the item just because the marker does not match a key.
+    """
+    token = _ascii_stars(stars)
     if token.casefold() in _NONE:
         return ""
-    markers = {marker for marker, _alpha in legend}
+    markers = {_ascii_stars(marker) for marker, _alpha in legend}
     if token not in markers:
-        raise ExtractionError(
-            "bad_stars",
-            "stars must be one of the markers in the legend, or ns when the note prints no marker.",
-        )
+        return None
     return token
 
 
@@ -130,10 +138,13 @@ def stars_result(extraction: dict) -> tuple[str, dict]:
             "reason": "no_legend",
             "summary": "No significance legend was printed in the quote, so the marker was not compared.",
         }
-    try:
-        printed = _normalize_printed(str(extraction.get("stars") or ""), legend)
-    except ExtractionError:
-        raise
+    printed = _normalize_printed(str(extraction.get("stars") or ""), legend)
+    if printed is None:
+        return NOT_APPLICABLE, {
+            "check": "sig_stars",
+            "reason": "marker_not_in_legend",
+            "summary": "The printed marker is not one of the markers in the quoted legend.",
+        }
     if extraction.get("r") and extraction.get("n"):
         span = _r_probabilities(extraction["r"], extraction["n"])
         if span is None:

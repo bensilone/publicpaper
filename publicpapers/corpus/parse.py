@@ -27,7 +27,9 @@ _STAT = re.compile(
 _JOURNAL = re.compile(br"<(?:[\w.-]+:)?journal-title[^>]*>([^<]{1,300})", re.I)
 _PMID = re.compile(br"pub-id-type\s*=\s*['\"]pmid['\"][^>]*>\s*(\d+)", re.I)
 _ARCHIVE = re.compile(r"PMC(\d+)_PMC(\d+)\.xml\.gz", re.I)
-_SET_ROOTS = {"pmc-articleset", "article-set"}
+# Roots we expect. Any other root still yields its direct <article> children;
+# the walker logs the unexpected name so a format change is visible.
+_KNOWN_ROOTS = {"pmc-articleset", "article-set", "articles", "article"}
 _SUPPL_NAME = re.compile(
     r"(supplement|supp\.|_s\d|-s\d|mmc\d|\.xlsx|\.xls|\.csv|\.tsv|\.zip|\.docx|\.tar|\.gz)",
     re.I,
@@ -140,18 +142,34 @@ def iter_article_xml(payload: bytes) -> Iterator[bytes]:
 
 
 def iter_article_xml_stream(stream) -> Iterator[bytes]:
-    """Yield one article at a time. Finished articles are detached so the set does not accumulate."""
+    """Yield each `<article>` that is the document or a direct child of the root.
+
+    Europe PMC OA gzips use `<articles>`. Older files use `<pmc-articleset>` or
+    `<article-set>`. A nested article (inside `sub-article`) is not a separate
+    document. Finished articles are detached so the set does not accumulate.
+    """
     elements: list[ET.Element] = []
+    announced = False
     for event, elem in ET.iterparse(stream, events=("start", "end")):
         if event == "start":
+            if not elements and not announced:
+                root_name = local(elem.tag) or "unknown"
+                if root_name not in _KNOWN_ROOTS:
+                    print(
+                        f"corpus archive root {root_name!r} is not a known set; "
+                        "yielding its article children",
+                        flush=True,
+                    )
+                announced = True
             elements.append(elem)
             continue
         elements.pop()
         if local(elem.tag) != "article":
             continue
         parent = elements[-1] if elements else None
-        keep = parent is None or local(parent.tag) in _SET_ROOTS
-        payload = ET.tostring(elem, encoding="utf-8") if keep else None
+        # After the article is popped, one remaining element means it is the root.
+        direct = parent is None or len(elements) == 1
+        payload = ET.tostring(elem, encoding="utf-8") if direct else None
         if parent is not None:
             parent.remove(elem)
         else:

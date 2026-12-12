@@ -81,6 +81,13 @@ def upgrade_schema(engine) -> None:
     )
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(
+        engine,
+        "corpus_papers",
+        "enrichment_pending",
+        "BOOLEAN NOT NULL DEFAULT false",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    )
     _ensure_indexes(engine)
 
 
@@ -102,6 +109,7 @@ _INDEXES = (
     ON corpus_papers (status, retracted, rich, sample_key)
     """,
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
+    "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
 )
 
 

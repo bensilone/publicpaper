@@ -29,6 +29,7 @@ class CorpusDraft:
     n_refs: int = 0
     retracted: bool = False
     openalex_id: str | None = None
+    enrichment_pending: bool = False
 
     @property
     def rich(self) -> bool:

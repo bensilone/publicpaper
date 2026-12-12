@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -193,6 +194,7 @@ class CorpusPaper(Base):
     paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True)
     openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
+    enrichment_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     content_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

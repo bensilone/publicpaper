@@ -8,6 +8,7 @@ from publicpapers.config import get_settings
 from publicpapers.corpus.checkpoint import clear_checkpoint
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.materialize import corpus_storage
+from publicpapers.corpus.metadata import enrich_pending
 from publicpapers.corpus.pipeline import enrich_with, run_source
 from publicpapers.corpus.sources import DEFAULT_SOURCES, build_sources
 from publicpapers.db import init_db, make_engine, make_session_factory
@@ -40,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     reset = sub.add_parser("reset-checkpoint")
     reset.add_argument("--source", required=True, choices=list(DEFAULT_SOURCES))
     reset.add_argument("--mode", default="backfill", choices=("backfill", "sync"))
+    enrich = sub.add_parser("enrich")
+    enrich.add_argument("--budget", type=int, default=40, help="OpenAlex and Crossref requests this run")
+    enrich.add_argument("--rate", type=float, default=1.0, help="Requests per second for OpenAlex and Crossref")
     bucket = sub.add_parser("ensure-bucket")
     bucket.add_argument("--name", default=BUCKET)
     bucket.add_argument("--location", default="us-east1")
@@ -49,6 +53,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "reset-checkpoint":
         return _reset(args.source, args.mode)
+    if args.cmd == "enrich":
+        if args.budget < 1:
+            parser.error("--budget must be at least 1")
+        if args.rate <= 0:
+            parser.error("--rate must be positive")
+        return _enrich(args.budget, args.rate)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
     if args.batch_size < 1:
@@ -88,6 +98,22 @@ def _reset(source: str, mode: str) -> int:
         print(f"cleared corpus checkpoint {source}/{mode}", flush=True)
     else:
         print(f"no corpus checkpoint for {source}/{mode}", flush=True)
+    return 0
+
+
+def _enrich(budget: int, rate: float) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    http = PoliteClient(settings.contact_email)
+    http.set_rate("api.openalex.org", rate)
+    http.set_rate("api.crossref.org", rate)
+    try:
+        with factory() as session:
+            enrich_pending(session, http, budget=budget, contact=settings.contact_email)
+    finally:
+        http.close()
     return 0
 
 

@@ -54,14 +54,18 @@ broad preferences. You cannot request a paper, a DOI, or an item id.
 
   PUT http://localhost:8000/api/me/preferences
   {"fields":["biology"],"recency":"newer","kinds":["statistic","table"]}
+  or, to change one preference and leave the others as they are:
+  {"kinds":["statistic"]}
 
+Send only the fields you want to change. Omitted fields keep their current
+values. "kinds": [] accepts every kind.
 fields: biology, medicine, chemistry, physics, math, psychology,
 social_science, other, or "any"
 recency: older, newer, or any
 older means a publication year before 2015. newer means 2015 or later.
 Unknown years match either preference.
-kinds, optional: statistic, table, reference. Omit kinds to accept every
-kind. When several kinds are available, the server picks a kind at random
+kinds: statistic, table, reference. When several kinds are available, the
+server picks a kind at random
 and then an item of that kind. A reference-heavy pool does not crowd out
 statistics and tables. The item is still random inside your fields,
 recency, and kinds.
@@ -160,6 +164,7 @@ Extraction shapes, with numeric values as strings:
 
   p-value:
   {"check":"pvalue","test":"t","statistic":"2.10","df":18,"p":".050","comparison":"=","tails":2}
+  {"check":"pvalue","test":"t","statistic":"4.00","df":40,"p":"<.001","tails":2}
   test is t, welch, z, f, chi_square, or r.
   f also needs df2. r may send df, or n (df = n - 2).
   df and n are positive integers. A fractional df is only for a Welch t
@@ -170,7 +175,11 @@ Extraction shapes, with numeric values as strings:
   an N printed elsewhere in the same caption, table note, or table when
   the quote includes that N. If no n or df is printed, send
   {"check":"not_applicable","reason":"no n or df printed"}.
-  comparison is =, <, or >.
+  p may be the printed bound, such as "<0.001", "< .05", "p<.001",
+  "≤0.01", or "> 0.10". The server stores the operator separately from the
+  number and checks the recomputed p against that bound, not as an exact
+  value. comparison is =, <, >, ≤, or ≥. You can send the operator inside
+  p, or as comparison.
   tails is 2 for t, z, and r unless the paper prints a one-tailed test.
   f and chi_square are one-tailed.
 
@@ -274,8 +283,9 @@ P-values. Recompute from the test statistic and degrees of freedom.
 Let the statistic vary inside its own rounding bin, and compare that
 p interval with the reported p.
   comparison = : consistent when the intervals overlap
-  comparison < : consistent when some p in the interval is below the bound
-  comparison > : consistent when some p in the interval is above the bound
+  comparison < or ≤ : consistent when some p in the interval is below the bound
+  comparison > or ≥ : consistent when some p in the interval is above the bound
+  A printed p such as "<0.001" or "≤0.01" is that inequality, not an exact p.
 If they do not match, and the report and the recomputation are both
 decisive and disagree about whether p is below 0.05, the label is
 significance_threshold_mismatch. Otherwise it is p_value_mismatch.

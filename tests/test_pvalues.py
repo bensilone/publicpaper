@@ -108,6 +108,34 @@ def test_f_chi_square_z_and_r():
     assert label == P_VALUE_MISMATCH
 
 
+def test_printed_p_bounds_are_inequalities():
+    from publicpapers.checks.coerce import normalize_extraction
+
+    forms = ["<0.001", "< .05", "p<.001", "≤0.01", "> 0.10"]
+    for printed in forms:
+        data = normalize_extraction(
+            {"check": "pvalue", "test": "t", "statistic": "4.00", "df": 18, "p": printed},
+            "statistic",
+        )
+        assert data["comparison"] in {"<", ">", "≤", "≥"}
+        assert not any(mark in data["p"] for mark in "<>≤≥=")
+    low = pvalue_result(
+        {"test": "t", "statistic": "4.00", "df": 18, "p": "<0.001"}
+    )
+    assert low[0] == CONSISTENT
+    assert low[1]["comparison"] == "<"
+    high = pvalue_result(
+        {"test": "t", "statistic": "4.00", "df": 18, "p": "> 0.10"}
+    )
+    assert high[0] == SIGNIFICANCE_THRESHOLD_MISMATCH
+    assert high[1]["comparison"] == ">"
+    inclusive = pvalue_result(
+        {"test": "t", "statistic": "4.00", "df": 18, "p": "≤0.01"}
+    )
+    assert inclusive[0] == CONSISTENT
+    assert inclusive[1]["comparison"] == "≤"
+
+
 def test_inequality_holds_when_the_recomputed_p_is_under_the_bound():
     label, _ = pvalue_result(
         {

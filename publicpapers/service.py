@@ -347,44 +347,49 @@ ITEM_KINDS = ("statistic", "table", "reference")
 
 def set_preferences(
     contributor: Contributor,
-    fields: list[str],
-    recency: str,
+    fields: list[str] | None,
+    recency: str | None,
     kinds: list[str] | None = None,
 ) -> None:
-    if recency not in {"older", "newer", "any"}:
-        raise ApiError(422, "bad_recency", "recency must be older, newer, or any.")
-    if not isinstance(fields, list) or not fields:
-        raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-    cleaned: list[str] = []
-    for field in fields:
-        if not isinstance(field, str):
+    """Update only the preferences that were sent. Omitted ones stay as they are."""
+    if fields is not None:
+        if not isinstance(fields, list) or not fields:
             raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-        if field == ANY:
-            cleaned = [ANY]
-            break
-        if field not in FIELDS or field in cleaned:
-            if field not in FIELDS:
+        cleaned: list[str] = []
+        for field in fields:
+            if not isinstance(field, str):
                 raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-            continue
-        cleaned.append(field)
-    contributor.fields = cleaned
-    contributor.recency = recency
+            if field == ANY:
+                cleaned = [ANY]
+                break
+            if field not in FIELDS or field in cleaned:
+                if field not in FIELDS:
+                    raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
+                continue
+            cleaned.append(field)
+        contributor.fields = cleaned
+    if recency is not None:
+        if recency not in {"older", "newer", "any"}:
+            raise ApiError(422, "bad_recency", "recency must be older, newer, or any.")
+        contributor.recency = recency
     if kinds is None:
-        contributor.kinds = []
         return
-    if not isinstance(kinds, list) or not kinds:
+    if not isinstance(kinds, list):
         raise ApiError(
             422,
             "bad_kind",
-            "kinds must list statistic, table, or reference. Omit kinds to accept every kind.",
+            "kinds must list statistic, table, or reference. Send [] to accept every kind.",
         )
+    if not kinds:
+        contributor.kinds = []
+        return
     chosen: list[str] = []
     for kind in kinds:
         if not isinstance(kind, str) or kind not in ITEM_KINDS:
             raise ApiError(
                 422,
                 "bad_kind",
-                "kinds must list statistic, table, or reference. Omit kinds to accept every kind.",
+                "kinds must list statistic, table, or reference. Send [] to accept every kind.",
             )
         if kind not in chosen:
             chosen.append(kind)

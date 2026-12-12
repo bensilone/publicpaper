@@ -7,7 +7,7 @@ and it is a 422, not a server error.
 from __future__ import annotations
 
 from publicpapers.checks.errors import ExtractionError
-from publicpapers.checks.numbers import ascii_number
+from publicpapers.checks.numbers import ascii_number, split_p_operator
 from publicpapers.checks.references import coerce_year
 from publicpapers.checks.runner import infer_check
 
@@ -69,6 +69,17 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
                 "authors must be a list of name strings, or omit the field.",
             )
         return data
+    if kind == "pvalue" and isinstance(data.get("p"), str):
+        operator, number = split_p_operator(data["p"])
+        if operator is not None:
+            explicit = data.get("comparison")
+            if explicit not in (None, "") and str(explicit).strip() not in {operator, {"≤": "<=", "≥": ">="}.get(operator, operator)}:
+                raise ExtractionError(
+                    "bad_comparison",
+                    f"p is printed with {operator}, which does not match comparison {explicit!r}.",
+                )
+            data["comparison"] = operator
+            data["p"] = number
     for field in _INT_FIELDS:
         if data.get(field) not in (None, ""):
             data[field] = _coerce_int(data.get(field), field)

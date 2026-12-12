@@ -88,6 +88,21 @@ def test_id_only_and_url_only_references_are_not_items():
     assert not any("SRP017681" in text for text in references)
 
 
+def test_table_notes_are_part_of_the_item_text():
+    xml = FIXTURE.replace(
+        b"</table>\n    </table-wrap>",
+        b"""</table>
+      <table-wrap-foot><fn><p>SD = 1.58, N = 10.</p></fn></table-wrap-foot>
+    </table-wrap>""",
+    )
+    paper = parse_jats(xml)
+    tables = [item.text for item in paper.items if item.kind == "table"]
+    assert len(tables) == 1
+    assert "Scores by group" in tables[0]
+    assert "SD = 1.58" in tables[0]
+    assert "5.23" in tables[0]
+
+
 def test_closed_license_is_detected():
     xml = FIXTURE.replace(
         b'<license license-type="open-access">\n        <license-p>This is an open access article under CC-BY.</license-p>\n      </license>',

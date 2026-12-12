@@ -8,6 +8,26 @@ from publicpapers.labels import FLAG_LABELS, LABEL_TEXT
 from publicpapers.models import Contributor
 
 
+def test_missing_quote_value_names_the_field():
+    from publicpapers.checks.errors import ExtractionError
+
+    try:
+        assert_grounded(
+            {"check": "grim", "mean": "9.99", "n": 10},
+            "The mean score was 5.20 (N = 10).",
+            "mean score was 5.20 (N = 10)",
+            "statistic",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "number_not_in_quote"
+        assert "mean" in exc.message
+        assert "9.99" in exc.message
+    else:
+        raise AssertionError("expected number_not_in_quote")
+    assert appears("5.20", "mean ５.２０ (N = 10)")
+    assert appears("Levesque-Seck", "Pagani, Lévesque-Seck, Fitzpatrick 2016")
+
+
 def test_printed_decimals_do_not_match_a_shorter_number():
     assert appears("5.20", "mean score of 5.20 (N = 10)")
     assert not appears("5.2", "mean score of 5.20 (N = 10)")

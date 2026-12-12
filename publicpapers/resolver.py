@@ -10,8 +10,8 @@ import httpx
 
 from publicpapers.checks.references import (
     ResolvedWork,
+    best_title_match,
     norm_doi,
-    title_similarity,
     work_from_crossref,
     work_from_openalex,
 )
@@ -102,7 +102,7 @@ class CrossrefResolver(WorkResolver):
         ):
             if candidate is None or not candidate.found:
                 continue
-            score = title_similarity(title, candidate.title or "")
+            _matched, score = best_title_match(title, candidate)
             if score > best_score:
                 best_score = score
                 best = candidate
@@ -128,7 +128,7 @@ class CrossrefResolver(WorkResolver):
             if not isinstance(item, dict):
                 continue
             work = work_from_crossref(item, self.retraction_dois)
-            score = title_similarity(title, work.title or "")
+            _matched, score = best_title_match(title, work)
             if best is None or score > best[0]:
                 best = (score, work)
         return best[1] if best else None
@@ -154,7 +154,7 @@ class CrossrefResolver(WorkResolver):
             if not isinstance(item, dict):
                 continue
             work = work_from_openalex(item, self.retraction_dois)
-            score = title_similarity(title, work.title or "")
+            _matched, score = best_title_match(title, work)
             if best is None or score > best[0]:
                 best = (score, work)
         return best[1] if best else None

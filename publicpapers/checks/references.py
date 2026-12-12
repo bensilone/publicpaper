@@ -9,6 +9,7 @@ why the citation looks the way it does; the label is only the match outcome.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
@@ -34,6 +35,7 @@ class ResolvedWork:
     year: int | None = None
     retracted: bool = False
     source: str = ""
+    alternate_titles: list[str] = field(default_factory=list)
 
 
 def norm_doi(value: str | None) -> str:
@@ -46,17 +48,50 @@ def norm_doi(value: str | None) -> str:
     return text.rstrip(" .)")
 
 
+def fold_text(value: str) -> str:
+    """Casefold, drop accents, and turn compatibility digits and dashes into ASCII.
+
+    "Lévesque" and "Levesque" fold together. Letters outside Latin are kept,
+    so a Cyrillic or CJK surname is not deleted before it is compared.
+    """
+    text = unicodedata.normalize("NFKC", value)
+    digits = []
+    for char in text:
+        if char.isdecimal():
+            digits.append(str(unicodedata.decimal(char)))
+        else:
+            digits.append(char)
+    text = unicodedata.normalize("NFKD", "".join(digits))
+    text = "".join(char for char in text if unicodedata.category(char) != "Mn")
+    text = text.casefold()
+    text = "".join(char for char in text if unicodedata.category(char) != "Mn")
+    for dash in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2212"):
+        text = text.replace(dash, "-")
+    for mark in ("’", "‘", "`", "ʼ", "ʻ", "´"):
+        text = text.replace(mark, "'")
+    return text
+
+
 def norm_title(value: str) -> str:
-    text = value.casefold().replace("&", " and ")
-    text = re.sub(r"[^a-z0-9\s]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = fold_text(value).replace("&", " and ")
+    kept = []
+    for char in text:
+        if char.isalnum() or char.isspace():
+            kept.append(char)
+        else:
+            kept.append(" ")
+    return re.sub(r"\s+", " ", "".join(kept)).strip()
 
 
 def _norm_name(value: str) -> str:
-    text = value.casefold()
-    text = text.replace("’", "'")
-    text = re.sub(r"[^a-z\s'-]", "", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = fold_text(value)
+    kept = []
+    for char in text:
+        if char.isalpha() or char in " '-":
+            kept.append(char)
+        elif char.isspace():
+            kept.append(" ")
+    return re.sub(r"\s+", " ", "".join(kept)).strip()
 
 
 def _tokens(raw: str) -> list[str]:
@@ -67,13 +102,25 @@ def _is_initial(token: str) -> bool:
     return len(token) == 1 and token.isalpha()
 
 
+def _token_key(token: str) -> str:
+    return fold_text(token)
+
+
+def _first_letter(token: str) -> str:
+    for char in _token_key(token):
+        if char.isalpha():
+            return char
+    return ""
+
+
 def _initial_letters(raw: str) -> str:
     letters = []
     for token in _tokens(raw):
-        if token.casefold() in _PARTICLES:
+        if _token_key(token) in _PARTICLES:
             continue
-        if token[:1].isalpha():
-            letters.append(token[0].casefold())
+        letter = _first_letter(token)
+        if letter:
+            letters.append(letter)
     return "".join(letters)
 
 
@@ -96,19 +143,19 @@ def _split_author(raw: str) -> tuple[str, str]:
         while index > 0 and _is_initial(parts[index]):
             index -= 1
         surname = _norm_name(" ".join(parts[: index + 1]))
-        initials = "".join(part[0].casefold() for part in parts[index + 1 :])
+        initials = "".join(_first_letter(part) for part in parts[index + 1 :])
         return surname, initials
     if _is_initial(parts[0]):
         index = 0
         while index < len(parts) - 1 and _is_initial(parts[index]):
             index += 1
-        initials = "".join(part[0].casefold() for part in parts[:index])
+        initials = "".join(_first_letter(part) for part in parts[:index])
         return _norm_name(" ".join(parts[index:])), initials
-    surname_parts = [parts[-1]]
-    given = parts[:-1]
-    if len(parts) >= 2 and parts[-2].casefold() in _PARTICLES:
-        surname_parts = [parts[-2], parts[-1]]
-        given = parts[:-2]
+    index = len(parts) - 1
+    while index > 0 and _token_key(parts[index - 1]) in _PARTICLES:
+        index -= 1
+    surname_parts = parts[index:]
+    given = parts[:index]
     return _norm_name(" ".join(surname_parts)), _initial_letters(" ".join(given))
 
 
@@ -165,6 +212,27 @@ def title_similarity(left: str, right: str) -> float:
 
 def titles_match(left: str, right: str) -> bool:
     return title_similarity(left, right) >= _TITLE_RATIO
+
+
+def _title_candidates(work: ResolvedWork) -> list[str]:
+    found: list[str] = []
+    for title in [work.title, *work.alternate_titles]:
+        if isinstance(title, str) and title.strip() and title.strip() not in found:
+            found.append(title.strip())
+    return found
+
+
+def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
+    """Best overlap of the printed title with the record title or an alternate."""
+    best = 0.0
+    matched = False
+    for candidate in _title_candidates(work):
+        score = title_similarity(printed, candidate)
+        if score > best:
+            best = score
+        if titles_match(printed, candidate):
+            matched = True
+    return matched, best
 
 
 def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tuple[bool, float]:
@@ -252,7 +320,7 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
         evidence["year_matches"] = False
         return REFERENCE_UNRESOLVED, evidence
 
-    similarity = title_similarity(title, work.title or "")
+    title_ok, similarity = best_title_match(title, work)
     author_ok, jaccard = authors_match(authors, work.authors, et_al=et_al) if authors else (True, 1.0)
     if doi and work.doi and norm_doi(work.doi) != doi:
         # The resolver was asked for this DOI, so a disagreement means the
@@ -266,29 +334,52 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
     else:
         year_ok = int(year) == int(cited_year)
         year_compared = True
-    title_ok = titles_match(title, work.title or "")
+    # A DOI that resolves, with the printed authors and year, is the cited work
+    # even when the citation translates the title and the record has no
+    # alternate title to compare. Title disagreement alone is not a mismatch.
+    translated_title = (
+        not title_ok
+        and bool(doi)
+        and doi_ok
+        and bool(authors)
+        and author_ok
+        and year_compared
+        and year_ok
+    )
     evidence.update(
         {
             "title_similarity": round(similarity, 4),
             "authors_jaccard": round(jaccard, 4),
             "year_matches": year_ok if year_compared else None,
-            "title_matches": title_ok,
+            "title_matches": title_ok or translated_title,
+            "translated_title": translated_title,
             "authors_match": author_ok,
             "doi_matches": doi_ok,
         }
     )
     if work.retracted:
         return RETRACTED_CITATION, evidence
-    if title_ok and author_ok and year_ok and doi_ok:
+    if (title_ok or translated_title) and author_ok and year_ok and doi_ok:
         return CONSISTENT, evidence
     return REFERENCE_METADATA_MISMATCH, evidence
+
+
+def _string_list(value: object) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -> ResolvedWork:
     retraction_dois = {norm_doi(item) for item in (retraction_dois or set())}
     doi = norm_doi(str(message.get("DOI") or ""))
-    titles = message.get("title") or []
+    titles = _string_list(message.get("title"))
     title = titles[0] if titles else None
+    alternates = titles[1:]
+    for key in ("original-title", "subtitle", "short-title"):
+        alternates.extend(_string_list(message.get(key)))
     authors: list[str] = []
     for author in message.get("author") or []:
         if not isinstance(author, dict):
@@ -314,6 +405,7 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
         year=year,
         retracted=retracted,
         source="crossref",
+        alternate_titles=alternates,
     )
 
 
@@ -354,12 +446,18 @@ def work_from_openalex(work: dict, retraction_dois: set[str] | None = None) -> R
         year_i = None
     retracted = bool(work.get("is_retracted")) or doi in retraction_dois
     title = work.get("display_name") or work.get("title")
+    primary = str(title).strip() if title else ""
+    alternates = []
+    for item in _string_list(work.get("alternate_titles")):
+        if item != primary:
+            alternates.append(item)
     return ResolvedWork(
         found=True,
         doi=doi or None,
-        title=str(title) if title else None,
+        title=primary or None,
         authors=authors,
         year=year_i,
         retracted=retracted,
         source="openalex",
+        alternate_titles=alternates,
     )

@@ -1,0 +1,23 @@
+<article class="paper-card finding-card">
+  <a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title }}</a>
+  {% if finding.journal or finding.year %}
+  <p class="paper-meta venue">
+    {% if finding.journal %}{{ finding.journal }}{% endif %}
+    {% if finding.journal and finding.year %}<span aria-hidden="true">·</span>{% endif %}
+    {% if finding.year %}<span>{{ finding.year }}</span>{% endif %}
+  </p>
+  {% endif %}
+  <p class="paper-meta">
+    <span class="chip chip-open">{{ finding.check_label }}</span>
+    {% if finding.label == "consistent" %}
+    <span class="chip chip-consistent">Consistent</span>
+    {% else %}
+    <span class="chip chip-flagged">Flagged for review</span>
+    {% endif %}
+  </p>
+  {% if finding.quote %}
+  <blockquote>{{ finding.quote }}</blockquote>
+  {% endif %}
+  <p class="recomputed">{{ finding.recomputed }}</p>
+  <p class="muted"><time datetime="{{ finding.confirmed_at }}">Confirmed {{ finding.confirmed_on }}</time></p>
+</article>

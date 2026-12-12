@@ -3,8 +3,13 @@
 {% block body %}
 <section class="page-intro">
   <h1>Leaderboard</h1>
-  <p>Counts include only checks that are part of a confirmed paper. Test accuracy is the share of hidden calibration items extracted as planted. It is blank until three of those items have been scored.</p>
+  <p>Counts include only touches that agreed with a confirmed outcome. Papers helped confirm is the number of those papers. Test accuracy is the share of hidden calibration items extracted as planted. It is blank until three of those items have been scored.</p>
 </section>
+<nav class="tabs" aria-label="Time window">
+  <a href="/leaderboard" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>
+  <a href="/leaderboard?window=30d" {% if window == "30d" %}aria-current="page"{% endif %}>30 days</a>
+  <a href="/leaderboard?window=7d" {% if window == "7d" %}aria-current="page"{% endif %}>7 days</a>
+</nav>
 {% if rows %}
 <div class="table-wrap">
 <table>
@@ -12,7 +17,8 @@
     <tr>
       <th scope="col">Rank</th>
       <th scope="col">GitHub login</th>
-      <th scope="col">Confirmed checks</th>
+      <th scope="col">Confirmed touches</th>
+      <th scope="col">Papers helped confirm</th>
       <th scope="col">GitHub since</th>
       <th scope="col">Test accuracy</th>
     </tr>
@@ -22,10 +28,11 @@
     <tr>
       <td class="rank">{{ loop.index }}</td>
       <td class="who">
-        <span class="avatar" aria-hidden="true">{{ row.login[:1] | upper }}</span>
-        {{ row.login }}
+        {% include "avatar.html" %}
+        <a href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
       </td>
       <td>{{ row.confirmed_checks }}</td>
+      <td>{{ row.papers_helped }}</td>
       <td>{{ row.github_since }}</td>
       <td>{% if row.test_accuracy is not none %}{{ "%.0f"|format(row.test_accuracy * 100) }}%{% else %}—{% endif %}</td>
     </tr>
@@ -35,7 +42,16 @@
 </div>
 {% else %}
 <div class="empty">
-  <p>No confirmed checks yet.</p>
+  <svg viewBox="0 0 80 64" aria-hidden="true">
+    <circle cx="28" cy="24" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <circle cx="50" cy="26" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M14 48c1.5-8 7-12 14-12s12.5 4 14 12M40 48c1-6 5-9 10-9 4 0 7 2 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>
+  {% if window == "all" %}
+  <p>No confirmed touches yet.</p>
+  {% else %}
+  <p>No confirmed touches in this window.</p>
+  {% endif %}
 </div>
 {% endif %}
 {% endblock %}

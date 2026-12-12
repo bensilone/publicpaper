@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Findings · PublicPapers{% endblock %}
+{% block body %}
+<section class="page-intro">
+  <h1>Findings</h1>
+  <p>Newest confirmed findings. A row is shown only after the paper has cleared the same bar as the paper page.</p>
+</section>
+<form class="search filters" action="/findings" method="get">
+  <label for="status">Status
+    <select id="status" name="status">
+      <option value="">Any status</option>
+      <option value="consistent" {% if status == "consistent" %}selected{% endif %}>Consistent</option>
+      <option value="flagged" {% if status == "flagged" %}selected{% endif %}>Flagged for review</option>
+    </select>
+  </label>
+  <label for="kind">Check
+    <select id="kind" name="kind">
+      <option value="">Any check</option>
+      {% for value, label in kinds %}
+      <option value="{{ value }}" {% if kind == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+{% if findings %}
+<ul class="paper-list">
+  {% for finding in findings %}
+  <li>{% include "finding_card.html" %}</li>
+  {% endfor %}
+</ul>
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}
+  <a href="/findings?page={{ page - 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}">Previous</a>
+  {% endif %}
+  <span>Page {{ page }} of {{ page_count }}</span>
+  {% if page < page_count %}
+  <a href="/findings?page={{ page + 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}">Next</a>
+  {% endif %}
+</nav>
+{% else %}
+<div class="empty">
+  <svg viewBox="0 0 80 64" aria-hidden="true">
+    <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  {% if status or kind %}
+  <p>No confirmed findings match these filters.</p>
+  {% else %}
+  <p>No confirmed findings yet.</p>
+  <p>A finding appears here after the paper has cleared the same bar as the paper page.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

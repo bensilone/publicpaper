@@ -6,6 +6,7 @@ only after every one of its items has cleared its threshold.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -37,7 +38,14 @@ from publicpapers.intake.fetch import (
 )
 from publicpapers.intake.jats import reference_is_assignable
 from publicpapers.intake.pipeline import VersionFixed, ingest_xml
-from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS, label_list_for_kind, label_text, labels_for_kind
+from publicpapers.labels import (
+    CLEAN_LABELS,
+    CONFIRMING_LABELS,
+    FLAG_LABELS,
+    label_list_for_kind,
+    label_text,
+    labels_for_kind,
+)
 from publicpapers.models import (
     ApiToken,
     ClusterFlag,
@@ -57,6 +65,20 @@ logger = logging.getLogger("publicpapers")
 _stats_lock = threading.Lock()
 _stats_cached_at: datetime | None = None
 _stats_cached: dict | None = None
+_findings_lock = threading.Lock()
+_findings_cached_at: datetime | None = None
+_findings_cached: dict | None = None
+
+# Public check names. The machine value is what confirmed evidence stores.
+FINDING_KINDS = (
+    ("grim", "GRIM"),
+    ("grimmer", "GRIMMER"),
+    ("pvalue", "p-value"),
+    ("reference", "Reference"),
+)
+_FINDING_KIND_LABELS = dict(FINDING_KINDS)
+_FINDING_KIND_VALUES = frozenset(_FINDING_KIND_LABELS)
+_LEADERBOARD_WINDOWS = {"30d": 30, "7d": 7}
 
 _DEV_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}$")
 _PUBLIC_EVIDENCE = {
@@ -1288,20 +1310,264 @@ def recent_confirmed(session: Session, limit: int = 20) -> list[dict]:
     return [{"doi": paper.doi, "title": paper.title, "year": paper.year} for paper in papers]
 
 
-def leaderboard_rows(session: Session, limit: int = 100) -> list[dict]:
-    counted = func.count(Submission.id)
+def check_label(check: str | None, kind: str) -> str:
+    raw = (check or "").strip().lower()
+    if raw in _FINDING_KIND_LABELS:
+        return _FINDING_KIND_LABELS[raw]
+    if kind == "reference":
+        return "Reference"
+    if kind == "table":
+        return "Table"
+    if kind == "statistic":
+        return "Statistic"
+    return raw.replace("_", " ") or "Check"
+
+
+def recomputed_text(evidence: dict | None) -> str:
+    """One sentence for the values the server recomputed. No account data."""
+    evidence = evidence or {}
+    check = str(evidence.get("check") or "")
+    if check == "grim":
+        return _grim_line("GRIM", evidence)
+    if check == "grimmer":
+        return _grimmer_line(evidence)
+    if check == "pvalue":
+        return _pvalue_line(evidence)
+    if check == "reference":
+        return _reference_line(evidence)
+    reason = evidence.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return f"Recomputed: {reason.strip()}."
+    return "The server recomputed this check from the printed values."
+
+
+def _grim_line(name: str, evidence: dict) -> str:
+    mean = evidence.get("mean")
+    n = evidence.get("n")
+    if mean is None or n is None:
+        return _reason_line(name, evidence)
+    if evidence.get("consistent") is True:
+        return f"Recomputed {name}: mean {mean} with n = {n} can occur for integer data."
+    if evidence.get("consistent") is False:
+        return f"Recomputed {name}: mean {mean} with n = {n} cannot occur for integer data."
+    return _reason_line(name, evidence)
+
+
+def _grimmer_line(evidence: dict) -> str:
+    mean = evidence.get("mean")
+    sd = evidence.get("sd")
+    n = evidence.get("n")
+    if mean is None or sd is None or n is None:
+        return _reason_line("GRIMMER", evidence)
+    if evidence.get("consistent") is True:
+        return f"Recomputed GRIMMER: mean {mean}, sd {sd}, n = {n} can occur for integer data."
+    if evidence.get("consistent") is False:
+        return f"Recomputed GRIMMER: mean {mean}, sd {sd}, n = {n} cannot occur for integer data."
+    return _reason_line("GRIMMER", evidence)
+
+
+def _pvalue_line(evidence: dict) -> str:
+    parts: list[str] = []
+    if evidence.get("p_recomputed") is not None:
+        parts.append(f"p = {evidence['p_recomputed']}")
+    if evidence.get("statistic") is not None:
+        test = evidence.get("test") or "statistic"
+        parts.append(f"{test} = {evidence['statistic']}")
+    if evidence.get("df") is not None:
+        parts.append(f"df = {evidence['df']}")
+    if evidence.get("p_reported") is not None:
+        parts.append(f"printed p {evidence['p_reported']}")
+    if parts:
+        return "Recomputed p-value: " + ", ".join(str(part) for part in parts) + "."
+    return _reason_line("p-value", evidence)
+
+
+def _reference_line(evidence: dict) -> str:
+    title = evidence.get("record_title")
+    year = evidence.get("record_year")
+    if evidence.get("retracted") is True:
+        shown = title or "the cited work"
+        return f"Recomputed reference: {shown} is marked retracted."
+    if evidence.get("resolved") is False:
+        return "Recomputed reference: the cited identifier did not resolve."
+    bits = [str(bit) for bit in (title, year) if bit not in (None, "")]
+    if bits:
+        return "Recomputed reference: " + ", ".join(bits) + "."
+    return "Recomputed reference: the cited record was compared with the printed citation."
+
+
+def _reason_line(name: str, evidence: dict) -> str:
+    reason = evidence.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return f"Recomputed {name}: {reason.strip()}."
+    return f"Recomputed {name} from the printed values."
+
+
+def _finding_clauses(status: str | None, kind: str | None) -> list:
+    """Same bar as a paper page: the paper is public and every item cleared."""
+    clauses = [
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+        Paper.confirmed_at.is_not(None),
+        Paper.doi.is_not(None),
+        Item.is_hidden_test.is_(False),
+        Item.confirmed_at.is_not(None),
+        Item.confirmed_label.in_(tuple(CONFIRMING_LABELS)),
+    ]
+    if status == "consistent":
+        clauses.append(Item.confirmed_label.in_(tuple(CLEAN_LABELS)))
+    elif status == "flagged":
+        clauses.append(Item.confirmed_label.in_(tuple(FLAG_LABELS)))
+    if kind:
+        clauses.append(Item.confirmed_evidence["check"].as_string() == kind)
+    return clauses
+
+
+def _public_finding(item: Item, paper: Paper) -> dict:
+    evidence = sanitize_evidence(item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else None)
+    check = evidence.get("check")
+    check_name = check if isinstance(check, str) else None
+    confirmed = as_utc(item.confirmed_at)
+    return {
+        "doi": paper.doi,
+        "title": paper.title or paper.doi,
+        "journal": None,
+        "year": paper.year,
+        "kind": item.kind,
+        "check": check_name or item.kind,
+        "check_label": check_label(check_name, item.kind),
+        "label": item.confirmed_label,
+        "label_text": label_text(item.confirmed_label or ""),
+        "quote": item.confirmed_quote or "",
+        "evidence": evidence,
+        "recomputed": recomputed_text(evidence),
+        "confirmed_at": confirmed.isoformat(),
+        "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0"),
+    }
+
+
+def recent_findings(
+    session: Session,
+    *,
+    limit: int = 10,
+    page: int = 1,
+    status: str | None = None,
+    kind: str | None = None,
+    cache_seconds: int = 0,
+) -> dict:
+    """Confirmed findings only, newest first.
+
+    The home page and GET /api/findings/recent share a short cache of the
+    unfiltered first page. Filtered pages always read the database.
+    """
+    global _findings_cached_at, _findings_cached
+    status = status or None
+    kind = kind or None
+    cacheable = cache_seconds > 0 and page == 1 and status is None and kind is None and limit == 10
+    if cacheable:
+        with _findings_lock:
+            if _findings_cached is not None and _findings_cached_at is not None:
+                age = (utcnow() - _findings_cached_at).total_seconds()
+                if age < cache_seconds:
+                    return copy.deepcopy(_findings_cached)
+    payload = _recent_findings(session, limit=limit, page=page, status=status, kind=kind)
+    if cacheable:
+        with _findings_lock:
+            _findings_cached = copy.deepcopy(payload)
+            _findings_cached_at = utcnow()
+    return payload
+
+
+def _recent_findings(
+    session: Session,
+    *,
+    limit: int,
+    page: int,
+    status: str | None,
+    kind: str | None,
+) -> dict:
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    if status is not None and status not in {"consistent", "flagged"}:
+        raise ApiError(422, "bad_filter", "status is consistent or flagged.")
+    if kind is not None and kind not in _FINDING_KIND_VALUES:
+        raise ApiError(422, "bad_filter", "kind is grim, grimmer, pvalue, or reference.")
+    clauses = _finding_clauses(status, kind)
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*clauses)
+        )
+        or 0
+    )
+    rows = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*clauses)
+        .order_by(Item.confirmed_at.desc(), Item.id)
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    return {
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "status": status or "",
+        "kind": kind or "",
+        "findings": [_public_finding(item, paper) for item, paper in rows],
+    }
+
+
+def parse_leaderboard_window(window: str, *, now: datetime | None = None) -> tuple[str, datetime | None]:
+    name = (window or "all").strip().lower() or "all"
+    if name == "all":
+        return "all", None
+    days = _LEADERBOARD_WINDOWS.get(name)
+    if days is None:
+        raise ApiError(422, "bad_window", "window is all, 30d, or 7d.")
+    moment = now or utcnow()
+    return name, moment - timedelta(days=days)
+
+
+def leaderboard_rows(
+    session: Session,
+    limit: int = 100,
+    *,
+    since: datetime | None = None,
+) -> list[dict]:
+    """Touches that agreed with a confirmed outcome, and the papers they helped confirm.
+
+    ``since`` limits those touches to a window. Hidden tests and calibration
+    papers are not counted.
+    """
+    touches = func.count(Submission.id)
+    papers_helped = func.count(func.distinct(Item.paper_id))
     # Group the scalar columns only. contributors.fields is JSON and must not
     # be part of GROUP BY or SELECT DISTINCT.
+    filters = [
+        Submission.in_confirmed_result.is_(True),
+        Item.is_hidden_test.is_(False),
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+        Paper.confirmed_at.is_not(None),
+    ]
+    if since is not None:
+        filters.append(Submission.created_at >= since)
     rows = session.execute(
         select(
             Contributor.github_login,
             Contributor.github_created_at,
             Contributor.test_total,
             Contributor.test_correct,
-            counted,
+            touches,
+            papers_helped,
         )
         .join(Submission, Submission.contributor_id == Contributor.id)
-        .where(Submission.in_confirmed_result.is_(True))
+        .join(Item, Item.id == Submission.item_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*filters)
         .group_by(
             Contributor.id,
             Contributor.github_login,
@@ -1309,11 +1575,11 @@ def leaderboard_rows(session: Session, limit: int = 100) -> list[dict]:
             Contributor.test_total,
             Contributor.test_correct,
         )
-        .order_by(counted.desc(), Contributor.github_login)
+        .order_by(touches.desc(), Contributor.github_login)
         .limit(limit)
     ).all()
     result = []
-    for login, github_created_at, test_total, test_correct, count in rows:
+    for login, github_created_at, test_total, test_correct, count, helped in rows:
         accuracy = None
         if test_total >= 3:
             accuracy = round(test_correct / test_total, 4)
@@ -1321,6 +1587,7 @@ def leaderboard_rows(session: Session, limit: int = 100) -> list[dict]:
             {
                 "login": login,
                 "confirmed_checks": int(count),
+                "papers_helped": int(helped),
                 "github_since": as_utc(github_created_at).year,
                 "test_accuracy": accuracy,
             }

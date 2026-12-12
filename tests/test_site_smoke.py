@@ -16,7 +16,7 @@ def _assert_clean(text: str, path: str) -> None:
 
 
 def test_public_pages_render_without_banned_words(client):
-    pages = ["/", "/lookup", "/leaderboard"]
+    pages = ["/", "/lookup", "/leaderboard", "/findings", "/leaderboard?window=30d", "/leaderboard?window=7d"]
     for path in pages:
         response = client.get(path)
         assert response.status_code == 200, path
@@ -63,3 +63,11 @@ def test_public_pages_render_without_banned_words(client):
     assert "Flagged for review" in shown.text
     assert "Inconsistent with printed values" in shown.text
     _assert_clean(shown.text, "/lookup confirmed")
+
+    listed = client.get("/findings")
+    assert listed.status_code == 200
+    assert "Flagged for review" in listed.text
+    _assert_clean(listed.text, "/findings confirmed")
+    recent = client.get("/api/findings/recent")
+    assert recent.status_code == 200
+    _assert_clean(recent.text, "/api/findings/recent")

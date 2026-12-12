@@ -2,9 +2,10 @@
 
 
 class ExtractionError(ValueError):
-    def __init__(self, code: str):
-        super().__init__(code)
+    def __init__(self, code: str, message: str | None = None):
         self.code = code
+        self.message = message or code
+        super().__init__(self.message)
 
 
 class IncompleteSearch(RuntimeError):

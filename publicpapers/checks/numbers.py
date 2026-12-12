@@ -59,13 +59,19 @@ def rounding_bin(raw: str) -> tuple[Decimal, Decimal]:
 
 def require_str(value: object, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ExtractionError(f"{field}_must_be_string")
+        raise ExtractionError(
+            f"{field}_must_be_string",
+            f"{field} must be a non-empty string.",
+        )
     return value.strip()
 
 
 def require_int(value: object, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ExtractionError(f"{field}_must_be_int")
+        raise ExtractionError(
+            f"{field}_must_be_int",
+            f"{field} must be an integer or a string of digits.",
+        )
     return value
 
 

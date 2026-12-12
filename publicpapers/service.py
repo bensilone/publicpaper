@@ -14,10 +14,11 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.calibration import calibration_specs
+from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
 from publicpapers.checks.runner import run_check
 from publicpapers.config import Settings
@@ -93,10 +94,11 @@ _PUBLIC_EVIDENCE = {
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str):
-        super().__init__(code)
+    def __init__(self, status: int, code: str, message: str | None = None):
         self.status = status
         self.code = code
+        self.message = message or code
+        super().__init__(self.message)
 
 
 def new_id() -> str:
@@ -211,6 +213,15 @@ def ensure_hidden_tests(session: Session, storage: Storage) -> Paper:
     return paper
 
 
+def _sign_in_hint(settings: Settings) -> str:
+    base = settings.public_base_url.rstrip("/")
+    return (
+        f"A command-line agent can POST {base}/api/auth/device. "
+        f"Or ask a human to open {base}/auth/github and paste the token back. "
+        "Send it as Authorization: Bearer <token>."
+    )
+
+
 def contributor_from_bearer(
     session: Session,
     settings: Settings,
@@ -219,13 +230,29 @@ def contributor_from_bearer(
     dev_created_at: str | None = None,
     dev_github_id: str | None = None,
 ) -> Contributor:
-    if settings.dev_auth and token.startswith("dev:"):
+    hint = _sign_in_hint(settings)
+    if token.startswith("dev:"):
+        if not settings.dev_auth:
+            raise ApiError(
+                401,
+                "dev_token_disabled",
+                "Development tokens are not accepted on this server. " + hint,
+            )
         login = token[4:]
         if not _DEV_LOGIN.match(login):
-            raise ApiError(401, "unauthorized")
+            raise ApiError(
+                401,
+                "dev_token_invalid",
+                "A development token looks like dev:<github_login>, "
+                "using letters, digits, and hyphens. " + hint,
+            )
         github_id = dev_github_id or f"dev:{login}"
         if not _DEV_LOGIN.match(github_id) and not github_id.startswith("dev:"):
-            raise ApiError(401, "unauthorized")
+            raise ApiError(
+                401,
+                "dev_token_invalid",
+                "The development GitHub id was not accepted. " + hint,
+            )
         existing = session.scalar(select(Contributor).where(Contributor.github_id == github_id))
         if existing is not None:
             return existing
@@ -248,15 +275,25 @@ def contributor_from_bearer(
     digest = hashlib.sha256(token.encode()).hexdigest()
     found = session.scalar(select(ApiToken).where(ApiToken.token_hash == digest))
     if found is None:
-        raise ApiError(401, "unauthorized")
+        raise ApiError(
+            401,
+            "token_invalid",
+            "That token is not valid. Signing in again revokes the previous token. " + hint,
+        )
     contributor = session.get(Contributor, found.contributor_id)
     if contributor is None:
-        raise ApiError(401, "unauthorized")
+        raise ApiError(
+            401,
+            "token_invalid",
+            "That token is not valid. Signing in again revokes the previous token. " + hint,
+        )
     return contributor
 
 
 def issue_token(session: Session, contributor: Contributor) -> str:
-    raw = secrets.token_urlsafe(32)
+    """Issue one token and revoke every older token for this account."""
+    session.execute(delete(ApiToken).where(ApiToken.contributor_id == contributor.id))
+    raw = "pp_" + secrets.token_urlsafe(32)
     session.add(
         ApiToken(
             id=new_id(),
@@ -682,10 +719,16 @@ def accept_submission(
     if item is None:
         raise ApiError(404, "lease_not_found")
     try:
+        extraction = normalize_extraction(extraction, item.kind)
         assert_grounded(extraction, item.text, quote, item.kind)
         work = None
         check_name = str(extraction.get("check") or "")
-        needs_record = item.kind == "reference" or check_name == "reference" or extraction.get("title") or extraction.get("doi")
+        needs_record = (
+            item.kind == "reference"
+            or check_name == "reference"
+            or bool(extraction.get("title"))
+            or bool(extraction.get("doi"))
+        )
         if item.kind != "reference" and check_name in {"grim", "grimmer", "pvalue"}:
             needs_record = False
         if needs_record and not item.is_hidden_test:
@@ -693,11 +736,23 @@ def accept_submission(
         label, evidence = run_check(extraction, item_kind=item.kind, work=work)
         digest = fingerprint(extraction, item.kind)
     except ExtractionError as exc:
-        raise ApiError(422, exc.code) from exc
+        raise ApiError(422, exc.code, exc.message) from exc
+    except (TypeError, ValueError) as exc:
+        raise ApiError(
+            422,
+            "bad_extraction",
+            "The extraction could not be checked. year, n, low, high, and tails "
+            "must be integers or digit strings. doi, when sent, must be a string. "
+            "A reference may omit doi and is then matched on title, authors, and year.",
+        ) from exc
     except IncompleteSearch as exc:
-        raise ApiError(503, "check_inconclusive") from exc
+        raise ApiError(503, "check_inconclusive", "The check did not finish. Submit the lease again.") from exc
     except UpstreamError as exc:
-        raise ApiError(503, "upstream_unavailable") from exc
+        raise ApiError(
+            503,
+            "upstream_unavailable",
+            "Crossref or OpenAlex did not answer. The lease is still open; try again.",
+        ) from exc
     submission = Submission(
         id=new_id(),
         contributor_id=contributor.id,
@@ -763,10 +818,43 @@ def accept_submission(
     return submission
 
 
+def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    paper_filter = (
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+        Paper.confirmed_at.is_not(None),
+        Paper.doi.is_not(None),
+    )
+    total = int(session.scalar(select(func.count()).select_from(Paper).where(*paper_filter)) or 0)
+    rows = session.scalars(
+        select(Paper)
+        .where(*paper_filter)
+        .order_by(Paper.confirmed_at.desc(), Paper.doi)
+        .offset((page - 1) * limit)
+        .limit(limit)
+    )
+    papers = [
+        {
+            "doi": paper.doi,
+            "title": paper.title,
+            "year": paper.year,
+            "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
+        }
+        for paper in rows
+    ]
+    return {"page": page, "limit": limit, "total": total, "papers": papers}
+
+
 def public_paper(session: Session, doi: str) -> dict:
     needle = norm_doi(doi)
     if not needle:
-        raise ApiError(422, "bad_doi")
+        raise ApiError(
+            422,
+            "bad_doi",
+            "Pass a DOI such as 10.1000/example, or omit doi to list confirmed papers.",
+        )
     paper = session.scalar(select(Paper).where(Paper.doi == needle, Paper.public.is_(True)))
     if paper is None:
         return {"doi": needle, "status": "unknown"}

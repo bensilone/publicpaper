@@ -116,23 +116,34 @@ def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tu
     return score >= 0.5, score
 
 
-def _year(value: object) -> int | None:
-    if value is None:
+def coerce_year(value: object) -> int | None:
+    """Accept an int or a digit string. Anything else is a client error, not a crash."""
+    if value is None or value == "":
         return None
     if isinstance(value, bool):
-        raise ExtractionError("incomplete")
+        raise ExtractionError("bad_year", "year must be an integer or a digit string such as \"2006\".")
     if isinstance(value, int):
         return value
     if isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
-    raise ExtractionError("incomplete")
+    raise ExtractionError(
+        "bad_year",
+        "year must be an integer or a digit string such as \"2006\".",
+    )
+
+
+def _year(value: object) -> int | None:
+    return coerce_year(value)
 
 
 def _authors(value: object) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise ExtractionError("incomplete")
+        raise ExtractionError(
+            "bad_authors",
+            "authors must be a list of name strings, or omit the field.",
+        )
     return [item.strip() for item in value if item.strip()]
 
 
@@ -142,10 +153,13 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
     title = require_str(extraction.get("title"), "title")
     authors = _authors(extraction.get("authors"))
     year = _year(extraction.get("year"))
-    doi = norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else None)
+    raw_doi = extraction.get("doi")
+    if raw_doi is not None and not isinstance(raw_doi, str):
+        raise ExtractionError("bad_doi", "doi must be a string such as 10.1000/example, or omit it.")
+    doi = norm_doi(raw_doi if isinstance(raw_doi, str) else None)
     et_al = any("et al" in author.casefold() for author in authors)
-    if not authors and not doi:
-        raise ExtractionError("incomplete")
+    # A citation may print no DOI. Title is enough to search; authors and year
+    # are checked when they were printed.
     evidence: dict = {
         "check": "reference",
         "resolved": work.found,

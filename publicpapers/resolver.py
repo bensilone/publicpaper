@@ -41,7 +41,7 @@ class CrossrefResolver(WorkResolver):
             return work
         title = extraction.get("title") if isinstance(extraction.get("title"), str) else ""
         if title.strip():
-            return self._by_title(title)
+            return self._search_without_doi(extraction, title.strip())
         return ResolvedWork(found=False)
 
     def _headers(self) -> dict[str, str]:
@@ -57,7 +57,7 @@ class CrossrefResolver(WorkResolver):
             return self._openalex(doi) or ResolvedWork(found=False, doi=doi)
         if response.status_code != 200:
             raise UpstreamError("crossref_failed")
-        message = (response.json() or {}).get("message") or {}
+        message = self._json_object(response, "crossref_failed").get("message") or {}
         if not isinstance(message, dict):
             raise UpstreamError("crossref_failed")
         return work_from_crossref(message, self.retraction_dois)
@@ -72,16 +72,49 @@ class CrossrefResolver(WorkResolver):
             return None
         if response.status_code != 200:
             raise UpstreamError("openalex_failed")
-        payload = response.json()
-        if not isinstance(payload, dict) or not payload.get("id"):
+        payload = self._json_object(response, "openalex_failed")
+        if not payload.get("id"):
             return None
         return work_from_openalex(payload, self.retraction_dois)
 
-    def _by_title(self, title: str) -> ResolvedWork:
+    def _json_object(self, response: httpx.Response, code: str) -> dict:
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise UpstreamError(code) from exc
+        if not isinstance(payload, dict):
+            raise UpstreamError(code)
+        return payload
+
+    def _search_without_doi(self, extraction: dict, title: str) -> ResolvedWork:
+        """Match a citation that has no DOI on title, and on authors and year when printed."""
+        authors = extraction.get("authors") if isinstance(extraction.get("authors"), list) else []
+        year = extraction.get("year")
+        query_parts = [title, *[str(name) for name in authors if isinstance(name, str)]]
+        if isinstance(year, int):
+            query_parts.append(str(year))
+        query = " ".join(part for part in query_parts if part.strip())
+        best_score = 0.0
+        best: ResolvedWork | None = None
+        for candidate in (
+            self._crossref_bibliographic(query, title),
+            self._openalex_search(title, year if isinstance(year, int) else None),
+        ):
+            if candidate is None or not candidate.found:
+                continue
+            score = title_similarity(title, candidate.title or "")
+            if score > best_score:
+                best_score = score
+                best = candidate
+        if best is None or best_score < 0.82:
+            return ResolvedWork(found=False)
+        return best
+
+    def _crossref_bibliographic(self, query: str, title: str) -> ResolvedWork | None:
         try:
             response = self.client.get(
                 "https://api.crossref.org/works",
-                params={"query.bibliographic": title, "rows": "3"},
+                params={"query.bibliographic": query, "rows": "5"},
                 headers=self._headers(),
                 follow_redirects=False,
             )
@@ -89,7 +122,7 @@ class CrossrefResolver(WorkResolver):
             raise UpstreamError("crossref_failed") from exc
         if response.status_code != 200:
             raise UpstreamError("crossref_failed")
-        items = ((response.json() or {}).get("message") or {}).get("items") or []
+        items = (self._json_object(response, "crossref_failed").get("message") or {}).get("items") or []
         best: tuple[float, ResolvedWork] | None = None
         for item in items:
             if not isinstance(item, dict):
@@ -98,9 +131,33 @@ class CrossrefResolver(WorkResolver):
             score = title_similarity(title, work.title or "")
             if best is None or score > best[0]:
                 best = (score, work)
-        if best is None or best[0] < 0.82:
-            return ResolvedWork(found=False)
-        return best[1]
+        return best[1] if best else None
+
+    def _openalex_search(self, title: str, year: int | None) -> ResolvedWork | None:
+        params = {"search": title, "per-page": "5"}
+        if year is not None:
+            params["filter"] = f"publication_year:{year}"
+        try:
+            response = self.client.get(
+                "https://api.openalex.org/works",
+                params=params,
+                headers=self._headers(),
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as exc:
+            raise UpstreamError("openalex_failed") from exc
+        if response.status_code != 200:
+            raise UpstreamError("openalex_failed")
+        results = self._json_object(response, "openalex_failed").get("results") or []
+        best: tuple[float, ResolvedWork] | None = None
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            work = work_from_openalex(item, self.retraction_dois)
+            score = title_similarity(title, work.title or "")
+            if best is None or score > best[0]:
+                best = (score, work)
+        return best[1] if best else None
 
 
 def load_retraction_dois(path: str | None) -> set[str]:

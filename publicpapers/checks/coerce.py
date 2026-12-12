@@ -1,0 +1,68 @@
+"""Turn safely numeric strings into ints before a check runs.
+
+A year of \"2006\" is the same claim as 2006. A year of \"spring\" is not,
+and it is a 422, not a server error.
+"""
+
+from __future__ import annotations
+
+from publicpapers.checks.errors import ExtractionError
+from publicpapers.checks.references import coerce_year
+from publicpapers.checks.runner import infer_check
+
+_INT_FIELDS = ("n", "low", "high", "tails")
+
+
+def _coerce_int(value: object, field: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise ExtractionError(
+            f"bad_{field}",
+            f"{field} must be an integer or a string of digits.",
+        )
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    raise ExtractionError(
+        f"bad_{field}",
+        f"{field} must be an integer or a string of digits.",
+    )
+
+
+def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
+    if not isinstance(extraction, dict):
+        raise ExtractionError("bad_extraction", "extraction must be a JSON object.")
+    data = dict(extraction)
+    kind = infer_check(data, item_kind)
+    if kind == "reference":
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ExtractionError(
+                "title_required",
+                "A reference extraction needs title as a string. doi is optional.",
+            )
+        if data.get("year") not in (None, ""):
+            data["year"] = coerce_year(data.get("year"))
+        doi = data.get("doi", None)
+        if doi is not None and not isinstance(doi, str):
+            raise ExtractionError(
+                "bad_doi",
+                "doi must be a string such as 10.1000/example, or omit the field.",
+            )
+        authors = data.get("authors", None)
+        if authors is not None and (
+            not isinstance(authors, list) or any(not isinstance(name, str) for name in authors)
+        ):
+            raise ExtractionError(
+                "bad_authors",
+                "authors must be a list of name strings, or omit the field.",
+            )
+        return data
+    for field in _INT_FIELDS:
+        if data.get(field) not in (None, ""):
+            data[field] = _coerce_int(data.get(field), field)
+    for field in ("df", "df2"):
+        value = data.get(field)
+        if isinstance(value, str) and value.strip().isdigit():
+            data[field] = int(value.strip())
+    return data

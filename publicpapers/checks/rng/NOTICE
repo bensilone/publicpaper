@@ -1,0 +1,27 @@
+rngdetect generator code
+Copyright 2026 Dan Elton and the Metascience Observatory contributors
+
+This product includes software developed by the Metascience Observatory
+(https://github.com/The-Metascience-Observatory/metascience-observatory-rng-detector),
+licensed under the Apache License, Version 2.0. The license text is
+vendor/LICENSE.
+
+PublicPapers vendors the seed list (vendor/seeds.py, 1,105 seeds) and the
+pure-Python generators: NumPy legacy, NumPy Generator, Python random, Stata
+MT64 and KISS32, VBA Rnd, and the Excel Analysis ToolPak. The Stata and VBA
+normal streams called scipy.special.ndtri; that call is replaced by
+vendor/ndtri.py (Peter J. Acklam's public-domain inverse normal).
+
+R set.seed/rnorm and MATLAB randn are reimplemented in generators.py.
+Upstream produces those streams by calling Rscript or by reading a MATLAB
+export, which this service does not ship. The R stream follows the
+documented set.seed Mersenne Twister initialization and uses two uniforms
+per normal draw. The MATLAB normal stream is Box-Muller on the MT19937
+uniform generator that matches MATLAB rand, with seed 0 mapped to 5489
+(rng(0) and rng('default')). It is not a bit-exact copy of MATLAB's
+ziggurat randn. SPSS and the legacy MATLAB v4/v5 generators are export-only
+upstream and are not in the default search.
+
+The search caches the first 512 draws of each stream. Common seeds are
+searched first. The rest of the seed list is searched only when that pass
+does not already have a strong match.

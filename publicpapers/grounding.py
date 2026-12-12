@@ -157,7 +157,14 @@ def _require_in_quote(value: object, quote: str, field: str) -> None:
                 raise _missing_from_quote(field, item)
 
 
-def assert_grounded(extraction: dict, item_text: str, quote: str, item_kind: str | None) -> None:
+def assert_grounded(
+    extraction: dict,
+    item_text: str,
+    quote: str,
+    item_kind: str | None,
+    *,
+    check_files: bool = True,
+) -> None:
     if not isinstance(quote, str) or len(norm_ws(quote)) < _MIN_QUOTE:
         raise ExtractionError(
             "quote_too_short",
@@ -207,7 +214,12 @@ def assert_grounded(extraction: dict, item_text: str, quote: str, item_kind: str
             ],
         )
         return
+    if kind == "rng_match":
+        from publicpapers.checks.rng.ground import ground_rng
+
+        ground_rng(extraction, item_text, quote, check_files=check_files)
+        return
     raise ExtractionError(
         "incomplete",
-        "The extraction did not match grim, grimmer, pvalue, reference, or not_applicable.",
+        "The extraction did not match grim, grimmer, pvalue, rng_match, reference, or not_applicable.",
     )

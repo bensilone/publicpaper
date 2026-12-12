@@ -9,6 +9,7 @@ from __future__ import annotations
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import ascii_number, split_p_operator
 from publicpapers.checks.references import coerce_year
+from publicpapers.checks.rng.schema import normalize_rng
 from publicpapers.checks.runner import infer_check
 
 _INT_FIELDS = ("n", "low", "high", "tails")
@@ -45,6 +46,8 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         if not isinstance(reason, str):
             raise ExtractionError("bad_reason", "reason must be a string, or omit it.")
         return {"check": "not_applicable", "reason": reason.strip()}
+    if kind == "rng_match":
+        return normalize_rng(data, item_kind)
     if kind == "reference":
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():

@@ -75,6 +75,7 @@ FINDING_KINDS = (
     ("grimmer", "GRIMMER"),
     ("pvalue", "p-value"),
     ("reference", "Reference"),
+    ("rng_match", "RNG match"),
 )
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
 _FINDING_KIND_VALUES = frozenset(_FINDING_KIND_LABELS)
@@ -120,6 +121,19 @@ _PUBLIC_EVIDENCE = {
     "possible_totals",
     "total",
     "sum_of_squares",
+    "generator",
+    "seed",
+    "distribution",
+    "offset",
+    "a",
+    "b",
+    "max_residual",
+    "chance_probability",
+    "location",
+    "column",
+    "disclosed",
+    "integer",
+    "summary",
 }
 
 
@@ -912,7 +926,7 @@ def accept_submission(
             or bool(extraction.get("title"))
             or bool(extraction.get("doi"))
         )
-        if item.kind != "reference" and check_name in {"grim", "grimmer", "pvalue"}:
+        if item.kind != "reference" and check_name in {"grim", "grimmer", "pvalue", "rng_match"}:
             needs_record = False
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(extraction)
@@ -1144,7 +1158,7 @@ def void_invalid_submissions(session: Session, storage: Storage, settings: Setti
             continue
         try:
             extraction = normalize_extraction(submission.extraction, item.kind)
-            assert_grounded(extraction, item.text, submission.quote, item.kind)
+            assert_grounded(extraction, item.text, submission.quote, item.kind, check_files=False)
             if infer_check(extraction, item.kind) == "pvalue":
                 pvalue_result(extraction)
         except ExtractionError:
@@ -1335,6 +1349,11 @@ def recomputed_text(evidence: dict | None) -> str:
         return _pvalue_line(evidence)
     if check == "reference":
         return _reference_line(evidence)
+    if check == "rng_match":
+        summary = evidence.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip()
+        return "Recomputed seeded-generator match from the printed values."
     reason = evidence.get("reason")
     if isinstance(reason, str) and reason.strip():
         return f"Recomputed: {reason.strip()}."

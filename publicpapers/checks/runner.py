@@ -7,11 +7,12 @@ from publicpapers.checks.grim import grim_result
 from publicpapers.checks.grimmer import grimmer_result
 from publicpapers.checks.pvalues import pvalue_result
 from publicpapers.checks.references import ResolvedWork, reference_result
+from publicpapers.checks.rng.result import rng_result
 from publicpapers.labels import NOT_APPLICABLE
 
-_CHECKS = {"grim", "grimmer", "pvalue", "reference", "not_applicable", "none"}
+_CHECKS = {"grim", "grimmer", "pvalue", "reference", "rng_match", "not_applicable", "none"}
 _INCOMPLETE = (
-    "The extraction is incomplete. Send the grim, grimmer, pvalue, or reference "
+    "The extraction is incomplete. Send the grim, grimmer, pvalue, rng_match, or reference "
     "fields from join.txt, or {\"check\":\"not_applicable\",\"reason\":\"...\"} "
     "when the snippet has nothing those checks can recompute."
 )
@@ -57,4 +58,6 @@ def run_check(
         return pvalue_result(extraction)
     if kind == "reference":
         return reference_result(extraction, work)
+    if kind == "rng_match":
+        return rng_result(extraction, item_kind=item_kind)
     return NOT_APPLICABLE, {"check": kind, "reason": "not_integer_data"}

@@ -22,7 +22,7 @@ from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.jointext import agent_prompt, render_join_text
-from publicpapers.labels import LABEL_DETAIL, label_text
+from publicpapers.labels import LABEL_DETAIL, is_flag, label_text
 from publicpapers.logsetup import configure_logging
 from publicpapers.models import Paper
 from publicpapers.resolver import CrossrefResolver, load_retraction_dois
@@ -587,6 +587,7 @@ def evidence_rows(evidence: dict) -> list[tuple[str, str]]:
     return rows
 
 
+templates.env.globals["is_flag"] = is_flag
 templates.env.globals["label_text"] = label_text
 templates.env.globals["label_detail"] = LABEL_DETAIL
 templates.env.globals["evidence_rows"] = evidence_rows

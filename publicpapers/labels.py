@@ -11,6 +11,9 @@ REFERENCE_METADATA_MISMATCH = "reference_metadata_mismatch"
 REFERENCE_UNRESOLVED = "reference_unresolved"
 RETRACTED_CITATION = "retracted_citation"
 NOT_APPLICABLE = "not_applicable"
+RNG_MATCH_DISCLOSED = "rng_match_disclosed"
+RNG_MATCH_UNDISCLOSED = "rng_match_undisclosed"
+NO_MATCH = "no_match"
 
 LABEL_TEXT = {
     CONSISTENT: "Consistent",
@@ -23,6 +26,9 @@ LABEL_TEXT = {
     REFERENCE_UNRESOLVED: "Cited identifier did not resolve",
     RETRACTED_CITATION: "Cited work is retracted",
     NOT_APPLICABLE: "No applicable check",
+    RNG_MATCH_DISCLOSED: "Consistent",
+    RNG_MATCH_UNDISCLOSED: "Seeded generator match",
+    NO_MATCH: "No seeded generator match",
 }
 
 LABEL_DETAIL = {
@@ -46,6 +52,15 @@ LABEL_DETAIL = {
         "The cited work is marked retracted in Crossref or the Retraction Watch list."
     ),
     NOT_APPLICABLE: "No applicable check was recorded.",
+    RNG_MATCH_DISCLOSED: (
+        "Values match a seeded generator within printed precision. "
+        "The paper states that these values were simulated, randomly generated, or jittered."
+    ),
+    RNG_MATCH_UNDISCLOSED: (
+        "Values match the output of a seeded generator (residual ≤ printed precision). "
+        "No statement that these values were simulated was found."
+    ),
+    NO_MATCH: "The values do not match a searched seeded generator within printed precision.",
 }
 
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
@@ -61,6 +76,9 @@ STATISTIC_LABELS = frozenset(
         P_VALUE_MISMATCH,
         SIGNIFICANCE_THRESHOLD_MISMATCH,
         NOT_APPLICABLE,
+        RNG_MATCH_DISCLOSED,
+        RNG_MATCH_UNDISCLOSED,
+        NO_MATCH,
     }
 )
 REFERENCE_LABELS = frozenset(
@@ -92,9 +110,10 @@ FLAG_LABELS = frozenset(
         REFERENCE_METADATA_MISMATCH,
         REFERENCE_UNRESOLVED,
         RETRACTED_CITATION,
+        RNG_MATCH_UNDISCLOSED,
     }
 )
-CLEAN_LABELS = frozenset({CONSISTENT})
+CLEAN_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH})
 CONFIRMING_LABELS = FLAG_LABELS | CLEAN_LABELS
 
 

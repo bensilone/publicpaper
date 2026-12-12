@@ -160,8 +160,16 @@ Extraction shapes, with numeric values as strings:
 
   p-value:
   {"check":"pvalue","test":"t","statistic":"2.10","df":18,"p":".050","comparison":"=","tails":2}
-  test is t, z, f, chi_square, or r.
+  test is t, welch, z, f, chi_square, or r.
   f also needs df2. r may send df, or n (df = n - 2).
+  df and n are positive integers. A fractional df is only for a Welch t
+  (test welch), and only when that fractional df is printed on its own.
+  df and n have to be their own numbers in the quote. They cannot be the
+  digits of the statistic or the p-value.
+  A correlation matrix often prints r and p with no n or df. You may use
+  an N printed elsewhere in the same caption, table note, or table when
+  the quote includes that N. If no n or df is printed, send
+  {"check":"not_applicable","reason":"no n or df printed"}.
   comparison is =, <, or >.
   tails is 2 for t, z, and r unless the paper prints a one-tailed test.
   f and chi_square are one-tailed.

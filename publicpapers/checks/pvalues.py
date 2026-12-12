@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import (
+    ascii_number,
     decimal_places,
     parse_reported,
     require_number_str,
@@ -39,6 +40,8 @@ _ALPHA = Decimal("0.05")
 _TEST_ALIASES = {
     "t": "t",
     "student_t": "t",
+    "welch": "welch",
+    "welch_t": "welch",
     "z": "z",
     "f": "f",
     "r": "r",
@@ -68,12 +71,24 @@ def _df(extraction: dict, field: str, *, required: bool) -> float | None:
     if isinstance(value, float):
         return float(value)
     if isinstance(value, str):
-        return _as_float(value)
+        return _as_float(ascii_number(value))
     raise ExtractionError("incomplete", f"{field} must be a number.")
 
 
+def _require_sample_size(value: float, field: str, *, allow_fraction: bool) -> None:
+    if value <= 0:
+        raise ExtractionError("bad_df", f"{field} must be positive.")
+    whole = abs(value - round(value)) <= 1e-9
+    if not whole and not allow_fraction:
+        raise ExtractionError(
+            "bad_df",
+            f"{field} must be a positive integer. A fractional df is only accepted "
+            'for a Welch t test (test "welch").',
+        )
+
+
 def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tails: int) -> float:
-    if test == "t":
+    if test in {"t", "welch"}:
         if df1 is None or df1 <= 0:
             raise ExtractionError("incomplete", "df is required for a t test and must be positive.")
         if tails == 1:
@@ -118,18 +133,36 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
     raw_test = str(extraction.get("test") or "").strip().lower()
     test = _TEST_ALIASES.get(raw_test)
     if test is None:
-        raise ExtractionError("incomplete", "test must be t, z, f, chi_square, or r.")
+        raise ExtractionError("incomplete", "test must be t, welch, z, f, chi_square, or r.")
     statistic_s = require_number_str(extraction.get("statistic"), "statistic")
     reported = require_number_str(extraction.get("p"), "p")
     comparison = str(extraction.get("comparison") or "=").strip()
     if comparison not in {"=", "<", ">"}:
         raise ExtractionError("incomplete", "comparison must be =, <, or >.")
-    df1 = _df(extraction, "df", required=test in {"t", "f", "chi_square"})
+    df1 = _df(extraction, "df", required=test in {"t", "welch", "f", "chi_square"})
     df2 = _df(extraction, "df2", required=test == "f")
+    allow_fraction = test == "welch"
+    if df1 is not None:
+        _require_sample_size(df1, "df", allow_fraction=allow_fraction)
+    if df2 is not None:
+        _require_sample_size(df2, "df2", allow_fraction=False)
+    n_raw = extraction.get("n")
+    if n_raw not in (None, ""):
+        n_parsed = _df({"n": n_raw}, "n", required=True)
+        if n_parsed is None or abs(n_parsed - round(n_parsed)) > 1e-9 or n_parsed <= 0:
+            raise ExtractionError(
+                "bad_n",
+                "n must be a positive integer. Thousands separators such as 1,050 are accepted.",
+            )
     if test == "r" and df1 is None:
         n_value = extraction.get("n")
-        if isinstance(n_value, int) and not isinstance(n_value, bool):
+        if isinstance(n_value, int) and not isinstance(n_value, bool) and n_value > 0:
             df1 = float(n_value - 2)
+        elif isinstance(n_value, str):
+            parsed = _df({"n": n_value}, "n", required=True)
+            if parsed is None or abs(parsed - round(parsed)) > 1e-9 or parsed <= 1:
+                raise ExtractionError("bad_n", "n must be a positive integer greater than 1.")
+            df1 = float(int(round(parsed)) - 2)
         else:
             raise ExtractionError("incomplete", "An r test needs df or n.")
     default_tails = 1 if test in {"f", "chi_square"} else 2

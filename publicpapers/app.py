@@ -23,6 +23,7 @@ from publicpapers.fields import FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.jointext import agent_prompt, render_join_text
 from publicpapers.labels import LABEL_DETAIL, label_text
+from publicpapers.logsetup import configure_logging
 from publicpapers.models import Paper
 from publicpapers.resolver import CrossrefResolver, load_retraction_dois
 from publicpapers.service import (
@@ -41,6 +42,7 @@ from publicpapers.service import (
     recent_confirmed,
     release_lease,
     retire_uncheckable_references,
+    void_invalid_submissions,
     set_preferences,
     upsert_github_contributor,
 )
@@ -117,6 +119,7 @@ def _validation_message(path: str) -> str:
 
 
 def create_app(settings: Settings) -> FastAPI:
+    configure_logging()
     settings.assert_dev_auth_is_local()
 
     @asynccontextmanager
@@ -135,6 +138,7 @@ def create_app(settings: Settings) -> FastAPI:
         with app.state.Session() as session:
             ensure_hidden_tests(session, app.state.storage)
             retire_uncheckable_references(session)
+            void_invalid_submissions(session, app.state.storage, settings)
             session.commit()
         yield
         app.state.http.close()

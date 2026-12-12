@@ -127,6 +127,9 @@ class Submission(Base):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     in_confirmed_result: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set when a stored submission fails a later validation rule. The row stays.
+    # Consensus ignores it.
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class PrivateLog(Base):

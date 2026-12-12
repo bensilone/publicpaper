@@ -5,8 +5,8 @@ variable "project_id" {
 
 variable "region" {
   type        = string
-  description = "Region for Cloud Run and Cloud SQL."
-  default     = "us-central1"
+  description = "Region for Cloud Run and Cloud SQL. The live service uses us-east1."
+  default     = "us-east1"
 }
 
 variable "image" {
@@ -39,12 +39,14 @@ variable "deletion_protection" {
 
 variable "github_client_id" {
   type        = string
-  description = "GitHub OAuth client id. The redirect URI is DOMAIN/auth/github/callback."
+  description = "GitHub OAuth client id. Stored as publicpapers-github-client-id when set. Callback is DOMAIN/auth/github/callback."
+  default     = ""
   sensitive   = true
 }
 
 variable "github_client_secret" {
   type        = string
-  description = "GitHub OAuth client secret."
+  description = "GitHub OAuth client secret. Stored as publicpapers-github-client-secret when set."
+  default     = ""
   sensitive   = true
 }

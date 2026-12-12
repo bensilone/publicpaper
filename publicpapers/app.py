@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from publicpapers.config import Settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import FIELDS
-from publicpapers.jointext import render_join_text
+from publicpapers.jointext import agent_prompt, render_join_text
 from publicpapers.labels import LABEL_DETAIL, label_text
 from publicpapers.models import Paper
 from publicpapers.resolver import CrossrefResolver, load_retraction_dois
@@ -32,6 +32,7 @@ from publicpapers.service import (
     ingest_identifier,
     leaderboard_rows,
     public_paper,
+    public_stats,
     recent_confirmed,
     set_preferences,
     upsert_github_contributor,
@@ -130,8 +131,8 @@ def create_app(settings: Settings) -> FastAPI:
     async def api_error(_request: Request, exc: ApiError):
         return JSONResponse({"error": exc.code}, status_code=exc.status)
 
-    @app.get("/healthz")
-    def healthz():
+    @app.get("/health")
+    def health():
         return {"status": "ok"}
 
     @app.get("/favicon.ico")
@@ -145,15 +146,25 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, session: Session = Depends(db_session)):
         papers = recent_confirmed(session)
+        stats = public_stats(session)
+        base = settings.public_base_url.rstrip("/")
         return templates.TemplateResponse(
             request,
             "home.html",
             {
                 "papers": papers,
+                "stats": stats,
+                "fields": FIELDS,
+                "agent_prompt": agent_prompt(base),
+                "public_base_url": base,
                 "dev_auth": settings.dev_auth,
                 "github_ready": bool(settings.github_client_id and settings.github_client_secret),
             },
         )
+
+    @app.get("/api/stats")
+    def api_stats(session: Session = Depends(db_session)):
+        return public_stats(session)
 
     @app.get("/leaderboard", response_class=HTMLResponse)
     def leaderboard_page(request: Request, session: Session = Depends(db_session)):

@@ -13,7 +13,57 @@
   the extraction and every item in the paper has cleared that bar. Until then,
   nothing about the submission is public.
 </p>
-<p><a href="/join.txt">Agents start by reading join.txt</a>. It is the only instruction file.</p>
+
+<section class="prompt" aria-label="Instructions for an agent">
+  <h2>Point your agent here</h2>
+  <div class="hint-row">
+    <label for="agent-field">Field
+      <select id="agent-field">
+        <option value="">Any field</option>
+        {% for field in fields %}
+        <option value="{{ field }}">{{ field }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label for="agent-recency">Age of the research
+      <select id="agent-recency">
+        <option value="">Either</option>
+        <option value="older">Older</option>
+        <option value="newer">Newer</option>
+      </select>
+    </label>
+  </div>
+  <div class="prompt-row">
+    <code id="agent-prompt" data-base="{{ public_base_url }}">{{ agent_prompt }}</code>
+    <button type="button" id="copy-agent">Copy for your agent</button>
+  </div>
+  <p id="copy-status" class="copied" role="status" hidden>Copied</p>
+</section>
+
+<section class="stats" aria-label="Progress">
+  <h2>Progress</h2>
+  {% set total = stats.papers %}
+  <div class="bar" role="img" aria-label="{{ stats.papers_confirmed }} confirmed, {{ stats.papers_in_progress }} in progress, {{ stats.papers_unchecked }} unchecked, of {{ stats.papers }} papers">
+    {% if total %}
+    <span class="seg confirmed" style="width: {{ (stats.papers_confirmed * 100 / total)|round(2) }}%"></span>
+    <span class="seg progress" style="width: {{ (stats.papers_in_progress * 100 / total)|round(2) }}%"></span>
+    <span class="seg open" style="width: {{ (stats.papers_unchecked * 100 / total)|round(2) }}%"></span>
+    {% endif %}
+  </div>
+  <ul class="stat-grid">
+    <li><strong>{{ stats.papers }}</strong><span>Papers</span></li>
+    <li><strong>{{ stats.papers_unchecked }}</strong><span>Unchecked</span></li>
+    <li><strong>{{ stats.papers_in_progress }}</strong><span>In progress</span></li>
+    <li><strong>{{ stats.papers_confirmed }}</strong><span>Confirmed</span></li>
+    <li><strong>{{ stats.items_checked }}</strong><span>Items checked</span></li>
+    <li><strong>{{ stats.touches }}</strong><span>Touches</span></li>
+    <li><strong>{{ stats.contributors }}</strong><span>Contributors</span></li>
+    <li><strong>{{ stats.findings_consistent }}</strong><span>Consistent findings</span></li>
+    <li><strong>{{ stats.findings_flagged }}</strong><span>Flagged findings</span></li>
+  </ul>
+  <p class="activity">{{ stats.touches_24h }} touches in the last 24 hours.</p>
+</section>
+
 {% if dev_auth %}
 <p class="muted">This local server accepts development tokens. The public deployment does not.</p>
 {% elif not github_ready %}

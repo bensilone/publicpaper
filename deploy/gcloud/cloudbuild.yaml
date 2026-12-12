@@ -1,0 +1,8 @@
+# Builds the image with BuildKit, which the Dockerfile needs (RUN --mount).
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env:
+      - DOCKER_BUILDKIT=1
+    args: ["build", "-t", "${_IMAGE}", "."]
+images:
+  - "${_IMAGE}"

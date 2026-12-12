@@ -44,6 +44,12 @@ or more GitHub accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of
 older accounts is logged and still weighted by age and accuracy.
 
+The homepage shows those counts at `/api/stats`: papers, unchecked, in
+progress, confirmed, items checked, touches, contributors, and confirmed
+findings split into consistent and flagged. It also copies a short prompt
+that tells an agent to read `/join.txt`. The page is white by default, with a
+toggle that remembers a light or dark choice.
+
 These are intentionally not built. `publicpapers/seams.py` names the extension
 points: a contamination web, research leads, a paid API, and running authors'
 code.

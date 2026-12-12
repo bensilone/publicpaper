@@ -131,16 +131,75 @@ def archives_from(names: list[str], cursor: str | None) -> tuple[list[str], int]
 def iter_article_xml(payload: bytes) -> Iterator[bytes]:
     """Yield each article from a JATS document or a pmc-articleset, gzip or plain."""
     stream = _open_xml_stream(payload)
-    stack: list[str] = []
-    context = ET.iterparse(stream, events=("start", "end"))
-    for event, elem in context:
+    try:
+        yield from iter_article_xml_stream(stream)
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+
+
+def iter_article_xml_stream(stream) -> Iterator[bytes]:
+    """Yield one article at a time. Finished articles are detached so the set does not accumulate."""
+    elements: list[ET.Element] = []
+    for event, elem in ET.iterparse(stream, events=("start", "end")):
         if event == "start":
-            stack.append(local(elem.tag))
+            elements.append(elem)
             continue
-        name = stack.pop() if stack else ""
-        if name == "article" and (not stack or (len(stack) == 1 and stack[0] in _SET_ROOTS)):
-            yield ET.tostring(elem, encoding="utf-8")
+        elements.pop()
+        if local(elem.tag) != "article":
+            continue
+        parent = elements[-1] if elements else None
+        keep = parent is None or local(parent.tag) in _SET_ROOTS
+        payload = ET.tostring(elem, encoding="utf-8") if keep else None
+        if parent is not None:
+            parent.remove(elem)
+        else:
             elem.clear()
+        if payload is not None:
+            yield payload
+
+
+def iter_archive_members(stream, name: str) -> Iterator[bytes]:
+    """Yield one XML document from a gzip XML set or a tar.gz, without reading the next member early.
+
+    `.xml.gz` is a `pmc-articleset`. `.tar.gz` is streamed with tarfile mode `r|gz`;
+    non-XML members are discarded in chunks.
+    """
+    import gzip
+
+    lower = name.lower()
+    if lower.endswith(".tar.gz") or lower.endswith(".tgz"):
+        yield from _iter_tar_members(stream)
+        return
+    if lower.endswith(".gz"):
+        gz = gzip.GzipFile(fileobj=stream)
+        try:
+            yield from iter_article_xml_stream(gz)
+        finally:
+            gz.close()
+        return
+    yield from iter_article_xml_stream(stream)
+
+
+def _iter_tar_members(stream) -> Iterator[bytes]:
+    import tarfile
+
+    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for member in archive:
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                continue
+            lower = member.name.lower()
+            if member.size > 20_000_000 or not lower.endswith((".xml", ".nxml")):
+                _discard(extracted)
+                continue
+            yield extracted.read()
+
+
+def _discard(handle) -> None:
+    while handle.read(1024 * 1024):
+        pass
 
 
 def parse_inventory_csv(text: str) -> list[tuple[str, str]]:

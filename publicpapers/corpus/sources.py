@@ -23,7 +23,7 @@ from publicpapers.corpus.parse import (
     draft_from_xml,
     europepmc_article_url,
     europepmc_xml_url,
-    iter_article_xml,
+    iter_archive_members,
     parse_list_objects,
     parse_oa_listing,
 )
@@ -40,8 +40,57 @@ BIORXIV_API = "https://api.biorxiv.org/details"
 PLOS_SEARCH = "https://api.plos.org/search"
 
 DEFAULT_SOURCES = ("europepmc", "pmc_oa", "biorxiv", "medrxiv", "plos")
-_MAX_ARCHIVE = 300_000_000
 _MAX_XML = 20_000_000
+# A batch of index rows, not a batch of full texts. 8 MiB of JATS is enough
+# to commit often and stay far under a 1 GiB process.
+_BATCH_BYTES = 8 * 1024 * 1024
+
+
+class DraftBatch:
+    """Index rows held until the next commit. Full text is capped by byte size."""
+
+    def __init__(self, limit: int, max_bytes: int = _BATCH_BYTES):
+        self.limit = limit
+        self.max_bytes = max_bytes
+        self.drafts: list[CorpusDraft] = []
+        self.nbytes = 0
+
+    def add(self, draft: CorpusDraft) -> None:
+        self.drafts.append(draft)
+        self.nbytes += len(draft.xml or b"")
+
+    def ready(self) -> bool:
+        return len(self.drafts) >= self.limit or self.nbytes >= self.max_bytes
+
+    def take(self) -> list[CorpusDraft]:
+        out = self.drafts
+        self.drafts = []
+        self.nbytes = 0
+        return out
+
+
+def iter_limited_batches(members, *, start_index: int, batch_size: int, build):
+    """Walk archive members. Yield (articles_consumed, drafts) every batch.
+
+    `start_index` is how many members a previous run already consumed. Gzip is
+    not seekable, so those members are parsed and dropped. The cursor is the
+    count consumed, which is where the next run resumes.
+    """
+    batch = DraftBatch(batch_size)
+    seen = 0
+    for xml in members:
+        if seen < start_index:
+            seen += 1
+            del xml
+            continue
+        seen += 1
+        draft = build(xml)
+        del xml
+        if draft is not None:
+            batch.add(draft)
+        if batch.ready() or seen % batch_size == 0:
+            yield seen, batch.take()
+    yield seen, batch.take()
 
 
 def build_sources(
@@ -102,25 +151,33 @@ class EuropePmcBackfill:
             yield from self._archive(name, index, known)
 
     def _archive(self, name: str, start_index: int, known: Known | None):
-        response = self.http.get(OA_ARCHIVE + name)
-        if response.status_code != 200 or len(response.content) > _MAX_ARCHIVE:
-            print(f"corpus europepmc skipped archive {name} status={response.status_code}", flush=True)
-            yield f"{name}#done", []
-            return
-        batch: list[CorpusDraft] = []
         try:
-            for index, xml in enumerate(iter_article_xml(response.content)):
-                if index < start_index:
-                    continue
-                draft = self._draft(xml, known)
-                if draft is not None:
-                    batch.append(draft)
-                if len(batch) >= self.batch_size:
-                    yield f"{name}#{index + 1}", batch
-                    batch = []
+            with self.http.open_stream(OA_ARCHIVE + name) as raw:
+                yield from self._walk(name, raw, start_index, known)
+        except UpstreamError as exc:
+            print(f"corpus europepmc skipped archive {name} {exc}", flush=True)
+            yield f"{name}#done", []
+
+    def _walk(self, name: str, raw, start_index: int, known: Known | None):
+        previous: tuple[int, list[CorpusDraft]] | None = None
+        try:
+            members = iter_archive_members(raw, name)
+            steps = iter_limited_batches(
+                members,
+                start_index=start_index,
+                batch_size=self.batch_size,
+                build=lambda xml: self._draft(xml, known),
+            )
+            for seen, batch in steps:
+                if previous is not None:
+                    yield f"{name}#{previous[0]}", previous[1]
+                previous = (seen, batch)
         except ET.ParseError:
             print(f"corpus europepmc unreadable archive {name}", flush=True)
-        yield f"{name}#done", batch
+        if previous is None:
+            yield f"{name}#done", []
+        else:
+            yield f"{name}#done", previous[1]
 
     def _draft(self, xml: bytes, known: Known | None) -> CorpusDraft | None:
         if len(xml) > _MAX_XML:
@@ -179,19 +236,23 @@ class EuropePmcSync:
                 },
             )
             results = (payload.get("resultList") or {}).get("result") or []
-            drafts: list[CorpusDraft] = []
+            batch = DraftBatch(self.batch_size)
+            page_mark = mark
             for result in results:
                 if not isinstance(result, dict):
                     continue
                 draft = self._one(result, known)
                 if draft is not None:
-                    drafts.append(draft)
+                    batch.add(draft)
+                if batch.ready():
+                    # Same cursor: a restart re-reads this page. Inserts are idempotent.
+                    yield json.dumps({"since": since, "until": until, "cursor": page_mark, "done": False}), batch.take()
             nxt = payload.get("nextCursorMark")
             if not results or not nxt or nxt == mark:
-                yield json.dumps({"since": since, "until": until, "cursor": "", "done": True}), drafts
+                yield json.dumps({"since": since, "until": until, "cursor": "", "done": True}), batch.take()
                 return
             mark = str(nxt)
-            yield json.dumps({"since": since, "until": until, "cursor": mark, "done": False}), drafts
+            yield json.dumps({"since": since, "until": until, "cursor": mark, "done": False}), batch.take()
 
     def _one(self, result: dict, known: Known | None) -> CorpusDraft | None:
         meta = draft_from_europepmc_result(result)
@@ -241,7 +302,7 @@ class PmcOaBackfill:
             if response.status_code != 200:
                 raise UpstreamError(f"pmc_list_{response.status_code}")
             keys, nxt = parse_list_objects(response.content)
-            drafts: list[CorpusDraft] = []
+            batch = DraftBatch(self.batch_size)
             for index, key in enumerate(keys):
                 if index < skip:
                     continue
@@ -249,16 +310,15 @@ class PmcOaBackfill:
                     continue
                 draft = self._key(key, known)
                 if draft is not None:
-                    drafts.append(draft)
-                if len(drafts) >= self.batch_size:
-                    yield json.dumps({"token": token, "skip": index + 1}), drafts
-                    drafts = []
+                    batch.add(draft)
+                if batch.ready():
+                    yield json.dumps({"token": token, "skip": index + 1}), batch.take()
             skip = 0
             if nxt:
-                yield json.dumps({"token": nxt, "skip": 0}), drafts
+                yield json.dumps({"token": nxt, "skip": 0}), batch.take()
                 token = nxt
                 continue
-            yield "done", drafts
+            yield "done", batch.take()
             return
 
     def _key(self, key: str, known: Known | None) -> CorpusDraft | None:
@@ -491,7 +551,6 @@ def _preprint_pages(
     require_checkable: bool,
     known: Known | None,
 ) -> Iterator[tuple[str, list[CorpusDraft]]]:
-    del batch_size  # one API page is one batch; pages are already small
     windows, offset = _resume_windows(cursor, start, end)
     if not windows:
         yield "done", []
@@ -504,22 +563,25 @@ def _preprint_pages(
                 f"{BIORXIV_API}/{server}/{window_start.isoformat()}/{window_end.isoformat()}/{page}"
             )
             collection = payload.get("collection") or []
-            drafts: list[CorpusDraft] = []
+            requested = page
+            batch = DraftBatch(batch_size)
             for record in collection:
                 draft = _preprint_draft(
                     http, record, server=server, require_checkable=require_checkable, known=known
                 )
                 if draft is not None:
-                    drafts.append(draft)
+                    batch.add(draft)
+                if batch.ready():
+                    yield f"{window_start.isoformat()}/{window_end.isoformat()}/{requested}", batch.take()
             if not collection:
                 break
             page += len(collection)
             total = _message_total(payload)
             window_done = bool(total and page >= total) or (not total and len(collection) < 30)
             if window_done:
-                pending = drafts
+                pending = batch.take()
                 break
-            yield f"{window_start.isoformat()}/{window_end.isoformat()}/{page}", drafts
+            yield f"{window_start.isoformat()}/{window_end.isoformat()}/{page}", batch.take()
         if index + 1 < len(windows):
             nxt = windows[index + 1]
             yield f"{nxt[0].isoformat()}/{nxt[1].isoformat()}/0", pending
@@ -574,16 +636,19 @@ def _plos_pages(
             },
         )
         docs = ((payload.get("response") or {}).get("docs")) or []
-        drafts: list[CorpusDraft] = []
+        page_start = offset
+        batch = DraftBatch(batch_size)
         for doc in docs:
             draft = _plos_draft(http, doc, require_checkable=require_checkable, known=known)
             if draft is not None:
-                drafts.append(draft)
+                batch.add(draft)
+            if batch.ready():
+                yield str(page_start), batch.take()
         if not docs:
-            yield "done", drafts
+            yield "done", batch.take()
             return
         offset += len(docs)
-        yield (str(offset) if len(docs) == 100 else "done"), drafts
+        yield (str(offset) if len(docs) == 100 else "done"), batch.take()
         if len(docs) < 100:
             return
 

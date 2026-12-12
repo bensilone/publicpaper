@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import httpx
 
@@ -66,6 +68,37 @@ class PoliteClient:
     def close(self) -> None:
         self.client.close()
 
+    @contextmanager
+    def open_stream(self, url: str, *, params: dict | None = None) -> Iterator["_ChunkReader"]:
+        """Stream a response body. The caller reads it; the whole object is not buffered."""
+        limiter = self._limiter(url)
+        last: Exception | None = None
+        for attempt in range(5):
+            limiter.wait()
+            try:
+                manager = self.client.stream("GET", url, params=params)
+                response = manager.__enter__()
+            except httpx.HTTPError as exc:
+                last = exc
+                if self.pace:
+                    time.sleep(min(2**attempt, 30))
+                continue
+            try:
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    response.read()
+                    last = UpstreamError(f"status_{response.status_code}")
+                    if self.pace:
+                        time.sleep(_retry_delay(response, attempt))
+                    continue
+                if response.status_code != 200:
+                    response.read()
+                    raise UpstreamError(f"status_{response.status_code}")
+                yield _ChunkReader(response.iter_bytes(64 * 1024))
+                return
+            finally:
+                manager.__exit__(None, None, None)
+        raise UpstreamError("retries_exhausted") from last
+
     def get(self, url: str, *, params: dict | None = None) -> httpx.Response:
         limiter = self._limiter(url)
         last: Exception | None = None
@@ -109,6 +142,36 @@ class PoliteClient:
             if host.endswith("." + known):
                 return limiter
         return self._default
+
+
+class _ChunkReader:
+    """File-like view of an iterator of chunks. Only the unread tail is kept."""
+
+    def __init__(self, chunks):
+        self._chunks = iter(chunks)
+        self._buf = bytearray()
+        self._eof = False
+
+    def read(self, n: int = -1) -> bytes:
+        if n == 0:
+            return b""
+        if n is None or n < 0:
+            parts = [bytes(self._buf)]
+            self._buf.clear()
+            for chunk in self._chunks:
+                parts.append(chunk)
+            self._eof = True
+            return b"".join(parts)
+        while not self._eof and len(self._buf) < n:
+            try:
+                self._buf.extend(next(self._chunks))
+            except StopIteration:
+                self._eof = True
+                break
+        take = min(n, len(self._buf))
+        out = bytes(self._buf[:take])
+        del self._buf[:take]
+        return out
 
 
 def _retry_delay(response: httpx.Response, attempt: int) -> float:

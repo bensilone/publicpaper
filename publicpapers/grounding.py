@@ -173,6 +173,12 @@ def assert_grounded(
     *,
     check_files: bool = True,
 ) -> None:
+    from publicpapers.textrepair import repair_text
+
+    # Repair both sides so a quote stored before encoding repair still matches
+    # the item text. The stored strings are not rewritten here.
+    item_text = repair_text(item_text or "")
+    quote = repair_text(quote or "")
     if not isinstance(quote, str) or len(norm_ws(quote)) < _MIN_QUOTE:
         raise ExtractionError(
             "quote_too_short",
@@ -268,6 +274,17 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
 
             _operator, number = split_p_operator(p_value)
             fields.append(("p", number))
+        method = str(extraction.get("method") or "")
+        if method == "bootstrap" and not appears("bootstrap", quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                "The method value 'bootstrap' was not found in the quote.",
+            )
+        if method == "percentile" and not appears("percentile", quote):
+            raise ExtractionError(
+                "number_not_in_quote",
+                "The method value 'percentile' was not found in the quote.",
+            )
     elif kind == "ratio_ci":
         for field in ("estimate", "ci_low", "ci_high"):
             fields.append((field, extraction.get(field)))

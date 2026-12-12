@@ -41,6 +41,7 @@ from publicpapers.intake.pipeline import VersionFixed, ingest_xml
 from publicpapers.labels import (
     CLEAN_LABELS,
     CONFIRMING_LABELS,
+    CONSISTENT,
     FLAG_LABELS,
     INCONSISTENT,
     NOT_APPLICABLE,
@@ -1334,6 +1335,8 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
         "computed": evidence,
         "rows": rows,
         "touches": touches,
+        "voided": submission.voided_at is not None,
+        "void_reason": submission.void_reason,
     }
 
 
@@ -1364,8 +1367,12 @@ def reevaluate_submissions(
     name = (check or "all").strip()
     changed = 0
     item_ids: set[str] = set()
-    submissions = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
+    # Admin voids stay put. Every other row is recomputed, including ones
+    # startup voided before the quote was compared in repaired form.
+    submissions = list(session.scalars(select(Submission)))
     for submission in submissions:
+        if (submission.void_reason or "").startswith("admin:"):
+            continue
         if not isinstance(submission.extraction, dict):
             continue
         payloads = _bundle_extraction(submission.extraction)
@@ -1394,10 +1401,16 @@ def reevaluate_submissions(
             continue
         previous = json.dumps(submission.server_evidence, sort_keys=True, default=str)
         nxt = json.dumps(new_evidence, sort_keys=True, default=str)
-        if new_label == submission.server_label and previous == nxt:
+        was_void = submission.voided_at is not None
+        if was_void and _submission_still_valid(submission, item) is not None:
+            continue
+        if new_label == submission.server_label and previous == nxt and not was_void:
             continue
         submission.server_label = new_label
         submission.server_evidence = new_evidence
+        if was_void:
+            submission.voided_at = None
+            submission.void_reason = None
         changed += 1
         if not item.is_hidden_test:
             item_ids.add(item.id)
@@ -1408,6 +1421,54 @@ def reevaluate_submissions(
             recompute_item(session, storage, item, settings, now)
     logger.info("reevaluated_submissions changed=%s check=%s", changed, name)
     return changed
+
+
+def void_submission(session: Session, storage: Storage, settings: Settings, submission_id: str, reason: str) -> None:
+    """Operator void. The reason is kept, and a later restore does not clear it."""
+    submission = session.get(Submission, submission_id)
+    if submission is None:
+        raise ApiError(404, "submission_not_found", f"No submission {submission_id}.")
+    text_reason = reason.strip()
+    if not text_reason:
+        raise ApiError(422, "bad_reason", "A void reason is required.")
+    _mark_void(submission, utcnow(), f"admin: {text_reason}")
+    item = session.get(Item, submission.item_id)
+    if item is not None and not item.is_hidden_test:
+        recompute_item(session, storage, item, settings)
+    logger.warning("admin_void id=%s reason=%s", submission.id, text_reason)
+
+
+def reopen_for_resubmission(session: Session, storage: Storage, settings: Settings, ident: str) -> str:
+    """Drop one submission so that item can be assigned and submitted again.
+
+    ``ident`` is a submission id, a lease id, or an item id. The lease is
+    released. The next assignment can hand the item out for a full set of rows.
+    """
+    submission = session.get(Submission, ident)
+    lease = session.get(Lease, ident)
+    item = session.get(Item, ident)
+    if lease is None and submission is not None:
+        lease = session.get(Lease, submission.lease_id)
+    if submission is None and lease is not None:
+        submission = session.scalar(select(Submission).where(Submission.lease_id == lease.id))
+    if item is None and submission is not None:
+        item = session.get(Item, submission.item_id)
+    if item is None and lease is not None:
+        item = session.get(Item, lease.item_id)
+    if item is None:
+        raise ApiError(404, "not_found", f"No submission, lease, or item {ident}.")
+    if submission is not None:
+        session.delete(submission)
+        session.flush()
+    now = utcnow()
+    if lease is not None:
+        lease.submitted_at = None
+        lease.released_at = now
+        lease.release_reason = "reopened"
+    if not item.is_hidden_test:
+        recompute_item(session, storage, item, settings, now)
+    logger.warning("reopened_item item=%s ident=%s", item.id, ident)
+    return item.id
 
 
 def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
@@ -1533,48 +1594,106 @@ def retire_uncheckable_references(session: Session) -> int:
     return retired
 
 
-def void_invalid_submissions(session: Session, storage: Storage, settings: Settings) -> int:
-    """Mark stored submissions void when they fail the current quote and df rules.
+def _submission_still_valid(submission: Submission, item: Item) -> str | None:
+    """None when the stored extraction still grounds and runs. Otherwise a reason.
 
-    Rows are kept. Consensus skips them. A second boot voids nothing new.
+    The quote and the item text are repaired before they are compared, so a
+    quote saved before encoding repair still matches the repaired item.
     """
     from publicpapers.checks.errors import ExtractionError
-    from publicpapers.checks.coerce import normalize_extraction
     from publicpapers.checks.pvalues import pvalue_result
     from publicpapers.checks.runner import infer_check, run_check
     from publicpapers.grounding import assert_grounded
 
-    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
-    now = utcnow()
-    voided = 0
-    touched_items: set[str] = set()
-    for submission in rows:
-        item = session.get(Item, submission.item_id)
-        if item is None or not isinstance(submission.extraction, dict):
-            submission.voided_at = now
-            submission.in_confirmed_result = False
-            voided += 1
-            continue
-        try:
-            extraction = normalize_extraction(submission.extraction, item.kind)
+    if not isinstance(submission.extraction, dict):
+        return "extraction_not_object"
+    try:
+        for payload in _bundle_extraction(submission.extraction):
+            extraction = normalize_extraction(payload, item.kind)
             assert_grounded(extraction, item.text, submission.quote, item.kind, check_files=False)
             kind = infer_check(extraction, item.kind)
             if kind == "pvalue":
                 pvalue_result(extraction)
             elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
                 run_check(extraction, item_kind=item.kind)
-        except ExtractionError:
-            submission.voided_at = now
-            submission.in_confirmed_result = False
-            voided += 1
-            if not item.is_hidden_test:
-                touched_items.add(item.id)
-    logger.warning("voided_invalid_submissions count=%s", voided)
+    except ExtractionError as exc:
+        return exc.code
+    return None
+
+
+def _mark_void(submission: Submission, now: datetime, reason: str) -> None:
+    submission.voided_at = now
+    submission.void_reason = reason
+    submission.in_confirmed_result = False
+
+
+def void_invalid_submissions(session: Session, storage: Storage, settings: Settings) -> int:
+    """Mark stored submissions void when they fail the current quote and df rules.
+
+    Rows are kept. Consensus skips them. A second boot voids nothing new.
+    Each void stores a reason, and the ids are logged.
+    """
+    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
+    now = utcnow()
+    voided_ids: list[str] = []
+    touched_items: set[str] = set()
+    for submission in rows:
+        item = session.get(Item, submission.item_id)
+        if item is None:
+            _mark_void(submission, now, "item_missing")
+            voided_ids.append(submission.id)
+            continue
+        reason = _submission_still_valid(submission, item)
+        if reason is None:
+            continue
+        _mark_void(submission, now, reason)
+        voided_ids.append(submission.id)
+        if not item.is_hidden_test:
+            touched_items.add(item.id)
+    logger.warning(
+        "voided_invalid_submissions count=%s ids=%s",
+        len(voided_ids),
+        ",".join(voided_ids),
+    )
     for item_id in touched_items:
         item = session.get(Item, item_id)
         if item is not None:
             recompute_item(session, storage, item, settings, now)
-    return voided
+    return len(voided_ids)
+
+
+def restore_voided_submissions(session: Session, storage: Storage, settings: Settings) -> int:
+    """Clear automatic voids that pass the current quote rules.
+
+    Admin voids stay voided. A second boot restores nothing new.
+    """
+    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_not(None))))
+    restored: list[str] = []
+    touched_items: set[str] = set()
+    for submission in rows:
+        reason = submission.void_reason or ""
+        if reason.startswith("admin:"):
+            continue
+        item = session.get(Item, submission.item_id)
+        if item is None or item.is_hidden_test:
+            continue
+        if _submission_still_valid(submission, item) is not None:
+            continue
+        submission.voided_at = None
+        submission.void_reason = None
+        restored.append(submission.id)
+        touched_items.add(item.id)
+    logger.warning(
+        "restored_voided_submissions count=%s ids=%s",
+        len(restored),
+        ",".join(restored),
+    )
+    now = utcnow()
+    for item_id in touched_items:
+        item = session.get(Item, item_id)
+        if item is not None:
+            recompute_item(session, storage, item, settings, now)
+    return len(restored)
 
 
 def invalidate_public_stats() -> None:

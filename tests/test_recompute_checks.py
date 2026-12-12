@@ -107,11 +107,24 @@ def test_regression_row_interval_and_a_bad_bound():
             "se": "0.11",
             "test": "z",
             "statistic": "2.10",
-            "ci_low": "0.05",
+            "ci_low": "0.20",
             "ci_high": "0.64",
         }
     )
     assert bad == "inconsistent"
+    skewed, skewed_evidence = _run(
+        {
+            "check": "regression_row",
+            "location": "Table 3",
+            "beta": "0.42",
+            "se": "0.11",
+            "test": "z",
+            "ci_low": "0.05",
+            "ci_high": "0.64",
+        }
+    )
+    assert skewed == "not_applicable"
+    assert skewed_evidence["reason"] == "asymmetric_interval"
     nothing, _evidence = _run(
         {
             "check": "regression_row",

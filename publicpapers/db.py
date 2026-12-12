@@ -81,6 +81,7 @@ def upgrade_schema(engine) -> None:
     )
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "submissions", "void_reason", "TEXT", "TEXT")
     _add_column(engine, "items", "sample_key", "INTEGER", "INTEGER")
     _backfill_sample_keys(engine)
     _add_column(

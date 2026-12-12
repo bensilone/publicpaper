@@ -48,8 +48,18 @@ def _repair_partial(text: str) -> str:
 
 
 def repair_text(text: str) -> str:
+    """Repair mojibake. A second call returns the same string."""
     current = repair_latin1_utf8(text) or text
-    return _repair_partial(current)
+    try:
+        import ftfy
+
+        current = ftfy.fix_text(current)
+    except Exception:
+        pass
+    # A cp1252 en dash is â € “. If the third character was dropped, â€ remains.
+    current = current.replace("\u00e2\u20ac", "–")
+    current = _repair_partial(current)
+    return current.replace("\u00a0", " ")
 
 
 def repaired_or_none(text: str) -> str | None:

@@ -8,6 +8,7 @@ import json
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import canon_decimal
 from publicpapers.checks.references import canonical_author, coerce_year, norm_doi, norm_title
+from publicpapers.checks.rng.schema import canonical_rng
 from publicpapers.checks.runner import infer_check
 
 
@@ -66,6 +67,8 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             payload["df2"] = df2 if isinstance(df2, str) else str(df2)
         if extraction.get("n") is not None:
             payload["n"] = _int(extraction.get("n"), "n")
+    elif kind == "rng_match":
+        payload = canonical_rng(extraction)
     elif kind == "not_applicable":
         reason = extraction.get("reason")
         payload = {

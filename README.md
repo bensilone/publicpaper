@@ -153,6 +153,15 @@ rule that unconfirmed submissions are absent from the public JSON and HTML.
 - **P-values.** Two-tailed t, z, and r; one-tailed F and chi-square. The
   statistic's rounding bin is compared with the reported p. A disagreement
   that also crosses 0.05 is `significance_threshold_mismatch`.
+- **Seeded generators (`rng_match`).** A column, figure series, or public
+  supplementary file of at least 8 values is compared with cached streams
+  from NumPy, Python `random`, R, MATLAB, Stata, Excel, and VBA. A hit is
+  an affine fit within the printed precision. If the paper says the values
+  were simulated or jittered, the label is `rng_match_disclosed` (consistent).
+  Otherwise it is `rng_match_undisclosed` (flagged for review). The public
+  sentence names the generator and the seed.
+  Generator code and the 1,105-seed list are vendored from rngdetect
+  (Apache-2.0); see `publicpapers/checks/rng/NOTICE`.
 - **References.** The DOI or title is resolved through Crossref, with OpenAlex
   as a fallback. Title, family names, and year are compared. Retraction comes
   from Crossref `update-to` / title / relation fields and, when configured,

@@ -19,14 +19,18 @@
   <p><a href="https://doi.org/{{ result.doi }}">doi.org</a></p>
   {% for finding in result.findings %}
   <section class="finding">
-    {% if finding.label == "consistent" %}
-    <p class="chip chip-consistent">Consistent</p>
-    {% else %}
+    {% if is_flag(finding.label) %}
     <p class="chip chip-flagged">Flagged for review</p>
+    {% if finding.label != "rng_match_undisclosed" %}
     <p class="chip-note">Inconsistent with printed values</p>
     {% endif %}
+    {% elif finding.label == "no_match" %}
+    <p class="chip chip-consistent">No seeded generator match</p>
+    {% else %}
+    <p class="chip chip-consistent">Consistent</p>
+    {% endif %}
     <h2>{{ finding.label_text }}</h2>
-    <p>{{ label_detail.get(finding.label, "") }}</p>
+    <p>{{ (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
     <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
     {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
     <dl>

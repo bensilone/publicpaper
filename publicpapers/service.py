@@ -372,8 +372,18 @@ def _open_lease(session: Session, contributor: Contributor, now: datetime) -> Le
         select(Lease).where(
             Lease.contributor_id == contributor.id,
             Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
             Lease.expires_at > now,
         )
+    )
+
+
+def _recently_released_item_ids(contributor: Contributor, settings: Settings, now: datetime):
+    """Items this account just released. They are not offered again until the window passes."""
+    return select(Lease.item_id).where(
+        Lease.contributor_id == contributor.id,
+        Lease.released_at.is_not(None),
+        Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
     )
 
 
@@ -381,12 +391,13 @@ def _submitted_ids(session: Session, contributor: Contributor):
     return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
 
 
-def _hidden_remaining(session: Session, contributor: Contributor) -> list[Item]:
+def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
     return list(
         session.scalars(
             select(Item).where(
                 Item.is_hidden_test.is_(True),
                 Item.id.not_in(_submitted_ids(session, contributor)),
+                Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
             )
         )
     )
@@ -400,6 +411,7 @@ def _active_leases(session: Session, item_id: str, now: datetime) -> int:
             .where(
                 Lease.item_id == item_id,
                 Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
                 Lease.expires_at > now,
             )
         )
@@ -416,6 +428,7 @@ def _eligible_items(session: Session, contributor: Contributor, settings: Settin
             Item.is_hidden_test.is_(False),
             Item.confirmed_at.is_(None),
             Item.id.not_in(_submitted_ids(session, contributor)),
+            Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
         )
     )
     fields = list(contributor.fields or [])
@@ -441,7 +454,8 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
             "id": item.id,
             "kind": item.kind,
             "field": None if paper is None or not paper.public else paper.field,
-            "year": None if paper is None or not paper.public else paper.year,
+            # The paper that contains this snippet, not the year printed inside a reference.
+            "citing_paper_year": None if paper is None or not paper.public else paper.year,
             "text": item.text,
         },
     }
@@ -459,7 +473,7 @@ def assign_item(
         if item is None:
             raise ApiError(404, "no_items")
         return existing, item
-    hidden = _hidden_remaining(session, contributor)
+    hidden = _hidden_remaining(session, contributor, settings, now)
     choice: Item | None = None
     if contributor.test_total < settings.calibration_tests and hidden:
         choice = random.choice(hidden)
@@ -481,6 +495,38 @@ def assign_item(
     session.add(lease)
     session.flush()
     return lease, choice
+
+
+_RELEASE_REASONS = {"skip", "cannot_process"}
+
+
+def release_lease(
+    session: Session,
+    contributor: Contributor,
+    lease_id: str,
+    reason: str | None,
+) -> dict:
+    """End a lease without a submission so the next assignment can be a different item."""
+    if reason is not None and reason not in _RELEASE_REASONS:
+        raise ApiError(
+            422,
+            "bad_release_reason",
+            "reason must be skip or cannot_process, or omitted.",
+        )
+    lease = session.get(Lease, lease_id)
+    if lease is None or lease.contributor_id != contributor.id:
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if lease.submitted_at is not None:
+        raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
+    if lease.released_at is not None:
+        raise ApiError(409, "lease_already_released", "This lease was already released.")
+    now = utcnow()
+    if as_utc(lease.expires_at) <= now:
+        raise ApiError(409, "lease_expired", "This lease has expired.")
+    lease.released_at = now
+    lease.release_reason = reason
+    session.flush()
+    return {"released": True, "lease_id": lease.id, "reason": reason}
 
 
 def _record_cluster(
@@ -521,12 +567,21 @@ def zeroed_contributor_ids(
     settings: Settings,
     now: datetime,
 ) -> set[str]:
-    rows = session.scalars(
-        select(Contributor)
-        .join(Submission, Submission.contributor_id == Contributor.id)
-        .join(Item, Item.id == Submission.item_id)
-        .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
-        .distinct()
+    # Distinct on the id only. Selecting the contributor row would include
+    # contributors.fields, and Postgres json has no equality operator.
+    contributor_ids = list(
+        session.scalars(
+            select(Contributor.id)
+            .join(Submission, Submission.contributor_id == Contributor.id)
+            .join(Item, Item.id == Submission.item_id)
+            .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+            .distinct()
+        )
+    )
+    rows = (
+        session.scalars(select(Contributor).where(Contributor.id.in_(contributor_ids))).all()
+        if contributor_ids
+        else []
     )
     people_by_id: dict[str, Person] = {}
     for contributor in rows:
@@ -1037,24 +1092,38 @@ def recent_confirmed(session: Session, limit: int = 20) -> list[dict]:
 
 def leaderboard_rows(session: Session, limit: int = 100) -> list[dict]:
     counted = func.count(Submission.id)
+    # Group the scalar columns only. contributors.fields is JSON and must not
+    # be part of GROUP BY or SELECT DISTINCT.
     rows = session.execute(
-        select(Contributor, counted)
+        select(
+            Contributor.github_login,
+            Contributor.github_created_at,
+            Contributor.test_total,
+            Contributor.test_correct,
+            counted,
+        )
         .join(Submission, Submission.contributor_id == Contributor.id)
         .where(Submission.in_confirmed_result.is_(True))
-        .group_by(Contributor.id)
+        .group_by(
+            Contributor.id,
+            Contributor.github_login,
+            Contributor.github_created_at,
+            Contributor.test_total,
+            Contributor.test_correct,
+        )
         .order_by(counted.desc(), Contributor.github_login)
         .limit(limit)
     ).all()
     result = []
-    for contributor, count in rows:
+    for login, github_created_at, test_total, test_correct, count in rows:
         accuracy = None
-        if contributor.test_total >= 3:
-            accuracy = round(contributor.test_correct / contributor.test_total, 4)
+        if test_total >= 3:
+            accuracy = round(test_correct / test_total, 4)
         result.append(
             {
-                "login": contributor.github_login,
+                "login": login,
                 "confirmed_checks": int(count),
-                "github_since": as_utc(contributor.github_created_at).year,
+                "github_since": as_utc(github_created_at).year,
                 "test_accuracy": accuracy,
             }
         )

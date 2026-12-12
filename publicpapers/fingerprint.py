@@ -7,7 +7,7 @@ import json
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import canon_decimal
-from publicpapers.checks.references import coerce_year, family_name, norm_doi, norm_title
+from publicpapers.checks.references import canonical_author, coerce_year, norm_doi, norm_title
 from publicpapers.checks.runner import infer_check
 
 
@@ -64,7 +64,7 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
         authors = extraction.get("authors") or []
         if not isinstance(authors, list):
             raise ExtractionError("incomplete")
-        families = sorted({family_name(author) for author in authors if isinstance(author, str)})
+        families = sorted({canonical_author(author) for author in authors if isinstance(author, str)})
         families = [name for name in families if name]
         payload = {
             "check": "reference",

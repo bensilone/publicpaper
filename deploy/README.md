@@ -10,6 +10,15 @@ Run jobs (`publicpapers-intake`, `publicpapers-consensus`). Postgres is Cloud
 SQL. Snapshots and private logs are objects in one private Cloud Storage
 bucket. Dev auth is set to off. The public origin is `https://publicpapers.io`.
 
+## Existing databases
+
+Booting this revision runs an idempotent upgrade. No manual SQL is required
+when the new Cloud Run revision starts. The upgrade rewrites Postgres `json`
+columns to `jsonb`, and adds `leases.released_at` and `leases.release_reason`
+when those columns are missing. There is no new required environment variable
+and no data reload. Do not drop the database. SQLite development databases
+created by this revision already have the new lease columns.
+
 ## Before either path
 
 1. Create a GCP project and a billing account. Note the project id.

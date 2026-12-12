@@ -60,6 +60,52 @@ def test_unresolved_and_retracted():
     assert evidence["retracted"] is True
 
 
+def test_author_forms_normalize_to_surname_plus_initial():
+    from publicpapers.checks.references import canonical_author
+    from publicpapers.fingerprint import fingerprint
+
+    forms = ["Cavender-Bares J", "J. Cavender-Bares", "Jeannine Cavender-Bares"]
+    assert {canonical_author(name) for name in forms} == {"cavender-bares j"}
+    label, evidence = reference_result(
+        _extraction(authors=["Cavender-Bares J"]),
+        _work(authors=["Jeannine Cavender-Bares"]),
+    )
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
+    label, _ = reference_result(
+        _extraction(authors=["J. Cavender-Bares"]),
+        _work(authors=["Cavender-Bares, Jeannine"]),
+    )
+    assert label == CONSISTENT
+    digests = [
+        fingerprint(
+            {
+                "check": "reference",
+                "title": "Sleep and serotonin in healthy adults",
+                "authors": [name],
+                "year": 2014,
+                "doi": "10.5555/sleep",
+            },
+            "reference",
+        )
+        for name in forms
+    ]
+    assert len(set(digests)) == 1
+
+
+def test_printed_year_is_the_cited_work_year():
+    label, evidence = reference_result(_extraction(year=2006), _work(year=2006))
+    assert label == CONSISTENT
+    assert evidence["printed_year"] == 2006
+    assert evidence["cited_work_year"] == 2006
+    # A later citing paper does not enter this function. Sending that year
+    # instead of the year printed in the reference is a mismatch.
+    label, evidence = reference_result(_extraction(year=2019), _work(year=2006))
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["cited_work_year"] == 2006
+    assert evidence["printed_year"] == 2019
+
+
 def test_et_al_accepts_a_prefix_of_the_author_list():
     label, _ = reference_result(
         _extraction(authors=["Doe J", "et al."]),

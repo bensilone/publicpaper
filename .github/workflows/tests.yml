@@ -1,0 +1,42 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  sqlite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: PYTHONPATH=. python -m pytest
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: publicpapers
+          POSTGRES_PASSWORD: publicpapers
+          POSTGRES_DB: publicpapers
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U publicpapers -d publicpapers"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: PYTHONPATH=. python -m pytest
+        env:
+          PUBLICPAPERS_TEST_DATABASE_URL: postgresql+psycopg://publicpapers:publicpapers@localhost:5432/publicpapers

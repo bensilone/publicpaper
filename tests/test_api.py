@@ -110,6 +110,193 @@ def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: s
     return response
 
 
+def test_real_item_submission_recomputes(client):
+    """A non-calibration submission must survive the distinct-contributor query.
+
+    That query is what returned 500 on Postgres when it selected a JSON column.
+    """
+    item_ids = add_paper(
+        client,
+        doi="10.1/recompute",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )
+    make_user(client, "recompute-bot")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("recompute-bot"),
+        json={"fields": ["biology"], "recency": "any"},
+    )
+    assigned = client.post("/api/assignments", headers=auth("recompute-bot"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert body["item"]["id"] == item_ids[0]
+    assert body["item"]["citing_paper_year"] == 2019
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, body["item"]["id"])
+        assert item.is_hidden_test is False
+    finally:
+        session.close()
+    submitted = client.post(
+        "/api/submissions",
+        headers=auth("recompute-bot"),
+        json={
+            "lease_id": body["lease_id"],
+            "model": "test-model",
+            "quote": "mean score of 5.20 (N = 10)",
+            "extraction": {"check": "grim", "mean": "5.20", "n": 10},
+            "label": "consistent",
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+    session = client.app.state.Session()
+    try:
+        stored = session.scalar(select(Submission).where(Submission.item_id == item_ids[0]))
+        assert stored is not None
+        assert stored.server_label == "consistent"
+    finally:
+        session.close()
+
+
+def test_release_skips_the_item_for_this_account(client):
+    item_ids = add_paper(
+        client,
+        doi="10.1/release",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_BAD)],
+    )
+    make_user(client, "releaser")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("releaser"),
+        json={"fields": ["biology"], "recency": "any"},
+    )
+    first = client.post("/api/assignments", headers=auth("releaser"), json={})
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    released = client.post(
+        f"/api/assignments/{first_body['lease_id']}/release",
+        headers=auth("releaser"),
+        json={"reason": "skip"},
+    )
+    assert released.status_code == 200, released.text
+    assert released.json()["reason"] == "skip"
+    second = client.post("/api/assignments", headers=auth("releaser"), json={})
+    assert second.status_code == 200, second.text
+    assert second.json()["item"]["id"] != first_body["item"]["id"]
+    assert set(item_ids) == {first_body["item"]["id"], second.json()["item"]["id"]}
+    again = client.post(
+        f"/api/assignments/{first_body['lease_id']}/release",
+        headers=auth("releaser"),
+        json={},
+    )
+    assert again.status_code == 409
+    bad = client.post(
+        f"/api/assignments/{second.json()['lease_id']}/release",
+        headers=auth("releaser"),
+        json={"reason": "nope"},
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"] == "bad_release_reason"
+    empty = client.post(
+        f"/api/assignments/{second.json()['lease_id']}/release",
+        headers=auth("releaser"),
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["reason"] is None
+    blocked = client.post("/api/assignments", headers=auth("releaser"), json={})
+    assert blocked.status_code == 404
+    assert blocked.json()["error"] == "no_items"
+
+
+def test_unhandled_errors_return_json(client, monkeypatch):
+    def boom(_session, now=None):
+        raise RuntimeError("secret database detail")
+
+    monkeypatch.setattr("publicpapers.app.public_stats", boom)
+    # Starlette sends the handler body, then re-raises so servers can log it.
+    # The flag lives on the transport created with the client, so use a client
+    # that was built with it off. The app is already started by the fixture.
+    from fastapi.testclient import TestClient
+
+    quiet = TestClient(client.app, raise_server_exceptions=False)
+    response = quiet.get("/api/stats")
+    assert response.status_code == 500
+    body = response.json()
+    assert set(body) == {"error", "trace_id"}
+    assert body["error"] == "internal_error"
+    assert body["trace_id"]
+    assert "secret" not in response.text
+    assert "Internal Server Error" not in response.text
+    missing = client.get("/api/me")
+    assert missing.status_code == 401
+    assert missing.json()["error"] == "token_missing"
+
+
+def test_join_documents_release_year_authors_and_hidden_tests(client):
+    text = client.get("/join.txt").text
+    assert "citing_paper_year" in text
+    assert "extraction.year" in text
+    assert "not_applicable" in text
+    assert "Cavender-Bares J" in text
+    assert "Jeannine Cavender-Bares" in text
+    assert "test_accuracy" in text
+    assert "hidden test" in text
+    assert "/release" in text
+    assert "cannot_process" in text
+
+
+def test_postgres_json_upgrade_is_idempotent(client):
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    from publicpapers.db import upgrade_schema
+
+    with engine.begin() as conn:
+        kind = conn.execute(
+            text(
+                """
+                SELECT data_type FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'contributors'
+                  AND column_name = 'fields'
+                """
+            )
+        ).scalar()
+        assert kind == "jsonb"
+        conn.execute(text("ALTER TABLE contributors ALTER COLUMN fields TYPE json USING fields::json"))
+        conn.execute(text("ALTER TABLE leases DROP COLUMN released_at"))
+        conn.execute(text("ALTER TABLE leases DROP COLUMN release_reason"))
+    upgrade_schema(engine)
+    upgrade_schema(engine)
+    with engine.connect() as conn:
+        kind = conn.execute(
+            text(
+                """
+                SELECT data_type FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'contributors'
+                  AND column_name = 'fields'
+                """
+            )
+        ).scalar()
+        assert kind == "jsonb"
+        names = {
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'leases'
+                    """
+                )
+            )
+        }
+        assert "released_at" in names
+        assert "release_reason" in names
+
+
 def test_health_join_and_empty_public_pages(client):
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/healthz").status_code == 404
@@ -148,7 +335,8 @@ def test_assignment_is_random_within_preferences_and_hides_answers(client):
     assert assigned.status_code == 200, assigned.text
     body = assigned.json()
     assert set(body) == {"lease_id", "expires_at", "item"}
-    assert set(body["item"]) == {"id", "kind", "field", "year", "text"}
+    assert set(body["item"]) == {"id", "kind", "field", "citing_paper_year", "text"}
+    assert body["item"]["citing_paper_year"] == 2019
     assert body["item"]["field"] == "biology"
     assert body["item"]["text"] == MEAN_OK
     assert "answer" not in assigned.text

@@ -118,6 +118,17 @@ python -m pip install -r requirements-dev.txt
 PYTHONPATH=. python -m pytest
 ```
 
+The default suite uses SQLite. The same tests run against Postgres when
+`PUBLICPAPERS_TEST_DATABASE_URL` is set. Use a database other than the one
+`docker compose up` uses for the app (`publicpapers`). The helper creates
+`publicpapers_test` and runs pytest:
+
+```bash
+sh scripts/test_postgres.sh
+```
+
+GitHub Actions runs both jobs: SQLite, and Postgres 16 as a service container.
+
 The suite covers GRIM, GRIMMER (including an exhaustive check of the integer
 search on a small bound), p-value recomputation against published critical
 values, reference matching, consensus thresholds, cluster weighting, and the

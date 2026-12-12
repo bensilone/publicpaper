@@ -268,6 +268,79 @@ def test_csv_and_float_file_confirm_the_column():
     assert values_in_payload(b"\x00\x00" + raw, "VO2", values)
 
 
+def test_no_match_counts_as_a_touch(client):
+    from publicpapers.models import Submission
+    from publicpapers.service import invalidate_public_stats, public_stats
+    from sqlalchemy import select
+
+    raws = _printed(np.sqrt(np.arange(2, 14)), 3)
+    text = "Table 4. Length " + " ".join(raws)
+    item_ids = add_paper(client, doi="10.9/rng-none", field="biology", texts=[("table", text)])
+    make_user(client, "rng-none")
+    invalidate_public_stats()
+    session = client.app.state.Session()
+    try:
+        before = public_stats(session, cache_seconds=60)
+    finally:
+        session.close()
+    use_seeds(SEEDS, LENGTH)
+    try:
+        submitted = lease_and_submit(
+            client,
+            "rng-none",
+            item_ids[0],
+            {
+                "check": "rng_match",
+                "source": "table",
+                "location": "Table 4",
+                "column": "Length",
+                "values": raws,
+                "disclosed": False,
+            },
+            text,
+            label="no_match",
+        )
+        assert submitted.status_code == 200, submitted.text
+    finally:
+        reset_catalog()
+    session = client.app.state.Session()
+    try:
+        stored = session.scalar(select(Submission).where(Submission.item_id == item_ids[0]))
+        assert stored.server_label == "no_match"
+        after = public_stats(session, cache_seconds=60)
+    finally:
+        session.close()
+    assert after["items_checked"] == before["items_checked"] + 1
+    assert after["touches"] == before["touches"] + 1
+    assert after["touches_24h"] == before["touches_24h"] + 1
+
+
+def test_column_missing_from_the_quote_has_its_own_code(client):
+    raws = ["1.10", "1.20", "1.30", "1.40", "1.50", "1.60", "1.70", "1.80"]
+    numbers = " ".join(raws)
+    text = f"Table 2. {numbers} measured VO2"
+    quote = f"Table 2. {numbers}"
+    item_ids = add_paper(client, doi="10.9/rng-col", field="biology", texts=[("table", text)])
+    make_user(client, "rng-col")
+    submitted = lease_and_submit(
+        client,
+        "rng-col",
+        item_ids[0],
+        {
+            "check": "rng_match",
+            "source": "table",
+            "location": "Table 2",
+            "column": "VO2",
+            "values": raws,
+            "disclosed": False,
+        },
+        quote,
+        label="no_match",
+    )
+    assert submitted.status_code == 422
+    assert submitted.json()["error"] == "column_not_in_quote"
+
+
 def test_file_url_must_be_public_https():
     with pytest.raises(Exception) as http_error:
         fetch_public_url("http://example.com/data.csv")

@@ -1074,8 +1074,10 @@ def accept_submission(
                 continue
             seen.add(other.id)
             recompute_item(session, storage, other, settings, now)
+        invalidate_public_stats()
         return submission
     recompute_item(session, storage, item, settings, now)
+    invalidate_public_stats()
     return submission
 
 
@@ -1108,9 +1110,13 @@ def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
     return {"page": page, "limit": limit, "total": total, "papers": papers}
 
 
+# After norm_doi: 10.<digits>/<suffix>. Short test DOIs such as 10.2/clean still match.
+_DOI_SYNTAX = re.compile(r"^10\.\d+/\S+$")
+
+
 def public_paper(session: Session, doi: str) -> dict:
     needle = norm_doi(doi)
-    if not needle:
+    if not needle or not _DOI_SYNTAX.match(needle):
         raise ApiError(
             422,
             "bad_doi",
@@ -1239,6 +1245,14 @@ def void_invalid_submissions(session: Session, storage: Storage, settings: Setti
     return voided
 
 
+def invalidate_public_stats() -> None:
+    """Drop the cached counts so the next read includes a submission just stored."""
+    global _stats_cached_at, _stats_cached
+    with _stats_lock:
+        _stats_cached = None
+        _stats_cached_at = None
+
+
 def public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
     global _stats_cached_at, _stats_cached
     if cache_seconds > 0:
@@ -1258,10 +1272,11 @@ def public_stats(session: Session, *, now: datetime | None = None, cache_seconds
 def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
     """Counts only. Confirmed findings are those on papers that are already public.
 
-    An item is checked once it has any submission. A paper is unchecked until
-    then, in progress after a submission, and confirmed when every item has
-    cleared its bar. Nothing here is a quote, an extraction, or a label from
-    work that is still open.
+    An item is checked once it has any submission. The label does not matter:
+    a seeded-generator no_match counts the same as a GRIM result. A paper is
+    unchecked until then, in progress after a submission, and confirmed when
+    every item has cleared its bar. Nothing here is a quote, an extraction, or
+    a label from work that is still open.
     """
     now = now or utcnow()
     day_ago = now - timedelta(hours=24)
@@ -1574,7 +1589,8 @@ def _recent_findings(
     if status is not None and status not in {"consistent", "flagged"}:
         raise ApiError(422, "bad_filter", "status is consistent or flagged.")
     if kind is not None and kind not in _FINDING_KIND_VALUES:
-        raise ApiError(422, "bad_filter", "kind is grim, grimmer, pvalue, or reference.")
+        names = ", ".join(name for name, _label in FINDING_KINDS)
+        raise ApiError(422, "bad_filter", f"kind is {names}.")
     clauses = _finding_clauses(status, kind)
     total = int(
         session.scalar(

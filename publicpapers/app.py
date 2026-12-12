@@ -263,8 +263,28 @@ def create_app(settings: Settings) -> FastAPI:
         return public_stats(session, cache_seconds=settings.stats_cache_seconds)
 
     @app.get("/api/findings/recent")
-    def api_findings_recent(session: Session = Depends(db_session)):
-        return recent_findings(session, limit=10, cache_seconds=settings.stats_cache_seconds)
+    def api_findings_recent(
+        page: int = 1,
+        limit: int = 10,
+        status: str | None = None,
+        kind: str | None = None,
+        session: Session = Depends(db_session),
+    ):
+        if status == "":
+            status = None
+        if kind == "":
+            kind = None
+        # The unfiltered first page may be cached. A filter, another page, or a
+        # bad value is checked against the database, or rejected with 422.
+        cached = page == 1 and limit == 10 and status is None and kind is None
+        return recent_findings(
+            session,
+            page=page,
+            limit=limit,
+            status=status,
+            kind=kind,
+            cache_seconds=settings.stats_cache_seconds if cached else 0,
+        )
 
     @app.get("/findings", response_class=HTMLResponse)
     def findings_page(

@@ -288,6 +288,12 @@ def test_confirmed_paper_list_hides_unconfirmed_rows(client):
     assert blank.json()["error"] == "bad_doi"
     assert "omit doi" in blank.json()["message"]
 
+    malformed = client.get("/api/papers", params={"doi": "not-a-doi"})
+    assert malformed.status_code == 422
+    assert malformed.json()["error"] == "bad_doi"
+    syntactic = client.get("/api/papers", params={"doi": "10.2/clean"})
+    assert syntactic.status_code == 200
+
 
 def test_client_script_is_served_and_linked(client):
     script = client.get("/client.py")

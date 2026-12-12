@@ -14,10 +14,11 @@ bucket. Dev auth is set to off. The public origin is `https://publicpapers.io`.
 
 Booting this revision runs an idempotent upgrade. No manual SQL is required
 when the new Cloud Run revision starts. The upgrade rewrites Postgres `json`
-columns to `jsonb`, and adds `leases.released_at` and `leases.release_reason`
-when those columns are missing. There is no new required environment variable
-and no data reload. Do not drop the database. SQLite development databases
-created by this revision already have the new lease columns.
+columns to `jsonb`, and adds any of these columns that are missing:
+`leases.released_at`, `leases.release_reason`, and `contributors.kinds`
+(jsonb, default `[]`, meaning every item kind). There is no new required
+environment variable and no data reload. Do not drop the database. SQLite
+development databases created by this revision already have the columns.
 
 ## Before either path
 

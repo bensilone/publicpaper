@@ -113,6 +113,7 @@ def main() -> int:
     preferences = sub.add_parser("preferences")
     preferences.add_argument("--fields", nargs="+", required=True)
     preferences.add_argument("--recency", default="any")
+    preferences.add_argument("--kinds", nargs="+", default=None)
     sub.add_parser("login")
     sub.add_parser("whoami")
     sub.add_parser("assign")
@@ -135,7 +136,7 @@ def main() -> int:
             args.token,
             "PUT",
             "/api/me/preferences",
-            {"fields": args.fields, "recency": args.recency},
+            {"fields": args.fields, "recency": args.recency, **({"kinds": args.kinds} if args.kinds else {})},
         )
         print(json.dumps(body, indent=2))
         return 0

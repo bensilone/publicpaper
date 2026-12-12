@@ -62,6 +62,37 @@ def is_statistic_sentence(sentence: str) -> bool:
     return any(pattern.search(sentence) for pattern in _STAT_PATTERNS)
 
 
+_YEAR_IN_CITATION = re.compile(r"\b(?:1[6-9]\d{2}|20\d{2})\b")
+_URL_IN_CITATION = re.compile(r"https?://\S+|www\.\S+", re.I)
+_DOI_IN_CITATION = re.compile(r"\b(?:doi:\s*)?10\.\d{4,9}/\S+", re.I)
+_ACCESSION_IN_CITATION = re.compile(
+    r"\[?\s*(?:EMBL|GenBank|GEO|SRA|PDB|UniProt|RefSeq|ArrayExpress|ENA|ENA:|"
+    r"DDBJ|BioProject|BioSample|SRR|ERR|DRR|SRP|ERP|DRP|GSE|GSM|GPL|"
+    r"PRJ[NED]|SAM[NED])[:\s]*[A-Z]*\d+\b\]?",
+    re.I,
+)
+
+
+def reference_is_assignable(text: str) -> bool:
+    """Keep a citation a bot can check. Skip a bare accession or a bare URL.
+
+    A truncated citation that still prints names and a year stays. The bot
+    releases it when the title itself was cut off. An accession such as
+    EMBL:SRP017681, or a snippet that is only a URL, has no title to quote.
+    """
+    cleaned = norm_ws(text)
+    if len(cleaned) < 30:
+        return False
+    remainder = _URL_IN_CITATION.sub(" ", cleaned)
+    remainder = _DOI_IN_CITATION.sub(" ", remainder)
+    remainder = _ACCESSION_IN_CITATION.sub(" ", remainder)
+    remainder = re.sub(r"\[[^\]]{0,80}\]", " ", remainder)
+    words = re.findall(r"[A-Za-z][A-Za-z'-]{1,}", remainder)
+    if _YEAR_IN_CITATION.search(cleaned) and len(words) >= 3:
+        return True
+    return len(words) >= 6
+
+
 def sentences(text: str) -> list[str]:
     compact = norm_ws(text)
     if not compact:
@@ -248,7 +279,7 @@ def parse_jats(xml: bytes) -> ParsedPaper:
                 seen.add(text)
         elif name == "ref":
             text = _text(element)
-            if len(text) >= 30 and text not in seen:
+            if text not in seen and reference_is_assignable(text):
                 paper.items.append(ParsedItem("reference", text))
                 seen.add(text)
     return paper

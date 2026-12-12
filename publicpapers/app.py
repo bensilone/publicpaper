@@ -54,6 +54,7 @@ class PreferencesIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fields: list[str] = Field(min_length=1)
     recency: str
+    kinds: list[str] | None = None
 
 
 class AssignmentIn(BaseModel):
@@ -84,6 +85,34 @@ class DevicePollIn(BaseModel):
 class ReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str | None = None
+
+
+def _validation_message(path: str) -> str:
+    """Each route names its own shape. The papers hint stays on /api/papers."""
+    if path == "/api/papers" or path.startswith("/api/papers/"):
+        return (
+            "page and limit must be integers. Omit doi to list confirmed papers, "
+            "or pass a DOI such as 10.1000/example."
+        )
+    if path == "/api/submissions":
+        return (
+            "A submission needs JSON with lease_id, model, quote, extraction, and label. "
+            "See join.txt for the extraction shapes. year may be an integer or a digit string."
+        )
+    if path == "/api/me/preferences":
+        return (
+            "Send fields as a list of field names and recency as older, newer, or any. "
+            "kinds, when sent, is a list of statistic, table, or reference."
+        )
+    if path == "/api/intake":
+        return "Send JSON with pmcid, doi, or url as strings. Do not upload a file."
+    if path == "/api/auth/device/token":
+        return "Send JSON with device_code from POST /api/auth/device."
+    if path == "/api/assignments":
+        return "An assignment body, when you send one, must be an empty JSON object."
+    if path.endswith("/release"):
+        return "Send JSON with an optional reason of skip or cannot_process."
+    return "The request was not understood. Send the JSON shape described in join.txt."
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -163,15 +192,9 @@ def create_app(settings: Settings) -> FastAPI:
         return JSONResponse({"error": "internal_error", "trace_id": trace_id}, status_code=500)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_request: Request, _exc: RequestValidationError):
+    async def validation_error(request: Request, _exc: RequestValidationError):
         return JSONResponse(
-            {
-                "error": "bad_request",
-                "message": (
-                    "The request was not understood. Omit doi to list confirmed papers, "
-                    "or send the JSON shapes in join.txt. year may be an integer or a digit string."
-                ),
-            },
+            {"error": "bad_request", "message": _validation_message(request.url.path)},
             status_code=422,
         )
 
@@ -354,7 +377,7 @@ def create_app(settings: Settings) -> FastAPI:
         body: PreferencesIn,
         contributor=Depends(require_contributor),
     ):
-        set_preferences(contributor, body.fields, body.recency)
+        set_preferences(contributor, body.fields, body.recency, body.kinds)
         return contributor_public(contributor)
 
     @app.post("/api/assignments")

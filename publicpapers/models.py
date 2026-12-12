@@ -35,6 +35,8 @@ class Contributor(Base):
     github_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fields: Mapped[list] = mapped_column(JSONValue, default=list)
+    # Empty means every kind. A non-empty list limits ordinary assignments.
+    kinds: Mapped[list] = mapped_column(JSONValue, default=list)
     recency: Mapped[str] = mapped_column(String(16), default="any")
     # Unused. Reserved so a later payout experiment does not need a migration
     # to add the column. No route reads or writes it.

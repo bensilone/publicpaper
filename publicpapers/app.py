@@ -35,11 +35,14 @@ from publicpapers.service import (
     contributor_public,
     ensure_hidden_tests,
     ingest_identifier,
+    FINDING_KINDS,
     leaderboard_rows,
     list_confirmed_papers,
+    parse_leaderboard_window,
     public_paper,
     public_stats,
     recent_confirmed,
+    recent_findings,
     release_lease,
     retire_uncheckable_references,
     void_invalid_submissions,
@@ -236,6 +239,8 @@ def create_app(settings: Settings) -> FastAPI:
     def home(request: Request, session: Session = Depends(db_session)):
         papers = recent_confirmed(session)
         stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
+        findings = recent_findings(session, limit=10, cache_seconds=settings.stats_cache_seconds)
+        leaders = leaderboard_rows(session, limit=10)
         base = settings.public_base_url.rstrip("/")
         return templates.TemplateResponse(
             request,
@@ -243,6 +248,8 @@ def create_app(settings: Settings) -> FastAPI:
             {
                 "papers": papers,
                 "stats": stats,
+                "findings": findings["findings"],
+                "leaders": leaders,
                 "fields": FIELDS,
                 "agent_prompt": agent_prompt(base),
                 "public_base_url": base,
@@ -255,12 +262,58 @@ def create_app(settings: Settings) -> FastAPI:
     def api_stats(session: Session = Depends(db_session)):
         return public_stats(session, cache_seconds=settings.stats_cache_seconds)
 
+    @app.get("/api/findings/recent")
+    def api_findings_recent(session: Session = Depends(db_session)):
+        return recent_findings(session, limit=10, cache_seconds=settings.stats_cache_seconds)
+
+    @app.get("/findings", response_class=HTMLResponse)
+    def findings_page(
+        request: Request,
+        page: int = 1,
+        status: str = "",
+        kind: str = "",
+        session: Session = Depends(db_session),
+    ):
+        status = status if status in {"consistent", "flagged"} else ""
+        kind = kind if kind in {value for value, _label in FINDING_KINDS} else ""
+        if page < 1:
+            page = 1
+        payload = recent_findings(
+            session,
+            limit=20,
+            page=page,
+            status=status or None,
+            kind=kind or None,
+        )
+        return templates.TemplateResponse(
+            request,
+            "findings.html",
+            {
+                "findings": payload["findings"],
+                "page": payload["page"],
+                "limit": payload["limit"],
+                "total": payload["total"],
+                "status": status,
+                "kind": kind,
+                "kinds": FINDING_KINDS,
+                "page_count": max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"]),
+            },
+        )
+
     @app.get("/leaderboard", response_class=HTMLResponse)
-    def leaderboard_page(request: Request, session: Session = Depends(db_session)):
+    def leaderboard_page(
+        request: Request,
+        window: str = "all",
+        session: Session = Depends(db_session),
+    ):
+        try:
+            name, since = parse_leaderboard_window(window)
+        except ApiError:
+            name, since = "all", None
         return templates.TemplateResponse(
             request,
             "leaderboard.html",
-            {"rows": leaderboard_rows(session)},
+            {"rows": leaderboard_rows(session, since=since), "window": name},
         )
 
     @app.get("/lookup", response_class=HTMLResponse)
@@ -516,8 +569,9 @@ def create_app(settings: Settings) -> FastAPI:
         return public_paper(session, doi)
 
     @app.get("/api/leaderboard")
-    def api_leaderboard(session: Session = Depends(db_session)):
-        return {"contributors": leaderboard_rows(session)}
+    def api_leaderboard(window: str = "all", session: Session = Depends(db_session)):
+        name, since = parse_leaderboard_window(window)
+        return {"window": name, "contributors": leaderboard_rows(session, since=since)}
 
     return app
 

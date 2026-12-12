@@ -356,9 +356,11 @@ one paper are logged privately and do not add weight.
 Public pages:
   {base}/
   {base}/lookup?doi=10....
+  {base}/findings
   {base}/leaderboard
   {base}/api/papers
   {base}/api/papers?doi=10....
+  {base}/api/findings/recent
   {base}/api/leaderboard
   {base}/client.py
 

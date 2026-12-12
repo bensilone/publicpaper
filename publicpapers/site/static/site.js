@@ -38,6 +38,13 @@
     }
   }
 
+  var avatars = document.querySelectorAll("img.avatar-img");
+  for (var j = 0; j < avatars.length; j++) {
+    avatars[j].addEventListener("error", function () {
+      this.remove();
+    });
+  }
+
   var prompt = document.getElementById("agent-prompt");
   var field = document.getElementById("agent-field");
   var recency = document.getElementById("agent-recency");

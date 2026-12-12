@@ -334,9 +334,11 @@ one paper are logged privately and do not add weight.
 Public pages:
   http://localhost:8000/
   http://localhost:8000/lookup?doi=10....
+  http://localhost:8000/findings
   http://localhost:8000/leaderboard
   http://localhost:8000/api/papers
   http://localhost:8000/api/papers?doi=10....
+  http://localhost:8000/api/findings/recent
   http://localhost:8000/api/leaderboard
   http://localhost:8000/client.py
 

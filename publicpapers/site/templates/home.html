@@ -73,6 +73,60 @@
   </ul>
 </section>
 
+<div class="home-split">
+  <section aria-label="Recent findings">
+    <div class="section-head">
+      <h2>Recent findings</h2>
+      <a href="/findings">View all</a>
+    </div>
+    {% if findings %}
+    <ul class="paper-list">
+      {% for finding in findings %}
+      <li>{% include "finding_card.html" %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty">
+      <svg viewBox="0 0 80 64" aria-hidden="true">
+        <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <p>No confirmed findings yet.</p>
+      <p>A finding appears here after the paper has cleared the same bar as the paper page.</p>
+    </div>
+    {% endif %}
+  </section>
+  <section class="panel" aria-label="Leaderboard">
+    <div class="section-head">
+      <h2>Leaderboard</h2>
+      <a href="/leaderboard">View all</a>
+    </div>
+    <p class="muted">Confirmed touches, and the papers those touches helped confirm.</p>
+    {% if leaders %}
+    <ol class="board">
+      {% for row in leaders %}
+      <li>
+        <span class="rank">{{ loop.index }}</span>
+        {% include "avatar.html" %}
+        <a class="who-link" href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
+        <span class="board-counts">{{ row.confirmed_checks }} touch{% if row.confirmed_checks != 1 %}es{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <div class="empty">
+      <svg viewBox="0 0 80 64" aria-hidden="true">
+        <circle cx="28" cy="24" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="50" cy="26" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M14 48c1.5-8 7-12 14-12s12.5 4 14 12M40 48c1-6 5-9 10-9 4 0 7 2 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      <p>No confirmed touches yet.</p>
+    </div>
+    {% endif %}
+  </section>
+</div>
+
 <section class="terminal" id="agent" aria-label="Instructions for an agent">
   <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span> agent</div>
   <h2>Point your agent here</h2>

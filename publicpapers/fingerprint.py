@@ -13,13 +13,19 @@ from publicpapers.checks.runner import infer_check
 
 def _dec(value: object, field: str) -> str:
     if not isinstance(value, str):
-        raise ExtractionError(f"{field}_must_be_string")
+        raise ExtractionError(
+            f"{field}_must_be_string",
+            f"{field} must be a string such as \"5.20\".",
+        )
     return canon_decimal(value)
 
 
 def _int(value: object, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ExtractionError(f"{field}_must_be_int")
+        raise ExtractionError(
+            f"{field}_must_be_int",
+            f"{field} must be an integer.",
+        )
     return value
 
 
@@ -60,10 +66,19 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             payload["df2"] = df2 if isinstance(df2, str) else str(df2)
         if extraction.get("n") is not None:
             payload["n"] = _int(extraction.get("n"), "n")
+    elif kind == "not_applicable":
+        reason = extraction.get("reason")
+        payload = {
+            "check": "not_applicable",
+            "reason": reason.strip() if isinstance(reason, str) else "",
+        }
     elif kind == "reference":
         authors = extraction.get("authors") or []
         if not isinstance(authors, list):
-            raise ExtractionError("incomplete")
+            raise ExtractionError(
+                "incomplete",
+                "authors must be a list of name strings.",
+            )
         families = sorted({canonical_author(author) for author in authors if isinstance(author, str)})
         families = [name for name in families if name]
         payload = {
@@ -74,7 +89,10 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             "doi": norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else ""),
         }
     else:
-        raise ExtractionError("incomplete")
+        raise ExtractionError(
+            "incomplete",
+            "The extraction is incomplete, so it has no fingerprint. See join.txt.",
+        )
     return payload
 
 

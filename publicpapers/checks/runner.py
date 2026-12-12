@@ -9,13 +9,19 @@ from publicpapers.checks.pvalues import pvalue_result
 from publicpapers.checks.references import ResolvedWork, reference_result
 from publicpapers.labels import NOT_APPLICABLE
 
-_CHECKS = {"grim", "grimmer", "pvalue", "reference"}
+_CHECKS = {"grim", "grimmer", "pvalue", "reference", "not_applicable", "none"}
+_INCOMPLETE = (
+    "The extraction is incomplete. Send the grim, grimmer, pvalue, or reference "
+    "fields from join.txt, or {\"check\":\"not_applicable\",\"reason\":\"...\"} "
+    "when the snippet has nothing those checks can recompute."
+)
 
 
 def infer_check(extraction: dict, item_kind: str | None = None) -> str:
     named = extraction.get("check")
     if isinstance(named, str) and named.strip().lower() in _CHECKS:
-        return named.strip().lower()
+        kind = named.strip().lower()
+        return "not_applicable" if kind == "none" else kind
     if item_kind == "reference" or extraction.get("doi") or extraction.get("title"):
         return "reference"
     if extraction.get("test") or extraction.get("statistic") or extraction.get("p"):
@@ -24,7 +30,7 @@ def infer_check(extraction: dict, item_kind: str | None = None) -> str:
         return "grimmer"
     if extraction.get("mean"):
         return "grim"
-    raise ExtractionError("incomplete")
+    raise ExtractionError("incomplete", _INCOMPLETE)
 
 
 def run_check(
@@ -34,8 +40,15 @@ def run_check(
     work: ResolvedWork | None = None,
 ) -> tuple[str, dict]:
     if not isinstance(extraction, dict):
-        raise ExtractionError("incomplete")
+        raise ExtractionError("incomplete", _INCOMPLETE)
     kind = infer_check(extraction, item_kind)
+    if kind == "not_applicable":
+        reason = extraction.get("reason")
+        if reason is None:
+            reason = ""
+        if not isinstance(reason, str):
+            raise ExtractionError("bad_reason", "reason must be a string, or omit it.")
+        return NOT_APPLICABLE, {"check": "not_applicable", "reason": reason.strip() or "nothing_checkable"}
     if kind == "grim":
         return grim_result(extraction)
     if kind == "grimmer":

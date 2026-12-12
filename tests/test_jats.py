@@ -68,10 +68,16 @@ def test_id_only_and_url_only_references_are_not_items():
     accession = "[EMBL:SRP017681] [https://www.ebi.ac.uk/ena/browser/view/SRP017681]"
     url_only = "https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1234567"
     titled = "Jane Doe. Sleep and serotonin in healthy adults. 2014. doi:10.5555/sleep"
-    assert reference_is_assignable(truncated) is True
+    journal_page = [
+        "Cecic I, Korbelik M. Cancer Lett. 2002. p. 43. COI number [...]",
+        "Xie HY ... Small. 2005. p. 506",
+        "Masala O, Seshadri R. Annu. 2004. p. 41",
+    ]
+    assert reference_is_assignable(truncated) is False
     assert reference_is_assignable(accession) is False
     assert reference_is_assignable(url_only) is False
     assert reference_is_assignable(titled) is True
+    assert all(reference_is_assignable(text) is False for text in journal_page)
 
     xml = FIXTURE.replace(
         b"</ref-list>",
@@ -84,7 +90,7 @@ def test_id_only_and_url_only_references_are_not_items():
     paper = parse_jats(xml)
     references = [item.text for item in paper.items if item.kind == "reference"]
     assert any("10.5555/sleep" in text for text in references)
-    assert any("Wenner" in text for text in references)
+    assert not any("Wenner" in text for text in references)
     assert not any("SRP017681" in text for text in references)
 
 

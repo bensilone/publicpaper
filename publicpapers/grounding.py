@@ -96,8 +96,13 @@ def assert_grounded(extraction: dict, item_text: str, quote: str, item_kind: str
             "The quote was not found in the item text.",
         )
     if not isinstance(extraction, dict):
-        raise ExtractionError("incomplete")
+        raise ExtractionError(
+            "incomplete",
+            "The extraction must be a JSON object. See the shapes in join.txt.",
+        )
     kind = infer_check(extraction, item_kind)
+    if kind == "not_applicable":
+        return
     if kind == "reference":
         _require_in_quote(extraction.get("title"), quote, "title")
         _require_in_quote(extraction.get("year"), quote, "year")
@@ -120,4 +125,7 @@ def assert_grounded(extraction: dict, item_text: str, quote: str, item_kind: str
         _require_in_quote(extraction.get("df2"), quote, "df2")
         _require_in_quote(extraction.get("n"), quote, "n")
         return
-    raise ExtractionError("incomplete")
+    raise ExtractionError(
+        "incomplete",
+        "The extraction did not match grim, grimmer, pvalue, reference, or not_applicable.",
+    )

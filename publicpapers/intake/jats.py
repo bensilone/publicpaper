@@ -73,24 +73,37 @@ _ACCESSION_IN_CITATION = re.compile(
 )
 
 
-def reference_is_assignable(text: str) -> bool:
-    """Keep a citation a bot can check. Skip a bare accession or a bare URL.
+_PAGE_IN_CITATION = re.compile(r"\bpp?\.\s*\d+(?:\s*[-–—]\s*\d+)?", re.I)
+_NOISE_IN_CITATION = re.compile(r"\b(?:coi(?:\s+number)?|pmid|pmcid|pmc|doi|vol|et|al)\b", re.I)
+_AUTHOR_THEN_INITIALS = re.compile(r"\b[A-Z][A-Za-z'’-]{1,}\s+[A-Z]{1,4}\b")
+_INITIALS_THEN_AUTHOR = re.compile(r"\b[A-Z]{1,4}\.?\s+[A-Z][A-Za-z'’-]{1,}\b")
 
-    A truncated citation that still prints names and a year stays. The bot
-    releases it when the title itself was cut off. An accession such as
-    EMBL:SRP017681, or a snippet that is only a URL, has no title to quote.
-    """
-    cleaned = norm_ws(text)
-    if len(cleaned) < 30:
-        return False
-    remainder = _URL_IN_CITATION.sub(" ", cleaned)
+
+def reference_title_words(text: str) -> list[str]:
+    """Words that can be an article title, after authors, pages, and ids are removed."""
+    remainder = _URL_IN_CITATION.sub(" ", text)
     remainder = _DOI_IN_CITATION.sub(" ", remainder)
     remainder = _ACCESSION_IN_CITATION.sub(" ", remainder)
-    remainder = re.sub(r"\[[^\]]{0,80}\]", " ", remainder)
-    words = re.findall(r"[A-Za-z][A-Za-z'-]{1,}", remainder)
-    if _YEAR_IN_CITATION.search(cleaned) and len(words) >= 3:
-        return True
-    return len(words) >= 6
+    remainder = _PAGE_IN_CITATION.sub(" ", remainder)
+    remainder = _YEAR_IN_CITATION.sub(" ", remainder)
+    remainder = _NOISE_IN_CITATION.sub(" ", remainder)
+    remainder = re.sub(r"\[[^\]]*\]", " ", remainder)
+    remainder = remainder.replace("...", " ")
+    remainder = _AUTHOR_THEN_INITIALS.sub(" ", remainder)
+    remainder = _INITIALS_THEN_AUTHOR.sub(" ", remainder)
+    return re.findall(r"[A-Za-z][A-Za-z'-]{3,}", remainder)
+
+
+def reference_is_assignable(text: str) -> bool:
+    """Keep a citation whose printed title can be checked.
+
+    Skip a bare accession, a bare URL, and a stub that is only authors, a
+    journal, a year, and a page, such as "Masala O, Seshadri R. Annu. 2004. p. 41".
+    """
+    cleaned = norm_ws(text)
+    if len(cleaned) < 12:
+        return False
+    return len(reference_title_words(cleaned)) >= 3
 
 
 def sentences(text: str) -> list[str]:

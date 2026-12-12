@@ -719,6 +719,114 @@ def test_expired_lease_and_file_upload_are_refused(client):
     assert extra.status_code == 422
 
 
+def test_titleless_references_are_retired_unless_touched(client):
+    from sqlalchemy import inspect
+
+    from publicpapers.service import retire_uncheckable_references
+
+    bare, titled, touched = add_paper(
+        client,
+        doi="10.1/retire",
+        field="biology",
+        texts=[
+            ("reference", "Masala O, Seshadri R. Annu. 2004. p. 41"),
+            ("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014."),
+            ("reference", "Cecic I, Korbelik M. Cancer Lett. 2002. p. 43. COI number [...]"),
+        ],
+    )
+    make_user(client, "archivist")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "archivist"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=touched,
+            created_at=utcnow(),
+            expires_at=utcnow() + timedelta(minutes=30),
+        )
+        session.add(lease)
+        session.flush()
+        session.add(
+            Submission(
+                id=new_id(),
+                contributor_id=contributor.id,
+                item_id=touched,
+                lease_id=lease.id,
+                model="test-model",
+                quote="Cecic I, Korbelik M. Cancer Lett. 2002. p. 43.",
+                extraction={"check": "not_applicable", "reason": "already touched"},
+                bot_label="not_applicable",
+                server_label="not_applicable",
+                server_evidence={},
+                fingerprint="touched",
+                created_at=utcnow(),
+            )
+        )
+        session.commit()
+        first = retire_uncheckable_references(session)
+        session.commit()
+        assert first == 1
+        assert session.get(Item, bare).retired_at is not None
+        assert session.get(Item, titled).retired_at is None
+        assert session.get(Item, touched).retired_at is None
+        assert retire_uncheckable_references(session) == 0
+        item_indexes = {row["name"] for row in inspect(client.app.state.engine).get_indexes("items")}
+        lease_indexes = {row["name"] for row in inspect(client.app.state.engine).get_indexes("leases")}
+        assert "ix_items_kind_paper" in item_indexes
+        assert "ix_leases_item_open" in lease_indexes
+    finally:
+        session.close()
+
+
+def test_not_applicable_extraction_and_specific_incomplete_message(client):
+    table_id = add_paper(
+        client,
+        doi="10.1/rmse",
+        field="biology",
+        texts=[("table", "Model fit\nRMSE | 0.42\nR² | 0.81")],
+    )[0]
+    make_user(client, "rmse-bot")
+    empty = lease_and_submit(
+        client,
+        "rmse-bot",
+        table_id,
+        {},
+        "Model fit",
+        label="not_applicable",
+    )
+    assert empty.status_code == 422
+    assert empty.json()["error"] == "incomplete"
+    assert empty.json()["message"] != "incomplete"
+    assert "not_applicable" in empty.json()["message"]
+    accepted = lease_and_submit(
+        client,
+        "rmse-bot",
+        table_id,
+        {"check": "not_applicable", "reason": "The table prints RMSE and R² only."},
+        "Model fit",
+        label="not_applicable",
+    )
+    assert accepted.status_code == 200, accepted.text
+    none_check = add_paper(
+        client,
+        doi="10.1/rmse-2",
+        field="biology",
+        texts=[("table", "Another fit\nRMSE | 0.10\nR² | 0.20")],
+    )[0]
+    alias = lease_and_submit(
+        client,
+        "rmse-bot",
+        none_check,
+        {"check": "none"},
+        "Another fit",
+        label="not_applicable",
+    )
+    assert alias.status_code == 200, alias.text
+
+
 def test_dev_auth_rejects_outside_localhost(tmp_path):
     from publicpapers.config import Settings
 

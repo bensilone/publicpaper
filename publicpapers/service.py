@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import re
 import secrets
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -33,6 +35,7 @@ from publicpapers.intake.fetch import (
     pmcid_for_doi,
     pmcid_from_allowed_url,
 )
+from publicpapers.intake.jats import reference_is_assignable
 from publicpapers.intake.pipeline import VersionFixed, ingest_xml
 from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS, label_list_for_kind, label_text, labels_for_kind
 from publicpapers.models import (
@@ -49,6 +52,11 @@ from publicpapers.checks.references import norm_doi
 from publicpapers.resolver import WorkResolver
 from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
 from publicpapers.storage import Storage
+
+logger = logging.getLogger("publicpapers")
+_stats_lock = threading.Lock()
+_stats_cached_at: datetime | None = None
+_stats_cached: dict | None = None
 
 _DEV_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}$")
 _PUBLIC_EVIDENCE = {
@@ -344,19 +352,19 @@ def set_preferences(
     kinds: list[str] | None = None,
 ) -> None:
     if recency not in {"older", "newer", "any"}:
-        raise ApiError(422, "bad_recency")
+        raise ApiError(422, "bad_recency", "recency must be older, newer, or any.")
     if not isinstance(fields, list) or not fields:
-        raise ApiError(422, "bad_field")
+        raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
     cleaned: list[str] = []
     for field in fields:
         if not isinstance(field, str):
-            raise ApiError(422, "bad_field")
+            raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
         if field == ANY:
             cleaned = [ANY]
             break
         if field not in FIELDS or field in cleaned:
             if field not in FIELDS:
-                raise ApiError(422, "bad_field")
+                raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
             continue
         cleaned.append(field)
     contributor.fields = cleaned
@@ -422,14 +430,14 @@ def _recently_released_item_ids(contributor: Contributor, settings: Settings, no
     )
 
 
-def _submitted_ids(session: Session, contributor: Contributor):
+def _submitted_ids(contributor: Contributor):
     return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
 
 
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
     statement = select(Item).where(
         Item.is_hidden_test.is_(True),
-        Item.id.not_in(_submitted_ids(session, contributor)),
+        Item.id.not_in(_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
     )
     kinds = _stored_kinds(contributor)
@@ -467,33 +475,65 @@ def _active_leases(session: Session, item_id: str, now: datetime) -> int:
     )
 
 
-def _eligible_items(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
-    statement = (
-        select(Item)
-        .join(Paper, Paper.id == Item.paper_id)
+def _eligible_filters(contributor: Contributor, settings: Settings, now: datetime) -> list:
+    """SQL filters for an assignable public item. Lease pressure is one grouped query."""
+    busy = (
+        select(Lease.item_id)
         .where(
-            Paper.public.is_(True),
-            Item.is_hidden_test.is_(False),
-            Item.confirmed_at.is_(None),
-            Item.id.not_in(_submitted_ids(session, contributor)),
-            Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at > now,
         )
+        .group_by(Lease.item_id)
+        .having(func.count() >= settings.max_leases_per_item)
     )
+    filters = [
+        Paper.public.is_(True),
+        Item.is_hidden_test.is_(False),
+        Item.confirmed_at.is_(None),
+        Item.retired_at.is_(None),
+        Item.id.not_in(_submitted_ids(contributor)),
+        Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
+        Item.id.not_in(busy),
+    ]
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
-        statement = statement.where(Paper.field.in_(fields))
+        filters.append(Paper.field.in_(fields))
     kinds = _stored_kinds(contributor)
     if kinds:
-        statement = statement.where(Item.kind.in_(kinds))
+        filters.append(Item.kind.in_(kinds))
     if contributor.recency == "older":
-        statement = statement.where(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
+        filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
     elif contributor.recency == "newer":
-        statement = statement.where(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
-    kept: list[Item] = []
-    for item in session.scalars(statement):
-        if _active_leases(session, item.id, now) < settings.max_leases_per_item:
-            kept.append(item)
-    return kept
+        filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+    return filters
+
+
+def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
+    """Pick a kind, then one indexed row of that kind. Does not load the pool."""
+    filters = _eligible_filters(contributor, settings, now)
+    kind_counts = session.execute(
+        select(Item.kind, func.count())
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*filters)
+        .group_by(Item.kind)
+    ).all()
+    if not kind_counts:
+        raise ApiError(404, "no_items", "No item is available for these preferences.")
+    kind = random.choice([row[0] for row in kind_counts])
+    count = next(int(row[1]) for row in kind_counts if row[0] == kind)
+    offset = random.randrange(count)
+    item = session.scalars(
+        select(Item)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*filters, Item.kind == kind)
+        .order_by(Item.id)
+        .offset(offset)
+        .limit(1)
+    ).first()
+    if item is None:
+        raise ApiError(404, "no_items", "No item is available for these preferences.")
+    return item
 
 
 def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
@@ -521,9 +561,10 @@ def assign_item(
     existing = _open_lease(session, contributor, now)
     if existing is not None:
         item = session.get(Item, existing.item_id)
-        if item is None:
-            raise ApiError(404, "no_items")
-        return existing, item
+        if item is not None and item.retired_at is None:
+            return existing, item
+        existing.released_at = now
+        existing.release_reason = existing.release_reason or "cannot_process"
     hidden = _hidden_remaining(session, contributor, settings, now)
     choice: Item | None = None
     if contributor.test_total < settings.calibration_tests and hidden:
@@ -531,10 +572,7 @@ def assign_item(
     elif hidden and random.random() < settings.test_item_rate:
         choice = _pick_balanced(hidden)
     if choice is None:
-        eligible = _eligible_items(session, contributor, settings, now)
-        if not eligible:
-            raise ApiError(404, "no_items")
-        choice = _pick_balanced(eligible)
+        choice = _choose_public_item(session, contributor, settings, now)
     lease = Lease(
         id=new_id(),
         contributor_id=contributor.id,
@@ -667,7 +705,11 @@ def zeroed_contributor_ids(
 def _mark_paper_results(session: Session, paper: Paper) -> None:
     items = list(
         session.scalars(
-            select(Item).where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+            select(Item).where(
+                Item.paper_id == paper.id,
+                Item.is_hidden_test.is_(False),
+                Item.retired_at.is_(None),
+            )
         )
     )
     confirmed = bool(items) and paper.confirmed_at is not None and all(item.confirmed_at for item in items)
@@ -694,7 +736,11 @@ def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
         return
     items = list(
         session.scalars(
-            select(Item).where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+            select(Item).where(
+                Item.paper_id == paper.id,
+                Item.is_hidden_test.is_(False),
+                Item.retired_at.is_(None),
+            )
         )
     )
     if items and all(item.confirmed_at is not None for item in items):
@@ -808,20 +854,20 @@ def accept_submission(
     bot_label: str,
 ) -> Submission:
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
-        raise ApiError(422, "bad_model")
+        raise ApiError(422, "bad_model", "model must be a non-empty string of at most 200 characters.")
     if not isinstance(extraction, dict) or len(json.dumps(extraction)) > 20_000:
-        raise ApiError(422, "bad_extraction")
+        raise ApiError(422, "bad_extraction", "extraction must be a JSON object.")
     now = utcnow()
     lease = session.get(Lease, lease_id)
     if lease is None or lease.contributor_id != contributor.id:
-        raise ApiError(404, "lease_not_found")
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
     if lease.submitted_at is not None:
-        raise ApiError(409, "lease_already_submitted")
+        raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
     if as_utc(lease.expires_at) <= now:
-        raise ApiError(409, "lease_expired")
+        raise ApiError(409, "lease_expired", "This lease has expired.")
     item = session.get(Item, lease.item_id)
     if item is None:
-        raise ApiError(404, "lease_not_found")
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
     allowed = labels_for_kind(item.kind)
     if bot_label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
@@ -1010,7 +1056,58 @@ def _public_paper_filter():
     return (Paper.public.is_(True), Paper.source != "calibration")
 
 
-def public_stats(session: Session, *, now: datetime | None = None) -> dict:
+def retire_uncheckable_references(session: Session) -> int:
+    """Mark title-less references inactive when nobody has submitted them.
+
+    Uses the same predicate as intake. A second boot retires nothing new.
+    Items that already have a submission are left as they are.
+    """
+    touched = set(session.scalars(select(Submission.item_id).distinct()))
+    rows = session.scalars(
+        select(Item).where(
+            Item.kind == "reference",
+            Item.is_hidden_test.is_(False),
+            Item.retired_at.is_(None),
+        )
+    ).all()
+    now = utcnow()
+    retired = 0
+    for item in rows:
+        if item.id in touched or reference_is_assignable(item.text):
+            continue
+        item.retired_at = now
+        open_leases = session.scalars(
+            select(Lease).where(
+                Lease.item_id == item.id,
+                Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
+            )
+        )
+        for lease in open_leases:
+            lease.released_at = now
+            lease.release_reason = lease.release_reason or "cannot_process"
+        retired += 1
+    logger.info("retired_uncheckable_references count=%s", retired)
+    return retired
+
+
+def public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
+    global _stats_cached_at, _stats_cached
+    if cache_seconds > 0:
+        with _stats_lock:
+            if _stats_cached is not None and _stats_cached_at is not None:
+                age = (utcnow() - _stats_cached_at).total_seconds()
+                if age < cache_seconds:
+                    return dict(_stats_cached)
+    payload = _public_stats(session, now=now)
+    if cache_seconds > 0:
+        with _stats_lock:
+            _stats_cached = dict(payload)
+            _stats_cached_at = utcnow()
+    return payload
+
+
+def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
     """Counts only. Confirmed findings are those on papers that are already public.
 
     An item is checked once it has any submission. A paper is unchecked until
@@ -1204,7 +1301,7 @@ def ingest_identifier(
         elif url:
             target = pmcid_from_allowed_url(url)
         else:
-            raise ApiError(422, "identifier_required")
+            raise ApiError(422, "identifier_required", "Send pmcid, doi, or url.")
         xml = fetch_pmc_xml(client, target, contact=settings.contact_email)
         parsed_doi = None
         try:
@@ -1212,7 +1309,7 @@ def ingest_identifier(
 
             parsed_doi = parse_jats(xml).doi
         except ValueError as exc:
-            raise ApiError(422, "not_open_full_text") from exc
+            raise ApiError(422, "not_open_full_text", "That document is not open full text.") from exc
         openalex = None
         if parsed_doi:
             try:
@@ -1223,9 +1320,9 @@ def ingest_identifier(
     except ApiError:
         raise
     except NotOpenAccess as exc:
-        raise ApiError(422, "not_open_full_text") from exc
+        raise ApiError(422, "not_open_full_text", "That document is not open full text.") from exc
     except VersionFixed as exc:
-        raise ApiError(409, "version_fixed") from exc
+        raise ApiError(409, "version_fixed", "This document is already stored and the bytes differ.") from exc
     except DocumentTooLarge as exc:
         raise ApiError(422, "document_too_large") from exc
     except UpstreamError as exc:

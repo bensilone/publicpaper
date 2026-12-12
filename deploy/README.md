@@ -12,13 +12,19 @@ bucket. Dev auth is set to off. The public origin is `https://publicpapers.io`.
 
 ## Existing databases
 
-Booting this revision runs an idempotent upgrade. No manual SQL is required
-when the new Cloud Run revision starts. The upgrade rewrites Postgres `json`
-columns to `jsonb`, and adds any of these columns that are missing:
-`leases.released_at`, `leases.release_reason`, and `contributors.kinds`
-(jsonb, default `[]`, meaning every item kind). There is no new required
-environment variable and no data reload. Do not drop the database. SQLite
-development databases created by this revision already have the columns.
+Booting this revision runs an idempotent upgrade. Take a database backup
+before the first boot of a revision that adds columns or indexes. No manual
+SQL is required when the new Cloud Run revision starts. The upgrade
+rewrites Postgres `json` columns to `jsonb`, and adds any of these columns
+that are missing: `leases.released_at`, `leases.release_reason`,
+`contributors.kinds` (jsonb, default `[]`, meaning every item kind), and
+`items.retired_at`. It also runs `CREATE INDEX IF NOT EXISTS` for
+`ix_items_kind_paper`, `ix_items_retired_kind`, `ix_items_confirmed_at`,
+`ix_submissions_item_id_touch`, and `ix_leases_item_open`. The same boot
+retires reference items that have no title and no submission. There is no
+new required environment variable and no paper reload. Do not drop the
+database. SQLite development databases created by this revision already
+have the columns and indexes.
 
 ## Before either path
 

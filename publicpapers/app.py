@@ -40,6 +40,7 @@ from publicpapers.service import (
     public_stats,
     recent_confirmed,
     release_lease,
+    retire_uncheckable_references,
     set_preferences,
     upsert_github_contributor,
 )
@@ -133,6 +134,7 @@ def create_app(settings: Settings) -> FastAPI:
         )
         with app.state.Session() as session:
             ensure_hidden_tests(session, app.state.storage)
+            retire_uncheckable_references(session)
             session.commit()
         yield
         app.state.http.close()
@@ -228,7 +230,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, session: Session = Depends(db_session)):
         papers = recent_confirmed(session)
-        stats = public_stats(session)
+        stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
         base = settings.public_base_url.rstrip("/")
         return templates.TemplateResponse(
             request,
@@ -246,7 +248,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/stats")
     def api_stats(session: Session = Depends(db_session)):
-        return public_stats(session)
+        return public_stats(session, cache_seconds=settings.stats_cache_seconds)
 
     @app.get("/leaderboard", response_class=HTMLResponse)
     def leaderboard_page(request: Request, session: Session = Depends(db_session)):
@@ -389,11 +391,15 @@ def create_app(settings: Settings) -> FastAPI:
         raw = await request.body()
         if raw:
             if "application/json" not in request.headers.get("content-type", ""):
-                raise ApiError(415, "json_required")
+                raise ApiError(415, "json_required", "Send an empty JSON object, or no body.")
             try:
                 AssignmentIn.model_validate(await request.json())
             except Exception as exc:
-                raise ApiError(422, "assignment_is_not_selectable") from exc
+                raise ApiError(
+                    422,
+                    "assignment_is_not_selectable",
+                    "An assignment body must be an empty JSON object. Preferences choose the work.",
+                ) from exc
         lease, item = assign_item(session, contributor, settings)
         paper = session.get(Paper, item.paper_id)
         return assignment_payload(lease, item, paper)
@@ -450,17 +456,21 @@ def create_app(settings: Settings) -> FastAPI:
         del contributor
         content_type = request.headers.get("content-type", "")
         if "multipart/" in content_type or "application/octet-stream" in content_type:
-            raise ApiError(415, "files_are_not_accepted")
+            raise ApiError(415, "files_are_not_accepted", "Send a pmcid, doi, or url. Files are not accepted.")
         if "application/json" not in content_type:
-            raise ApiError(415, "json_required")
+            raise ApiError(415, "json_required", "Intake expects JSON with pmcid, doi, or url.")
         try:
             payload = await request.json()
         except Exception as exc:
-            raise ApiError(422, "bad_json") from exc
+            raise ApiError(422, "bad_json", "The body was not valid JSON.") from exc
         try:
             body = IntakeIn.model_validate(payload)
         except Exception as exc:
-            raise ApiError(422, "bad_identifier") from exc
+            raise ApiError(
+                422,
+                "bad_identifier",
+                "Send pmcid, doi, or url as strings.",
+            ) from exc
         paper = ingest_identifier(
             session,
             app.state.storage,

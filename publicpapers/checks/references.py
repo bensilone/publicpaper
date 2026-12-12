@@ -290,7 +290,10 @@ def _authors(value: object) -> list[str]:
 
 def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, dict]:
     if work is None:
-        raise ExtractionError("incomplete")
+        raise ExtractionError(
+            "incomplete",
+            "The reference check had no resolved record to compare.",
+        )
     title = require_str(extraction.get("title"), "title")
     authors = _authors(extraction.get("authors"))
     year = _year(extraction.get("year"))

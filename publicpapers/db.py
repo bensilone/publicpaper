@@ -82,6 +82,8 @@ def upgrade_schema(engine) -> None:
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "void_reason", "TEXT", "TEXT")
+    _add_column(engine, "leases", "purpose", "VARCHAR(32)", "VARCHAR(32)")
+    _live_submission_uniqueness(engine)
     _add_column(engine, "items", "sample_key", "INTEGER", "INTEGER")
     _backfill_sample_keys(engine)
     _add_column(
@@ -116,6 +118,83 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
 )
+
+
+def _live_submission_uniqueness(engine) -> None:
+    """One live submission per account and item. A voided row may stay beside it.
+
+    The original unique constraint blocked a resubmission after reopen. The
+    partial index allows that. A second boot drops nothing new and creates
+    nothing new.
+    """
+    if "submissions" not in set(inspect(engine).get_table_names()):
+        return
+    with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("ALTER TABLE submissions DROP CONSTRAINT IF EXISTS uq_submission_once"))
+        else:
+            defined = conn.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'submissions'")
+            ).scalar()
+            if defined and "uq_submission_once" in defined:
+                # SQLite cannot drop a table constraint in place. Copy the rows
+                # into a table that relies on the partial index below.
+                conn.execute(text("PRAGMA foreign_keys=OFF"))
+                conn.execute(text("ALTER TABLE submissions RENAME TO submissions_old_unique"))
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE submissions (
+                            id VARCHAR(36) NOT NULL,
+                            contributor_id VARCHAR(36) NOT NULL,
+                            item_id VARCHAR(36) NOT NULL,
+                            lease_id VARCHAR(36) NOT NULL,
+                            model VARCHAR(200) NOT NULL,
+                            quote TEXT NOT NULL,
+                            extraction JSON NOT NULL,
+                            bot_label VARCHAR(64) NOT NULL,
+                            server_label VARCHAR(64) NOT NULL,
+                            server_evidence JSON NOT NULL,
+                            fingerprint VARCHAR(64) NOT NULL,
+                            in_confirmed_result BOOLEAN NOT NULL,
+                            created_at DATETIME NOT NULL,
+                            voided_at DATETIME,
+                            void_reason TEXT,
+                            PRIMARY KEY (id),
+                            FOREIGN KEY(contributor_id) REFERENCES contributors (id),
+                            FOREIGN KEY(item_id) REFERENCES items (id),
+                            FOREIGN KEY(lease_id) REFERENCES leases (id)
+                        )
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO submissions (
+                            id, contributor_id, item_id, lease_id, model, quote, extraction,
+                            bot_label, server_label, server_evidence, fingerprint,
+                            in_confirmed_result, created_at, voided_at, void_reason
+                        )
+                        SELECT
+                            id, contributor_id, item_id, lease_id, model, quote, extraction,
+                            bot_label, server_label, server_evidence, fingerprint,
+                            in_confirmed_result, created_at, voided_at, void_reason
+                        FROM submissions_old_unique
+                        """
+                    )
+                )
+                conn.execute(text("DROP TABLE submissions_old_unique"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_submissions_contributor_id ON submissions (contributor_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_submissions_item_id ON submissions (item_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_submissions_fingerprint ON submissions (fingerprint)"))
+                conn.execute(text("PRAGMA foreign_keys=ON"))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_submission_live "
+                "ON submissions (contributor_id, item_id) WHERE voided_at IS NULL"
+            )
+        )
 
 
 def _backfill_sample_keys(engine) -> None:

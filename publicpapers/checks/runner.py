@@ -57,6 +57,7 @@ def run_check(
     *,
     item_kind: str | None = None,
     work: ResolvedWork | None = None,
+    quote: str | None = None,
 ) -> tuple[str, dict]:
     if not isinstance(extraction, dict):
         raise ExtractionError("incomplete", _INCOMPLETE)
@@ -83,9 +84,9 @@ def run_check(
     if kind == "flow_count":
         return flow_result(extraction)
     if kind == "regression_row":
-        return regression_result(extraction)
+        return regression_result(extraction, quote=quote)
     if kind == "ratio_ci":
-        return ratio_result(extraction)
+        return ratio_result(extraction, quote=quote)
     if kind == "sig_stars":
         return stars_result(extraction)
     return NOT_APPLICABLE, {"check": kind, "reason": "not_integer_data"}

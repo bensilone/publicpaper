@@ -36,12 +36,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "void":
             try:
-                void_submission(session, storage, settings, args.submission_id, args.reason)
+                full_id = void_submission(session, storage, settings, args.submission_id, args.reason)
             except ApiError as exc:
                 print(exc.message, flush=True)
                 return 1
             session.commit()
-            print(f"voided {args.submission_id}", flush=True)
+            print(f"voided {full_id}", flush=True)
             return 0
     finally:
         session.close()

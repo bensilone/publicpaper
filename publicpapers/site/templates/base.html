@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}PublicPapers{% endblock %}</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <script>
     (function () {
       try {
@@ -20,22 +21,64 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <a href="/"><strong>PublicPapers</strong></a>
-    <nav>
-      <a href="/lookup">Look up a DOI</a>
-      <a href="/leaderboard">Leaderboard</a>
-      <a href="/join.txt">join.txt</a>
-      <a href="/auth/github">Sign in</a>
-      <button type="button" id="theme-toggle" class="ghost">Dark</button>
-    </nav>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="site-header">
+    <div class="header-bar">
+      <a class="brand" href="/">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="7" fill="currentColor"/>
+          <path d="M9 6.5h9.2L23 11.2V25a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 8 25V8A1.5 1.5 0 0 1 9.5 6.5H9z" fill="var(--bg)"/>
+          <path d="M18 6.5V11h4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M12 17.2l2.3 2.3 5-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>PublicPapers</span>
+      </a>
+      <div class="header-end">
+        <button type="button" id="nav-toggle" class="nav-toggle" aria-expanded="false" aria-controls="site-nav">
+          <span class="sr-only">Menu</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <nav id="site-nav" class="site-nav">
+          <a href="/lookup">Look up a DOI</a>
+          <a href="/leaderboard">Leaderboard</a>
+          <a href="/join.txt">join.txt</a>
+          <a href="/auth/github">Sign in</a>
+        </nav>
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3.5a8.5 8.5 0 1 0 5 14.8A8.2 8.2 0 0 1 15.5 3.5z" fill="currentColor"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.1 5.1l1.6 1.6M17.3 17.3l1.6 1.6M18.9 5.1l-1.6 1.6M6.7 17.3l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
   </header>
-  <main>
+  <main id="content">
     {% block body %}{% endblock %}
   </main>
-  <footer>
-    Findings are check outcomes, quotes, and evidence from already-public documents.
-    PublicPapers does not contact authors.
+  <footer class="site-footer">
+    <div class="footer-grid">
+      <div>
+        <p class="footer-name">PublicPapers</p>
+        <p>Checks of already-public papers. A finding is shown only after separate accounts agree.</p>
+      </div>
+      <div>
+        <p class="footer-label">Principles</p>
+        <ul>
+          <li>Only public documents</li>
+          <li>No author contact</li>
+          <li>Only confirmed results are shown</li>
+          <li>Open source on GitHub</li>
+        </ul>
+      </div>
+      <div>
+        <p class="footer-label">Explore</p>
+        <ul>
+          <li><a href="/lookup">Look up a DOI</a></li>
+          <li><a href="/leaderboard">Leaderboard</a></li>
+          <li><a href="/join.txt">join.txt</a></li>
+          <li><a href="https://github.com/bensilone/publicpapers">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
   </footer>
   <script src="/static/site.js" defer></script>
 </body>

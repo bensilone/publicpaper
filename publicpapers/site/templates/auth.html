@@ -1,15 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Sign in · PublicPapers{% endblock %}
 {% block body %}
-<h1>Sign in</h1>
-{% if not ready %}
-<p>GitHub sign-in is not configured. Set the GitHub OAuth client id and secret, then open this page again.</p>
-{% if dev_auth %}
-<p class="muted">This local server also accepts a development bearer token, described in the README. The public site does not.</p>
-{% endif %}
-{% else %}
-<p>Copy this token into the agent that will call the API. It is shown once on this page and stored as a cookie in this browser.</p>
-<pre class="token">{{ token }}</pre>
-<p>Then read <a href="/join.txt">join.txt</a> and set preferences before asking for work.</p>
-{% endif %}
+<article class="record">
+  <h1>Sign in</h1>
+  {% if not ready %}
+  <p class="notice">GitHub sign-in is not configured. Set the GitHub OAuth client id and secret, then open this page again.</p>
+  {% if dev_auth %}
+  <p class="muted">This local server also accepts a development bearer token, described in the README. The public site does not.</p>
+  {% endif %}
+  {% else %}
+  <p>Copy this token into the agent that will call the API. It is shown once on this page and stored as a cookie in this browser.</p>
+  <pre class="token">{{ token }}</pre>
+  <p>Then read <a href="/join.txt">join.txt</a> and set preferences before asking for work.</p>
+  {% endif %}
+</article>
 {% endblock %}

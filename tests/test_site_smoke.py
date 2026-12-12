@@ -1,0 +1,65 @@
+"""Rendered public pages stay neutral and available."""
+
+from sqlalchemy import select
+
+from publicpapers.models import Item, Paper
+from publicpapers.service import new_id, utcnow
+from tests.test_api import add_paper, auth, make_user
+
+BANNED = ("fraud", "fake", "misconduct", "prize", "reward", "bounty", "payment", "money")
+
+
+def _assert_clean(text: str, path: str) -> None:
+    folded = text.casefold()
+    for word in BANNED:
+        assert word not in folded, f"{path} contains {word}"
+
+
+def test_public_pages_render_without_banned_words(client):
+    pages = ["/", "/lookup", "/leaderboard"]
+    for path in pages:
+        response = client.get(path)
+        assert response.status_code == 200, path
+        _assert_clean(response.text, path)
+        assert 'id="theme-toggle"' in response.text
+
+    invalid = client.get("/lookup", params={"doi": "not a doi"})
+    assert invalid.status_code in {200, 422}
+    _assert_clean(invalid.text, "/lookup?doi")
+
+    auth_page = client.get("/auth/github")
+    assert auth_page.status_code == 503
+    assert "GitHub sign-in is not configured" in auth_page.text
+    _assert_clean(auth_page.text, "/auth/github")
+
+    make_user(client, "page-reader")
+    account = client.get("/me", headers=auth("page-reader"))
+    assert account.status_code == 200
+    _assert_clean(account.text, "/me")
+
+    add_paper(
+        client,
+        doi="10.9/smoke",
+        field="biology",
+        texts=[("statistic", "A confirmed sentence is not required here.")],
+    )
+    session = client.app.state.Session()
+    try:
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/smoke"))
+        paper.confirmed_at = utcnow()
+        item = session.scalar(select(Item).where(Item.paper_id == paper.id))
+        item.confirmed_label = "statistically_impossible"
+        item.confirmed_at = utcnow()
+        item.confirmed_quote = "A confirmed sentence is not required here."
+        item.confirmed_evidence = {"check": "grim"}
+        item.supporter_count = 8
+        item.confirmed_contributor_ids = [new_id()]
+        session.commit()
+    finally:
+        session.close()
+
+    shown = client.get("/lookup", params={"doi": "10.9/smoke"})
+    assert shown.status_code == 200
+    assert "Flagged for review" in shown.text
+    assert "Inconsistent with printed values" in shown.text
+    _assert_clean(shown.text, "/lookup confirmed")

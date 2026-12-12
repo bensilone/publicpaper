@@ -1,31 +1,42 @@
 {% extends "base.html" %}
 {% block title %}{{ result.doi }} · PublicPapers{% endblock %}
 {% block body %}
-<h1>{{ result.title or result.doi }}</h1>
-<p class="muted">DOI {{ result.doi }}</p>
-{% if result.status == "unknown" %}
-<p>No paper with this DOI is in PublicPapers.</p>
-{% elif result.status == "unconfirmed" %}
-<p>This paper is in the corpus. It has no confirmed findings.</p>
-{% if result.year %}<p class="muted">{{ result.year }}</p>{% endif %}
-<p class="muted">Snapshot {{ result.content_hash }}</p>
-{% elif result.status == "confirmed" %}
-{% if result.authors %}<p>{{ result.authors | join(", ") }}</p>{% endif %}
-<p class="muted">{{ result.year }} · {{ result.field }} · snapshot {{ result.content_hash }}</p>
-<p><a href="https://doi.org/{{ result.doi }}">doi.org</a></p>
-{% for finding in result.findings %}
-<article class="finding">
-  <h2>{{ finding.label_text }}</h2>
-  <p>{{ label_detail.get(finding.label, "") }}</p>
-  <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
-  {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
-  <dl>
-    {% for name, value in evidence_rows(finding.evidence) %}
-    <dt>{{ name }}</dt>
-    <dd>{{ value }}</dd>
-    {% endfor %}
-  </dl>
+<article class="record">
+  <p class="eyebrow">DOI <span class="mono">{{ result.doi }}</span></p>
+  <h1 class="paper-title">{{ result.title or result.doi }}</h1>
+  {% if result.status == "unknown" %}
+  <p class="chip chip-open">Not in the corpus</p>
+  <p>No paper with this DOI is in PublicPapers.</p>
+  {% elif result.status == "unconfirmed" %}
+  <p class="chip chip-progress">No confirmed findings</p>
+  <p>This paper is in the corpus. It has no confirmed findings.</p>
+  {% if result.year %}<p class="muted">{{ result.year }}</p>{% endif %}
+  <p class="muted">Snapshot <span class="mono">{{ result.content_hash }}</span></p>
+  {% elif result.status == "confirmed" %}
+  <p class="chip chip-consistent">Confirmed</p>
+  {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
+  <p class="muted">{{ result.year }} · {{ result.field }} · snapshot <span class="mono">{{ result.content_hash }}</span></p>
+  <p><a href="https://doi.org/{{ result.doi }}">doi.org</a></p>
+  {% for finding in result.findings %}
+  <section class="finding">
+    {% if finding.label == "consistent" %}
+    <p class="chip chip-consistent">Consistent</p>
+    {% else %}
+    <p class="chip chip-flagged">Flagged for review</p>
+    <p class="chip-note">Inconsistent with printed values</p>
+    {% endif %}
+    <h2>{{ finding.label_text }}</h2>
+    <p>{{ label_detail.get(finding.label, "") }}</p>
+    <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
+    {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+    <dl>
+      {% for name, value in evidence_rows(finding.evidence) %}
+      <dt>{{ name }}</dt>
+      <dd>{{ value }}</dd>
+      {% endfor %}
+    </dl>
+  </section>
+  {% endfor %}
+  {% endif %}
 </article>
-{% endfor %}
-{% endif %}
 {% endblock %}

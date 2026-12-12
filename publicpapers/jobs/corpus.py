@@ -1,0 +1,114 @@
+"""Admin corpus backfill and daily sync. There is no HTTP route for this."""
+
+from __future__ import annotations
+
+import argparse
+
+from publicpapers.config import get_settings
+from publicpapers.corpus.http import PoliteClient
+from publicpapers.corpus.materialize import corpus_storage
+from publicpapers.corpus.pipeline import enrich_with, run_source
+from publicpapers.corpus.sources import DEFAULT_SOURCES, build_sources
+from publicpapers.db import init_db, make_engine, make_session_factory
+
+BUCKET = "publicpapers-517500-corpus"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Index open-access studies for later assignment")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def add_run(name: str, limit: int) -> None:
+        command = sub.add_parser(name)
+        command.add_argument("--limit", type=int, default=limit)
+        command.add_argument("--source", action="append", choices=list(DEFAULT_SOURCES))
+        command.add_argument("--batch-size", type=int, default=25)
+        command.add_argument(
+            "--include-sparse",
+            action="store_true",
+            help="Also store papers with no tables, statistics, supplementary files, or references",
+        )
+
+    add_run("backfill", 50_000)
+    add_run("sync", 5_000)
+    bucket = sub.add_parser("ensure-bucket")
+    bucket.add_argument("--name", default=BUCKET)
+    bucket.add_argument("--location", default="us-east1")
+    args = parser.parse_args(argv)
+    if args.cmd == "ensure-bucket":
+        ensure_corpus_bucket(args.name, args.location)
+        return 0
+    if args.limit < 1:
+        parser.error("--limit must be at least 1")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
+    return _run(args)
+
+
+def ensure_corpus_bucket(name: str, location: str) -> str:
+    """Create the corpus bucket when it is missing.
+
+    Uniform access, public access prevention, regional. Does not change IAM.
+    """
+    from google.cloud import storage
+
+    client = storage.Client()
+    existing = client.lookup_bucket(name)
+    if existing is not None:
+        print(f"gs://{name} already exists", flush=True)
+        return f"gs://{name}"
+    bucket = client.bucket(name)
+    bucket.iam_configuration.uniform_bucket_level_access_enabled = True
+    bucket.iam_configuration.public_access_prevention = "enforced"
+    client.create_bucket(bucket, location=location)
+    print(f"created gs://{name} in {location}", flush=True)
+    return f"gs://{name}"
+
+
+def _run(args) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    storage = corpus_storage(settings)
+    http = PoliteClient(settings.contact_email)
+    sources = build_sources(
+        http,
+        list(args.source or []),
+        mode="sync" if args.cmd == "sync" else "backfill",
+        batch_size=args.batch_size,
+        require_checkable=not args.include_sparse,
+    )
+    mode = "sync" if args.cmd == "sync" else "backfill"
+    print(f"corpus {mode} limit={args.limit} contact={settings.contact_email}", flush=True)
+    remaining = args.limit
+    try:
+        with factory() as session:
+            for source in sources:
+                if mode == "backfill" and remaining <= 0:
+                    break
+                limit = remaining if mode == "backfill" else args.limit
+                result = run_source(
+                    session,
+                    storage,
+                    source,
+                    settings=settings,
+                    mode=mode,
+                    limit=limit,
+                    require_checkable=not args.include_sparse,
+                    enrich=enrich_with(http, settings.contact_email),
+                )
+                if mode == "backfill":
+                    remaining -= result["stored"]
+                print(
+                    f"corpus {mode} {result['source']} stored={result['stored']} "
+                    f"cumulative={result['cumulative']}",
+                    flush=True,
+                )
+    finally:
+        http.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

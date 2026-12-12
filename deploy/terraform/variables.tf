@@ -19,6 +19,12 @@ variable "bucket_name" {
   description = "Globally unique bucket name for snapshots and private logs."
 }
 
+variable "corpus_bucket_name" {
+  type        = string
+  description = "Private bucket for bulk JATS and supplementary manifests. The live project uses publicpapers-517500-corpus."
+  default     = "publicpapers-517500-corpus"
+}
+
 variable "domain" {
   type        = string
   description = "Public site origin, without a path."

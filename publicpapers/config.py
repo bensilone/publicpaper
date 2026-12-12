@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     storage_backend: str = "local"
     storage_dir: str = "./data"
     gcs_bucket: str = ""
+    # Separate private bucket for the bulk corpus. Empty uses gcs_bucket, or
+    # storage_dir/corpus when the backend is local.
+    corpus_bucket: str = ""
+    # Share of assignments that open a not-yet-parsed corpus paper.
+    # The item pool is used the rest of the time so a paper can collect reviewers.
+    corpus_open_rate: float = 0.35
     public_base_url: str = "http://localhost:8000"
     dev_auth: bool = False
     secret_key: str = "dev-only-change-me"

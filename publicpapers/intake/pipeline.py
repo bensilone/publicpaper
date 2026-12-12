@@ -33,6 +33,7 @@ def ingest_xml(
     xml: bytes,
     openalex: dict | None = None,
     source: str = "pmc_oa",
+    retain_bytes: bool = True,
 ) -> Paper:
     parsed = parse_jats(xml)
     if parsed.closed:
@@ -75,8 +76,11 @@ def ingest_xml(
     )
     session.add(paper)
     session.flush()
-    key = f"snapshots/{paper.id}/{digest.removeprefix('sha256:')}.xml"
-    paper.storage_key = storage.put_bytes(key, xml, "application/xml")
+    # NC/ND full text is not written. The hash still fixes the version, and
+    # the items below are the short quotes the site is allowed to show.
+    if retain_bytes:
+        key = f"snapshots/{paper.id}/{digest.removeprefix('sha256:')}.xml"
+        paper.storage_key = storage.put_bytes(key, xml, "application/xml")
     for position, item in enumerate(parsed.items):
         session.add(
             Item(

@@ -72,6 +72,17 @@ resource "google_storage_bucket" "snapshots" {
   depends_on                  = [google_project_service.required]
 }
 
+# Bulk JATS and supplementary manifests. The runner is not granted access
+# here; that binding is an operator step in deploy/README.md.
+resource "google_storage_bucket" "corpus" {
+  name                        = var.corpus_bucket_name
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+  depends_on                  = [google_project_service.required]
+}
+
 resource "google_secret_manager_secret" "database_url" {
   secret_id  = "publicpapers-database-url"
   depends_on = [google_project_service.required]
@@ -158,6 +169,7 @@ locals {
     { name = "PUBLICPAPERS_PUBLIC_BASE_URL", value = var.domain },
     { name = "PUBLICPAPERS_STORAGE_BACKEND", value = "gcs" },
     { name = "PUBLICPAPERS_GCS_BUCKET", value = google_storage_bucket.snapshots.name },
+    { name = "PUBLICPAPERS_CORPUS_BUCKET", value = google_storage_bucket.corpus.name },
     { name = "PUBLICPAPERS_CLEAN_PASS_WEIGHT", value = "5" },
     { name = "PUBLICPAPERS_FLAG_WEIGHT", value = "8" },
     { name = "PUBLICPAPERS_CONTACT_EMAIL", value = "agents@publicpapers.io" },
@@ -271,6 +283,57 @@ resource "google_cloud_run_v2_job" "intake" {
         image   = var.image
         command = ["python", "-m", "publicpapers"]
         args    = ["intake", "--limit", "20"]
+        dynamic "env" {
+          for_each = local.run_env
+          content {
+            name  = env.value.name
+            value = env.value.value
+          }
+        }
+        env {
+          name = "PUBLICPAPERS_DATABASE_URL"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.database_url.secret_id
+              version = "latest"
+            }
+          }
+        }
+        volume_mounts {
+          name       = "cloudsql"
+          mount_path = "/cloudsql"
+        }
+      }
+    }
+  }
+}
+
+resource "google_cloud_run_v2_job" "corpus" {
+  name       = "publicpapers-corpus"
+  location   = var.region
+  depends_on = [google_project_service.required]
+
+  template {
+    template {
+      timeout         = "86400s"
+      max_retries     = 1
+      service_account = google_service_account.runner.email
+      volumes {
+        name = "cloudsql"
+        cloud_sql_instance {
+          instances = [google_sql_database_instance.postgres.connection_name]
+        }
+      }
+      containers {
+        image   = var.image
+        command = ["python", "-m", "publicpapers"]
+        args    = ["corpus", "sync"]
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "2Gi"
+          }
+        }
         dynamic "env" {
           for_each = local.run_env
           content {

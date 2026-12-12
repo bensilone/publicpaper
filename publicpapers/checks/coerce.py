@@ -7,6 +7,7 @@ and it is a 422, not a server error.
 from __future__ import annotations
 
 from publicpapers.checks.errors import ExtractionError
+from publicpapers.checks.numbers import ascii_number
 from publicpapers.checks.references import coerce_year
 from publicpapers.checks.runner import infer_check
 
@@ -21,11 +22,14 @@ def _coerce_int(value: object, field: str) -> int:
         )
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str):
+        text = ascii_number(value)
+        unsigned = text[1:] if text[:1] in "+-" else text
+        if unsigned.isdigit():
+            return int(text)
     raise ExtractionError(
         f"bad_{field}",
-        f"{field} must be an integer or a string of digits.",
+        f"{field} must be an integer. Thousands separators such as 1,050 are accepted.",
     )
 
 

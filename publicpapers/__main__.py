@@ -7,6 +7,9 @@ import sys
 
 
 def main(argv: list[str] | None = None) -> None:
+    from publicpapers.logsetup import configure_logging
+
+    configure_logging()
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args else "serve"
     if command == "serve":

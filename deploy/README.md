@@ -18,10 +18,14 @@ SQL is required when the new Cloud Run revision starts. The upgrade
 rewrites Postgres `json` columns to `jsonb`, and adds any of these columns
 that are missing: `leases.released_at`, `leases.release_reason`,
 `contributors.kinds` (jsonb, default `[]`, meaning every item kind), and
-`items.retired_at`. It also runs `CREATE INDEX IF NOT EXISTS` for
-`ix_items_kind_paper`, `ix_items_retired_kind`, `ix_items_confirmed_at`,
-`ix_submissions_item_id_touch`, and `ix_leases_item_open`. The same boot
-retires reference items that have no title and no submission. There is no
+`items.retired_at`, and `submissions.voided_at`. It also runs
+`CREATE INDEX IF NOT EXISTS` for `ix_items_kind_paper`,
+`ix_items_retired_kind`, `ix_items_confirmed_at`,
+`ix_submissions_item_id_touch`, `ix_leases_item_open`, and
+`ix_submissions_voided`. The same boot retires reference items that have
+no title and no submission, and marks void any stored submission that
+fails the current df, n, and quote rules. Voided rows are kept and no
+longer count toward consensus. There is no
 new required environment variable and no paper reload. Do not drop the
 database. SQLite development databases created by this revision already
 have the columns and indexes.

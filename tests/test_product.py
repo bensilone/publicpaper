@@ -48,6 +48,48 @@ def test_printed_number_forms_parse():
         raise AssertionError("expected not_a_decimal")
 
 
+def test_thousands_separators_and_distinct_df_spans():
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.checks.errors import ExtractionError
+    from publicpapers.checks.pvalues import pvalue_result
+
+    quote = "The mean score was 5.20 (N = 1,050) on the integer scale."
+    data = normalize_extraction({"check": "grim", "mean": "5.20", "n": "1,050"}, "statistic")
+    assert data["n"] == 1050
+    assert_grounded(data, quote, quote, "statistic")
+    spaced = "The mean score was 5.20 (N = 1\u202f050) on the integer scale."
+    assert_grounded(
+        {"check": "grim", "mean": "5.20", "n": 1050},
+        spaced,
+        spaced,
+        "statistic",
+    )
+    thin = "The mean score was 5.20 (N = 1 050) on the integer scale."
+    assert_grounded({"check": "grim", "mean": "5.20", "n": 1050}, thin, thin, "statistic")
+
+    stolen = "r = 0.22, p = 0.021"
+    try:
+        assert_grounded(
+            {"check": "pvalue", "test": "r", "statistic": "0.22", "df": "22", "p": "0.021"},
+            stolen,
+            stolen,
+            "statistic",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "number_not_in_quote"
+        assert "df" in exc.message
+    else:
+        raise AssertionError("df must not reuse digits inside the statistic")
+
+    try:
+        pvalue_result({"check": "pvalue", "test": "r", "statistic": "0.22", "df": "0.22", "p": "0.021"})
+    except ExtractionError as exc:
+        assert exc.code == "bad_df"
+    else:
+        raise AssertionError("fractional df is not an r degrees of freedom")
+    pvalue_result({"check": "pvalue", "test": "welch", "statistic": "2.00", "df": "45.3", "p": ".05"})
+
+
 def test_printed_decimals_do_not_match_a_shorter_number():
     assert appears("5.20", "mean score of 5.20 (N = 10)")
     assert not appears("5.2", "mean score of 5.20 (N = 10)")

@@ -721,7 +721,7 @@ def _mark_paper_results(session: Session, paper: Paper) -> None:
     )
     for submission in submissions:
         item = item_by_id.get(submission.item_id)
-        if item is None or not confirmed:
+        if submission.voided_at is not None or item is None or not confirmed:
             submission.in_confirmed_result = False
             continue
         supporters = set(item.confirmed_contributor_ids or [])
@@ -768,6 +768,8 @@ def recompute_item(
     submissions = list(session.scalars(select(Submission).where(Submission.item_id == item.id)))
     touches: list[Touch] = []
     for submission in submissions:
+        if submission.voided_at is not None:
+            continue
         contributor = session.get(Contributor, submission.contributor_id)
         if contributor is None:
             continue
@@ -1089,6 +1091,47 @@ def retire_uncheckable_references(session: Session) -> int:
         retired += 1
     logger.info("retired_uncheckable_references count=%s", retired)
     return retired
+
+
+def void_invalid_submissions(session: Session, storage: Storage, settings: Settings) -> int:
+    """Mark stored submissions void when they fail the current quote and df rules.
+
+    Rows are kept. Consensus skips them. A second boot voids nothing new.
+    """
+    from publicpapers.checks.errors import ExtractionError
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.checks.pvalues import pvalue_result
+    from publicpapers.checks.runner import infer_check
+    from publicpapers.grounding import assert_grounded
+
+    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
+    now = utcnow()
+    voided = 0
+    touched_items: set[str] = set()
+    for submission in rows:
+        item = session.get(Item, submission.item_id)
+        if item is None or not isinstance(submission.extraction, dict):
+            submission.voided_at = now
+            submission.in_confirmed_result = False
+            voided += 1
+            continue
+        try:
+            extraction = normalize_extraction(submission.extraction, item.kind)
+            assert_grounded(extraction, item.text, submission.quote, item.kind)
+            if infer_check(extraction, item.kind) == "pvalue":
+                pvalue_result(extraction)
+        except ExtractionError:
+            submission.voided_at = now
+            submission.in_confirmed_result = False
+            voided += 1
+            if not item.is_hidden_test:
+                touched_items.add(item.id)
+    logger.warning("voided_invalid_submissions count=%s", voided)
+    for item_id in touched_items:
+        item = session.get(Item, item_id)
+        if item is not None:
+            recompute_item(session, storage, item, settings, now)
+    return voided
 
 
 def public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:

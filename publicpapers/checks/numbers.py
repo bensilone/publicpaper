@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -18,7 +19,7 @@ def ascii_number(raw: str) -> str:
     text = unicodedata.normalize("NFKC", raw.strip())
     for dash in ("\u2212", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014"):
         text = text.replace(dash, "-")
-    # NFKC turns thin spaces into ordinary spaces. A printed number has none.
+    # NFKC turns thin and narrow no-break spaces into ordinary spaces.
     text = "".join(char for char in text if not char.isspace())
     chars = []
     for char in text:
@@ -26,7 +27,24 @@ def ascii_number(raw: str) -> str:
             chars.append(str(unicodedata.decimal(char)))
         else:
             chars.append(char)
-    return "".join(chars)
+    return _drop_thousands_commas("".join(chars))
+
+
+def _drop_thousands_commas(text: str) -> str:
+    """1,050 and 12,345.00 lose their grouping commas. 0,021 is left alone."""
+
+    def repl(match: re.Match[str]) -> str:
+        body = match.group(0)
+        sign = ""
+        core = body
+        if core[:1] in "+-":
+            sign, core = core[0], core[1:]
+        head = core.split(",", 1)[0]
+        if head == "0" and core.count(",") == 1 and "." not in core:
+            return body
+        return sign + core.replace(",", "")
+
+    return re.sub(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", repl, text)
 
 
 def decimal_places(raw: str) -> int:

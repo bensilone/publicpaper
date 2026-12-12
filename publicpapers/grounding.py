@@ -23,30 +23,90 @@ def _folded(value: str) -> str:
     return norm_ws(fold_text(value))
 
 
-def _number_forms(raw: str) -> set[str]:
-    text = raw.strip()
-    forms = {text, text.lstrip("+")}
-    if text.startswith("."):
-        forms.add("0" + text)
-    if text.startswith("0."):
-        forms.add(text[1:])
-    if text.startswith("-."):
-        forms.add("-0" + text[1:])
-    return {form for form in forms if form}
+_GROUP_SEP = r"[, \u00a0\u2009\u202f\u2007\u200a]"
+
+
+def _grouped_digits(digits: str) -> str:
+    """Optional thousands separators between groups of three, from the right."""
+    groups: list[str] = []
+    rest = digits
+    while rest:
+        groups.append(rest[-3:])
+        rest = rest[:-3]
+    groups.reverse()
+    sep = rf"(?:{_GROUP_SEP})?"
+    return sep.join(re.escape(group) for group in groups)
+
+
+def _number_pattern(canonical: str) -> str | None:
+    """Match a printed number without taking digits from a neighboring field.
+
+    1050 matches 1050, 1,050, and 1 050. 5.2 does not match 5.20. 22 does not
+    match the final digits of 0.22.
+    """
+    body = canonical
+    sign = ""
+    if body.startswith("+"):
+        body = body[1:]
+    elif body.startswith("-"):
+        sign = "-"
+        body = body[1:]
+    if not body or body == ".":
+        return None
+    if body.startswith("."):
+        frac = body[1:]
+        if not frac.isdigit():
+            return None
+        core = rf"(?:0?\.{re.escape(frac)})"
+    elif "." in body:
+        integer, frac = body.split(".", 1)
+        if not integer.isdigit() or not frac.isdigit():
+            return None
+        core = _grouped_digits(integer) + r"\." + re.escape(frac)
+        if integer == "0":
+            core = rf"(?:{core}|\.{re.escape(frac)})"
+    elif body.isdigit():
+        core = _grouped_digits(body)
+    else:
+        return None
+    sign_pat = r"-" if sign else r"[+]?"
+    if "." in canonical or canonical.startswith("."):
+        return rf"(?<![\d.]){sign_pat}{core}(?![\d.])"
+    return rf"(?<![\d.]){sign_pat}{core}(?!\d)(?!\.\d)"
+
+
+def number_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
+    folded = fold_text(haystack)
+    from publicpapers.checks.numbers import ascii_number
+
+    canonical = fold_text(ascii_number(needle))
+    pattern = _number_pattern(canonical)
+    if pattern is None:
+        start = folded.find(_folded(needle))
+        if start < 0:
+            return []
+        return [(start, start + len(_folded(needle)))]
+    return [(match.start(), match.end()) for match in re.finditer(pattern, folded)]
+
+
+def _free_span(
+    needle: str,
+    haystack: str,
+    occupied: list[tuple[int, int]],
+) -> tuple[int, int] | None:
+    for start, end in number_spans(needle, haystack):
+        if all(end <= used_start or start >= used_end for used_start, used_end in occupied):
+            return start, end
+    return None
 
 
 def appears(needle: str, haystack: str) -> bool:
     text = fold_text(needle.strip())
-    folded_haystack = fold_text(haystack)
-    if re.fullmatch(r"[+-]?\d+", text):
-        token = text.lstrip("+")
-        return re.search(rf"(?<!\d){re.escape(token)}(?!\d)", folded_haystack) is not None
-    if re.fullmatch(r"[+-]?(?:\d+\.\d+|\.\d+)", text):
-        # "5.2" must not count as printed when the paper says "5.20".
-        for form in _number_forms(text):
-            if re.search(rf"(?<![\d.]){re.escape(form)}(?![\d.])", folded_haystack):
-                return True
-        return False
+    from publicpapers.checks.numbers import ascii_number
+
+    canonical = fold_text(ascii_number(text))
+    if _number_pattern(canonical) is not None:
+        return bool(number_spans(needle, haystack))
     return _folded(text) in _folded(haystack)
 
 
@@ -55,6 +115,19 @@ def _missing_from_quote(field: str, value: object) -> ExtractionError:
         "number_not_in_quote",
         f"The {field} value {value!r} was not found in the quote.",
     )
+
+
+def _ground_numbers(quote: str, fields: list[tuple[str, object]]) -> None:
+    """Each numeric field must own a span that no earlier field already claimed."""
+    occupied: list[tuple[int, int]] = []
+    for field, value in fields:
+        if value is None or value == "" or isinstance(value, bool):
+            continue
+        shown = value
+        span = _free_span(str(value), quote, occupied)
+        if span is None:
+            raise _missing_from_quote(field, shown)
+        occupied.append(span)
 
 
 def _require_in_quote(value: object, quote: str, field: str) -> None:
@@ -110,20 +183,29 @@ def assert_grounded(extraction: dict, item_text: str, quote: str, item_kind: str
         _require_in_quote(extraction.get("authors"), quote, "authors")
         return
     if kind == "grim":
-        _require_in_quote(extraction.get("mean"), quote, "mean")
-        _require_in_quote(extraction.get("n"), quote, "n")
+        _ground_numbers(quote, [("mean", extraction.get("mean")), ("n", extraction.get("n"))])
         return
     if kind == "grimmer":
-        _require_in_quote(extraction.get("mean"), quote, "mean")
-        _require_in_quote(extraction.get("sd"), quote, "sd")
-        _require_in_quote(extraction.get("n"), quote, "n")
+        _ground_numbers(
+            quote,
+            [
+                ("mean", extraction.get("mean")),
+                ("sd", extraction.get("sd")),
+                ("n", extraction.get("n")),
+            ],
+        )
         return
     if kind == "pvalue":
-        _require_in_quote(extraction.get("statistic"), quote, "statistic")
-        _require_in_quote(extraction.get("p"), quote, "p")
-        _require_in_quote(extraction.get("df"), quote, "df")
-        _require_in_quote(extraction.get("df2"), quote, "df2")
-        _require_in_quote(extraction.get("n"), quote, "n")
+        _ground_numbers(
+            quote,
+            [
+                ("statistic", extraction.get("statistic")),
+                ("p", extraction.get("p")),
+                ("df", extraction.get("df")),
+                ("df2", extraction.get("df2")),
+                ("n", extraction.get("n")),
+            ],
+        )
         return
     raise ExtractionError(
         "incomplete",

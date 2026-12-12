@@ -80,6 +80,7 @@ def upgrade_schema(engine) -> None:
         "JSON NOT NULL DEFAULT '[]'",
     )
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
     _ensure_indexes(engine)
 
 
@@ -89,6 +90,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_items_confirmed_at ON items (confirmed_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+    "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
 )
 
 

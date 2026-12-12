@@ -827,6 +827,104 @@ def test_not_applicable_extraction_and_specific_incomplete_message(client):
     assert alias.status_code == 200, alias.text
 
 
+def test_df_cannot_reuse_the_statistic_and_unicode_minus_is_accepted(client):
+    from publicpapers.logsetup import configure_logging
+    from publicpapers.service import void_invalid_submissions
+    import logging
+
+    configure_logging()
+    assert logging.getLogger("publicpapers").level == logging.INFO
+    assert logging.getLogger("publicpapers").handlers
+
+    stolen = "The correlation was r = 0.22, p = 0.021 in the matrix."
+    item_id = add_paper(
+        client,
+        doi="10.1/stolen-df",
+        field="biology",
+        texts=[("statistic", stolen)],
+    )[0]
+    make_user(client, "df-bot")
+    rejected = lease_and_submit(
+        client,
+        "df-bot",
+        item_id,
+        {"check": "pvalue", "test": "r", "statistic": "0.22", "df": "0.22", "p": "0.021"},
+        "r = 0.22, p = 0.021",
+        label="consistent",
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert "df" in rejected.json()["message"]
+
+    negative = "The association was r = −0.654, p = .110, df = 20."
+    contrast = "The contrast was t(18) = −3.4, p = .003."
+    r_id, t_id = add_paper(
+        client,
+        doi="10.1/unicode-minus",
+        field="biology",
+        texts=[("statistic", negative), ("statistic", contrast)],
+    )
+    r_ok = lease_and_submit(
+        client,
+        "df-bot",
+        r_id,
+        {"check": "pvalue", "test": "r", "statistic": "−0.654", "df": 20, "p": ".110"},
+        "r = −0.654, p = .110, df = 20",
+        label="consistent",
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    t_ok = lease_and_submit(
+        client,
+        "df-bot",
+        t_id,
+        {"check": "pvalue", "test": "t", "statistic": "−3.4", "df": 18, "p": ".003"},
+        "t(18) = −3.4, p = .003",
+        label="consistent",
+    )
+    assert t_ok.status_code == 200, t_ok.text
+
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "df-bot"))
+        bad_item = session.get(Item, item_id)
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=bad_item.id,
+            created_at=utcnow(),
+            expires_at=utcnow() + timedelta(minutes=30),
+            submitted_at=utcnow(),
+        )
+        session.add(lease)
+        session.flush()
+        bad = Submission(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=bad_item.id,
+            lease_id=lease.id,
+            model="test-model",
+            quote="r = 0.22, p = 0.021",
+            extraction={"check": "pvalue", "test": "r", "statistic": "0.22", "df": "0.22", "p": "0.021"},
+            bot_label="consistent",
+            server_label="consistent",
+            server_evidence={"check": "pvalue"},
+            fingerprint="bad-df",
+            in_confirmed_result=True,
+            created_at=utcnow(),
+        )
+        session.add(bad)
+        session.commit()
+        voided = void_invalid_submissions(session, client.app.state.storage, client.app.state.settings)
+        session.commit()
+        assert voided == 1
+        assert session.get(Submission, bad.id).voided_at is not None
+        assert session.get(Submission, bad.id).in_confirmed_result is False
+        assert void_invalid_submissions(session, client.app.state.storage, client.app.state.settings) == 0
+    finally:
+        session.close()
+
+
 def test_dev_auth_rejects_outside_localhost(tmp_path):
     from publicpapers.config import Settings
 

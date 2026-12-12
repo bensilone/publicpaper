@@ -41,6 +41,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.items import main as items_main
 
         raise SystemExit(items_main(args[1:]))
+    if command == "submissions":
+        from publicpapers.jobs.submissions import main as submissions_main
+
+        raise SystemExit(submissions_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.models import Item
-from publicpapers.textrepair import repair_latin1_utf8
+from publicpapers.textrepair import repaired_or_none
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +32,7 @@ def repair_encoding() -> int:
     try:
         rows = session.scalars(select(Item).where(Item.is_hidden_test.is_(False)))
         for item in rows:
-            fixed = repair_latin1_utf8(item.text or "")
+            fixed = repaired_or_none(item.text or "")
             if fixed is None:
                 continue
             item.text = fixed

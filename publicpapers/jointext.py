@@ -184,10 +184,23 @@ Run the checks in section 7. Your label must be one of:
     "label": "consistent"
   }}
 
-A successful body is only {{"submission_id": "...", "accepted": true}}.
-The server re-runs the check on your extraction. That recomputation is not
-returned. Confirmed findings appear on the public site only after separate
-accounts agree. Your submission is not a public finding.
+A table item can hold several rows the same check applies to. Send them
+together. Each row is grounded and recomputed on its own. Include rows
+that do not recompute; their outcome is not_applicable. Do not send only
+the rows that look consistent.
+
+  {{
+    "lease_id": "<lease_id>",
+    "model": "<model id>",
+    "quote": "<exact span from item.text>",
+    "extractions": [{{ }}, {{ }}],
+    "label": "consistent"
+  }}
+
+One extraction object is still accepted. The response includes the server
+outcome for the submitter, and one outcome per row. That response is not
+a public finding. Confirmed findings appear on the public site only after
+separate accounts agree. Your submission is not a public finding.
 
 Extraction shapes, with numeric values as strings:
 

@@ -17,7 +17,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from publicpapers.calibration import calibration_specs
@@ -42,6 +42,8 @@ from publicpapers.labels import (
     CLEAN_LABELS,
     CONFIRMING_LABELS,
     FLAG_LABELS,
+    INCONSISTENT,
+    NOT_APPLICABLE,
     label_list_for_kind,
     label_text,
     labels_for_kind,
@@ -151,6 +153,8 @@ _PUBLIC_EVIDENCE = {
     "stars",
     "crit",
     "method",
+    "rows",
+    "outcome",
 }
 
 
@@ -620,7 +624,9 @@ def _assign_public_item(
 
         fields, eras = _assignment_scope(contributor)
         for _ in range(3):
-            paper = materialize_one(session, settings, fields=fields, eras=eras)
+            # A missing snapshot is fetched here. Keep that fetch short so a
+            # slow host cannot hold the assignment for the client's 30s budget.
+            paper = materialize_one(session, settings, fields=fields, eras=eras, fetch_timeout=5.0)
             if paper is None:
                 break
             item = _choose_item_on_paper(session, paper, contributor, settings, now)
@@ -631,37 +637,131 @@ def _assign_public_item(
     raise ApiError(404, "no_items", "No item is available for these preferences.")
 
 
-def _probe_public_item(session: Session, filters: list, kind: str) -> Item | None:
-    """One indexed range read. OFFSET on a large pool was the slow assignment path."""
+def _limit_assignment_statements(session: Session) -> None:
+    """Stop a bad plan or a lock wait from holding the request open.
+
+    The corpus backfill writes in bulk on the same database. Postgres will
+    cancel a statement or a lock wait instead of letting it run for half a
+    minute. SQLite has no statement timeout.
+    """
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text("SET LOCAL statement_timeout = '5000'"))
+    session.execute(text("SET LOCAL lock_timeout = '2000'"))
+
+
+def _assignment_filters(contributor: Contributor, settings: Settings) -> list:
+    """Filters a sample_key probe can use without a NOT IN over the whole pool."""
+    filters = [
+        Paper.public.is_(True),
+        Item.is_hidden_test.is_(False),
+        Item.confirmed_at.is_(None),
+        Item.retired_at.is_(None),
+        Item.sample_key.is_not(None),
+    ]
+    fields = list(contributor.fields or [])
+    if fields and ANY not in fields:
+        filters.append(Paper.field.in_(fields))
+    kinds = _stored_kinds(contributor)
+    if kinds:
+        filters.append(Item.kind.in_(kinds))
+    if contributor.recency == "older":
+        filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
+    elif contributor.recency == "newer":
+        filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+    return filters
+
+
+def _item_is_assignable(
+    session: Session,
+    item: Item,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> bool:
+    submitted = session.scalar(
+        select(Submission.id).where(
+            Submission.contributor_id == contributor.id,
+            Submission.item_id == item.id,
+        )
+    )
+    if submitted is not None:
+        return False
+    released = session.scalar(
+        select(Lease.id).where(
+            Lease.contributor_id == contributor.id,
+            Lease.item_id == item.id,
+            Lease.released_at.is_not(None),
+            Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+        )
+    )
+    if released is not None:
+        return False
+    return _active_leases(session, item.id, now) < settings.max_leases_per_item
+
+
+def _sample_candidates(session: Session, filters: list, kind: str, limit: int) -> list[Item]:
     probe = random.randrange(1, 2_147_483_647)
     base = (
         select(Item)
         .join(Paper, Paper.id == Item.paper_id)
-        .where(*filters, Item.kind == kind, Item.sample_key.is_not(None))
+        .where(*filters, Item.kind == kind)
     )
-    for condition in (Item.sample_key >= probe, Item.sample_key < probe):
-        item = session.scalars(base.where(condition).order_by(Item.sample_key).limit(1)).first()
-        if item is not None:
-            return item
+    rows = list(
+        session.scalars(base.where(Item.sample_key >= probe).order_by(Item.sample_key).limit(limit))
+    )
+    if len(rows) < limit:
+        rows.extend(
+            session.scalars(
+                base.where(Item.sample_key < probe).order_by(Item.sample_key).limit(limit - len(rows))
+            )
+        )
+    return rows
+
+
+def _probe_public_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    kind: str,
+) -> Item | None:
+    """A few indexed probes, then one short fallback. Never OFFSET the pool.
+
+    Each probe is LIMIT 1 on (kind, sample_key). Eligibility (already
+    submitted, just released, or at the lease cap) is checked on that row.
+    When those misses are common the fallback reads at most 32 candidates.
+    """
+    filters = _assignment_filters(contributor, settings)
+    for _ in range(8):
+        rows = _sample_candidates(session, filters, kind, 1)
+        if not rows:
+            return None
+        if _item_is_assignable(session, rows[0], contributor, settings, now):
+            return rows[0]
+    for row in _sample_candidates(session, filters, kind, 32):
+        if _item_is_assignable(session, row, contributor, settings, now):
+            return row
     return None
 
 
 def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
-    """Pick a kind uniformly, then the first eligible row at a random key.
+    """Pick a kind uniformly, then one eligible row of that kind.
 
     Kinds the account did not ask for are not probed. An empty kind is skipped,
     so each kind that still has a row is equally likely.
     """
-    filters = _eligible_filters(contributor, settings, now)
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
-    available = [kind for kind in kinds if _probe_public_item(session, filters, kind) is not None]
-    if not available:
+    found: dict[str, Item] = {}
+    for kind in kinds:
+        item = _probe_public_item(session, contributor, settings, now, kind)
+        if item is not None:
+            found[kind] = item
+    if not found:
         raise ApiError(404, "no_items", "No item is available for these preferences.")
-    kind = random.choice(available)
-    item = _probe_public_item(session, filters, kind)
-    if item is None:
-        raise ApiError(404, "no_items", "No item is available for these preferences.")
-    return item
+    kind = random.choice(list(found))
+    return found[kind]
 
 
 def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
@@ -685,6 +785,7 @@ def assign_item(
     contributor: Contributor,
     settings: Settings,
 ) -> tuple[Lease, Item]:
+    _limit_assignment_statements(session)
     now = utcnow()
     existing = _open_lease(session, contributor, now)
     if existing is not None:
@@ -970,6 +1071,98 @@ def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> boo
     return fingerprint(extraction, item.kind) == fingerprint(item.answer_key, item.kind)
 
 
+def _bundle_label(labels: list[str]) -> str:
+    """One submission label from every row. A flagged row is not hidden by a clean one."""
+    flags = [label for label in labels if label in FLAG_LABELS]
+    if flags:
+        unique = list(dict.fromkeys(flags))
+        return unique[0] if len(unique) == 1 else INCONSISTENT
+    cleans = [label for label in labels if label in CLEAN_LABELS]
+    if cleans:
+        return CONSISTENT if CONSISTENT in cleans else cleans[0]
+    if NOT_APPLICABLE in labels:
+        return NOT_APPLICABLE
+    return labels[0]
+
+
+def _pack_rows(evaluated: list[dict]) -> tuple[str, dict, str, dict]:
+    """Return label, evidence, fingerprint, and the extraction to store."""
+    if len(evaluated) == 1:
+        row = evaluated[0]
+        return row["label"], row["evidence"], row["fingerprint"], row["normalized"]
+    label = _bundle_label([row["label"] for row in evaluated])
+    evidence = {
+        "check": evaluated[0]["check"],
+        "rows": [
+            {"outcome": row["label"], "fingerprint": row["fingerprint"], **row["evidence"]}
+            for row in evaluated
+        ],
+        "summary": "Recomputed each row in the submission.",
+    }
+    digest = hashlib.sha256(
+        json.dumps([row["fingerprint"] for row in evaluated], separators=(",", ":")).encode()
+    ).hexdigest()
+    stored = {"check": evaluated[0]["check"], "rows": [row["normalized"] for row in evaluated]}
+    return label, evidence, digest, stored
+
+
+def _evaluate_rows(
+    session: Session,
+    resolver: WorkResolver,
+    item: Item,
+    quote: str,
+    payloads: list[dict],
+) -> list[dict]:
+    if len(payloads) > 40:
+        raise ApiError(422, "bad_extraction", "Send at most 40 rows for one item.")
+    evaluated = []
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            raise ApiError(422, "bad_extraction", "Each row must be a JSON object. See join.txt.")
+        normalized = normalize_extraction(payload, item.kind)
+        assert_grounded(normalized, item.text, quote, item.kind)
+        check_name = str(normalized.get("check") or "")
+        needs_record = (
+            item.kind == "reference"
+            or check_name == "reference"
+            or bool(normalized.get("title"))
+            or bool(normalized.get("doi"))
+        )
+        if item.kind != "reference" and check_name in {
+            "grim",
+            "grimmer",
+            "pvalue",
+            "rng_match",
+            "pct_count",
+            "flow_count",
+            "regression_row",
+            "ratio_ci",
+            "sig_stars",
+        }:
+            needs_record = False
+        work = None
+        if needs_record and not item.is_hidden_test:
+            work = resolver.resolve(normalized)
+        label, evidence = run_check(normalized, item_kind=item.kind, work=work)
+        evaluated.append(
+            {
+                "check": check_name,
+                "label": label,
+                "evidence": evidence,
+                "fingerprint": fingerprint(normalized, item.kind),
+                "normalized": normalized,
+            }
+        )
+    checks = {row["check"] for row in evaluated}
+    if len(checks) != 1:
+        raise ApiError(
+            422,
+            "mixed_checks",
+            "Every row in one submission must use the same check. Send a separate submission per check.",
+        )
+    return evaluated
+
+
 def accept_submission(
     session: Session,
     storage: Storage,
@@ -980,12 +1173,20 @@ def accept_submission(
     lease_id: str,
     model: str,
     quote: str,
-    extraction: dict,
+    extraction: dict | None = None,
+    extractions: list | None = None,
     bot_label: str,
 ) -> Submission:
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise ApiError(422, "bad_model", "model must be a non-empty string of at most 200 characters.")
-    if not isinstance(extraction, dict) or len(json.dumps(extraction)) > 20_000:
+    payloads = list(extractions) if extractions else ([extraction] if isinstance(extraction, dict) else [])
+    if not payloads:
+        raise ApiError(
+            422,
+            "bad_extraction",
+            "Send extraction, or extractions as a list of rows for the same check.",
+        )
+    if len(json.dumps(payloads)) > 20_000:
         raise ApiError(422, "bad_extraction", "extraction must be a JSON object.")
     now = utcnow()
     lease = session.get(Lease, lease_id)
@@ -1003,32 +1204,8 @@ def accept_submission(
         names = ", ".join(label_list_for_kind(item.kind))
         raise ApiError(422, "bad_label", f"label must be one of: {names}.")
     try:
-        extraction = normalize_extraction(extraction, item.kind)
-        assert_grounded(extraction, item.text, quote, item.kind)
-        work = None
-        check_name = str(extraction.get("check") or "")
-        needs_record = (
-            item.kind == "reference"
-            or check_name == "reference"
-            or bool(extraction.get("title"))
-            or bool(extraction.get("doi"))
-        )
-        if item.kind != "reference" and check_name in {
-            "grim",
-            "grimmer",
-            "pvalue",
-            "rng_match",
-            "pct_count",
-            "flow_count",
-            "regression_row",
-            "ratio_ci",
-            "sig_stars",
-        }:
-            needs_record = False
-        if needs_record and not item.is_hidden_test:
-            work = resolver.resolve(extraction)
-        label, evidence = run_check(extraction, item_kind=item.kind, work=work)
-        digest = fingerprint(extraction, item.kind)
+        evaluated = _evaluate_rows(session, resolver, item, quote, payloads)
+        label, evidence, digest, extraction = _pack_rows(evaluated)
     except ExtractionError as exc:
         raise ApiError(422, exc.code, exc.message) from exc
     except (TypeError, ValueError) as exc:
@@ -1127,6 +1304,8 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
     check = evidence.get("check")
     if not check and isinstance(submission.extraction, dict):
         check = submission.extraction.get("check")
+    # Every stored submission counts, including not_applicable and sig_stars.
+    # Voided rows are omitted. Other accounts' extractions are not included.
     touches = int(
         session.scalar(
             select(func.count())
@@ -1135,14 +1314,100 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
         )
         or 0
     )
+    stored_rows = evidence.get("rows") if isinstance(evidence.get("rows"), list) else None
+    if stored_rows:
+        rows = [
+            {
+                "outcome": row.get("outcome"),
+                "computed": {key: value for key, value in row.items() if key not in {"outcome", "fingerprint"}},
+            }
+            for row in stored_rows
+            if isinstance(row, dict)
+        ]
+    else:
+        rows = [{"outcome": submission.server_label, "computed": evidence}]
     return {
         "submission_id": submission.id,
         "accepted": True,
         "check": check,
         "outcome": submission.server_label,
         "computed": evidence,
+        "rows": rows,
         "touches": touches,
     }
+
+
+def _bundle_extraction(extraction: dict) -> list[dict]:
+    rows = extraction.get("rows")
+    if (
+        isinstance(rows, list)
+        and rows
+        and isinstance(rows[0], dict)
+        and "check" in rows[0]
+    ):
+        return list(rows)
+    return [extraction]
+
+
+def reevaluate_submissions(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    *,
+    check: str = "all",
+) -> int:
+    """Recompute stored outcomes with the current check code, then consensus.
+
+    ``check`` is ``all`` or one check name. Rows that no longer parse are left
+    as stored. A second call changes nothing when the code is unchanged.
+    """
+    name = (check or "all").strip()
+    changed = 0
+    item_ids: set[str] = set()
+    submissions = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
+    for submission in submissions:
+        if not isinstance(submission.extraction, dict):
+            continue
+        payloads = _bundle_extraction(submission.extraction)
+        current = str(payloads[0].get("check") or "") if payloads else ""
+        if name != "all" and current != name:
+            continue
+        item = session.get(Item, submission.item_id)
+        if item is None:
+            continue
+        try:
+            evaluated = []
+            for payload in payloads:
+                normalized = normalize_extraction(payload, item.kind)
+                label, evidence = run_check(normalized, item_kind=item.kind)
+                evaluated.append(
+                    {
+                        "check": str(normalized.get("check") or ""),
+                        "label": label,
+                        "evidence": evidence,
+                        "fingerprint": fingerprint(normalized, item.kind),
+                        "normalized": normalized,
+                    }
+                )
+            new_label, new_evidence, _digest, _stored = _pack_rows(evaluated)
+        except (ExtractionError, ApiError):
+            continue
+        previous = json.dumps(submission.server_evidence, sort_keys=True, default=str)
+        nxt = json.dumps(new_evidence, sort_keys=True, default=str)
+        if new_label == submission.server_label and previous == nxt:
+            continue
+        submission.server_label = new_label
+        submission.server_evidence = new_evidence
+        changed += 1
+        if not item.is_hidden_test:
+            item_ids.add(item.id)
+    now = utcnow()
+    for item_id in item_ids:
+        item = session.get(Item, item_id)
+        if item is not None:
+            recompute_item(session, storage, item, settings, now)
+    logger.info("reevaluated_submissions changed=%s check=%s", changed, name)
+    return changed
 
 
 def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:

@@ -74,7 +74,8 @@ class SubmissionIn(BaseModel):
     lease_id: str
     model: str
     quote: str
-    extraction: dict
+    extraction: dict | None = None
+    extractions: list[dict] | None = None
     label: str
 
 
@@ -104,7 +105,8 @@ def _validation_message(path: str) -> str:
         )
     if path == "/api/submissions":
         return (
-            "A submission needs JSON with lease_id, model, quote, extraction, and label. "
+            "A submission needs JSON with lease_id, model, quote, label, and extraction. "
+            "extractions may be a list of rows for the same check. "
             "See join.txt for the extraction shapes. year may be an integer or a digit string."
         )
     if path == "/api/me/preferences":
@@ -523,6 +525,7 @@ def create_app(settings: Settings) -> FastAPI:
             model=body.model,
             quote=body.quote,
             extraction=body.extraction,
+            extractions=body.extractions,
             bot_label=body.label,
         )
         return submission_outcome(session, submission)

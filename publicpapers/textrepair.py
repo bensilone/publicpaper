@@ -30,8 +30,34 @@ def repair_latin1_utf8(text: str) -> str | None:
     return fixed
 
 
+def _repair_partial(text: str) -> str:
+    """NBSP mojibake and a leftover lead byte after the rest was stripped.
+
+    Â + NBSP is U+00A0 read as Latin-1. Â before a normal space is that same
+    byte after the NBSP was turned into a space. A lone â between letters
+    (GCâMS) or after a number (1.74 â) is an en dash whose continuation
+    bytes were dropped. Complete three-byte sequences are left for the
+    Latin-1 round trip.
+    """
+    text = text.replace("\u00c2\u00a0", " ")
+    text = text.replace("\u00a0", " ")
+    text = re.sub(r"\u00c2(?= |\Z)", "", text)
+    text = re.sub(r"(?<=[A-Za-z0-9])\u00e2(?=[A-Za-z0-9])", "-", text)
+    text = re.sub(r"(?<=\d) ?\u00e2(?![\u0080-\u00bf])", "", text)
+    return text
+
+
 def repair_text(text: str) -> str:
-    return repair_latin1_utf8(text) or text
+    current = repair_latin1_utf8(text) or text
+    return _repair_partial(current)
+
+
+def repaired_or_none(text: str) -> str | None:
+    """None when repair would not change the text. A second call stays None."""
+    fixed = repair_text(text)
+    if fixed == text:
+        return None
+    return fixed
 
 
 def prepare_xml_bytes(payload: bytes) -> bytes:

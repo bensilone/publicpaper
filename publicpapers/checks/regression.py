@@ -34,9 +34,10 @@ def normalize_regression(data: dict, item_kind: str | None) -> dict:
         "check": "regression_row",
         "location": as_location(data.get("location")),
         "beta": as_printed(data.get("beta"), "beta"),
-        "se": as_printed(data.get("se"), "se"),
         "test": test,
     }
+    if data.get("se") not in (None, ""):
+        out["se"] = as_printed(data.get("se"), "se")
     for field in ("statistic", "ci_low", "ci_high"):
         value = _optional(data, field)
         if value is not None:
@@ -61,6 +62,11 @@ def normalize_regression(data: dict, item_kind: str | None) -> dict:
             raise ExtractionError("incomplete", "A t row needs df when p or a confidence interval is printed.")
     if ("ci_low" in out) ^ ("ci_high" in out):
         raise ExtractionError("incomplete", "Send both ci_low and ci_high, or neither.")
+    if "se" not in out and "ci_low" not in out:
+        raise ExtractionError(
+            "incomplete",
+            "A regression row needs se, or both ci_low and ci_high so SE can be derived.",
+        )
     return out
 
 
@@ -116,12 +122,40 @@ def _ratio(beta: str, se: str) -> tuple[Decimal, Decimal] | None:
     return quotient_image(printed_bin(beta), (se_low, se_high))
 
 
+def _se_image(extraction: dict, crit: Decimal) -> tuple[Decimal, Decimal] | None:
+    """Printed SE bin, or the bin implied by the CI and the critical value."""
+    if extraction.get("se"):
+        low, high = printed_bin(extraction["se"])
+        if high <= 0:
+            return None
+        return low, high
+    if not extraction.get("ci_low") or not extraction.get("ci_high") or crit <= 0:
+        return None
+    low_lo, low_hi = printed_bin(extraction["ci_low"])
+    high_lo, high_hi = printed_bin(extraction["ci_high"])
+    width_lo = high_lo - low_hi
+    width_hi = high_hi - low_lo
+    if width_hi <= 0:
+        return None
+    span = Decimal(2) * crit
+    low = width_lo / span
+    high = width_hi / span
+    if high <= 0:
+        return None
+    if low <= 0:
+        low = high / Decimal(1000)
+    return low, high
+
+
 def regression_result(extraction: dict) -> tuple[str, dict]:
     beta = extraction["beta"]
-    se = extraction["se"]
+    se = extraction.get("se")
     test = extraction.get("test") or "z"
     df = extraction.get("df")
-    ratio = _ratio(beta, se)
+    derived = not se
+    crit = _critical(df if test == "t" else None)
+    se_image = _se_image(extraction, crit)
+    ratio = None if se_image is None or se_image[0] <= 0 else quotient_image(printed_bin(beta), se_image)
     failures: list[str] = []
     checked = 0
     evidence: dict = {
@@ -131,6 +165,10 @@ def regression_result(extraction: dict) -> tuple[str, dict]:
         "test": test,
         "df": df,
     }
+    if derived and se_image is not None:
+        evidence["se_low"] = format(se_image[0], "f")
+        evidence["se_high"] = format(se_image[1], "f")
+        evidence["se_from_ci"] = True
     if extraction.get("statistic"):
         checked += 1
         if ratio is None or not meets_printed(ratio[0], ratio[1], extraction["statistic"]):
@@ -149,22 +187,25 @@ def regression_result(extraction: dict) -> tuple[str, dict]:
             if not _p_matches(p_low, p_high, extraction["p"]):
                 failures.append("the p implied by beta / SE does not meet the printed p")
     if extraction.get("ci_low") and extraction.get("ci_high"):
-        checked += 1
-        crit = _critical(df if test == "t" else None)
         evidence["crit"] = format(crit, "f")
-        se_low, se_high = printed_bin(se)
-        b_low, b_high = printed_bin(beta)
-        if se_low <= 0:
-            failures.append("SE is not a positive number, so the interval was not recomputed")
+        evidence["ci_low"] = extraction["ci_low"]
+        evidence["ci_high"] = extraction["ci_high"]
+        if derived:
+            # The interval is the source of SE. Checking it against itself adds nothing.
+            checked += 1
         else:
-            low_image = (b_low - crit * se_high, b_high - crit * se_low)
-            high_image = (b_low + crit * se_low, b_high + crit * se_high)
-            evidence["ci_low"] = extraction["ci_low"]
-            evidence["ci_high"] = extraction["ci_high"]
-            if not meets_printed(low_image[0], low_image[1], extraction["ci_low"]):
-                failures.append("the lower interval bound does not meet beta − critical·SE")
-            if not meets_printed(high_image[0], high_image[1], extraction["ci_high"]):
-                failures.append("the upper interval bound does not meet beta + critical·SE")
+            checked += 1
+            if se_image is None or se_image[0] <= 0:
+                failures.append("SE is not a positive number, so the interval was not recomputed")
+            else:
+                se_low, se_high = se_image
+                b_low, b_high = printed_bin(beta)
+                low_image = (b_low - crit * se_high, b_high - crit * se_low)
+                high_image = (b_low + crit * se_low, b_high + crit * se_high)
+                if not meets_printed(low_image[0], low_image[1], extraction["ci_low"]):
+                    failures.append("the lower interval bound does not meet beta − critical·SE")
+                if not meets_printed(high_image[0], high_image[1], extraction["ci_high"]):
+                    failures.append("the upper interval bound does not meet beta + critical·SE")
     if checked == 0:
         return NOT_APPLICABLE, {
             "check": "regression_row",

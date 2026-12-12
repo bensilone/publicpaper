@@ -1,0 +1,56 @@
+"""Undo UTF-8 text that was decoded as Latin-1, and prefer UTF-8 when parsing XML.
+
+A minus sign U+2212 is the UTF-8 bytes E2 88 92. Read as Latin-1 those bytes
+become the three characters â, \\x88, \\x92. The repair encodes back to Latin-1
+and decodes as UTF-8, and it runs only when both steps succeed. A second run
+finds a real minus, which does not fit in Latin-1, and leaves the text alone.
+"""
+
+from __future__ import annotations
+
+import re
+
+_ENCODING = re.compile(br"""encoding\s*=\s*(['"])([^'"]+)\1""", re.I)
+
+
+def repair_latin1_utf8(text: str) -> str | None:
+    """Return the repaired string, or None when the round trip does not apply."""
+    if not text:
+        return None
+    try:
+        raw = text.encode("latin-1")
+    except UnicodeEncodeError:
+        return None
+    try:
+        fixed = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if fixed == text:
+        return None
+    return fixed
+
+
+def repair_text(text: str) -> str:
+    return repair_latin1_utf8(text) or text
+
+
+def prepare_xml_bytes(payload: bytes) -> bytes:
+    """Parse UTF-8 bytes as UTF-8 even when the declaration says Latin-1.
+
+    Publishers sometimes label a UTF-8 file as ISO-8859-1. ElementTree then
+    decodes the minus, the en dash, and Greek letters as mojibake. When the
+    bytes are valid UTF-8, the declaration is rewritten before the parse.
+    """
+    if not payload:
+        return payload
+    match = _ENCODING.search(payload[:400])
+    if match is None:
+        return payload
+    declared = match.group(2).decode("ascii", "ignore").lower().replace("_", "-")
+    if declared in {"utf-8", "utf8"}:
+        return payload
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload
+    return payload[: match.start(2)] + b"UTF-8" + payload[match.end(2) :]

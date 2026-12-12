@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from datetime import datetime
 
 from sqlalchemy import (
@@ -96,6 +97,8 @@ class Item(Base):
     # Set when a reference has no checkable title and has never been submitted.
     # Assignment ignores these rows. Items that already have a submission stay.
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Random probe for assignment. Null only on rows written before the column existed.
+    sample_key: Mapped[int | None] = mapped_column(Integer, nullable=True, default=lambda: secrets.randbelow(2_147_483_646) + 1)
 
 
 class Lease(Base):

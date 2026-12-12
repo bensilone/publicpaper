@@ -27,7 +27,9 @@ def _stars(value: object) -> str:
 
 
 def _legend(value: object) -> list[tuple[str, str]]:
-    if not isinstance(value, dict) or not value:
+    if value in (None, "", {}):
+        return []
+    if not isinstance(value, dict):
         raise ExtractionError(
             "bad_legend",
             "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
@@ -125,8 +127,8 @@ def stars_result(extraction: dict) -> tuple[str, dict]:
     if not legend:
         return NOT_APPLICABLE, {
             "check": "sig_stars",
-            "reason": "no legend",
-            "summary": "The table note did not supply a marker legend.",
+            "reason": "no_legend",
+            "summary": "No significance legend was printed in the quote, so the marker was not compared.",
         }
     try:
         printed = _normalize_printed(str(extraction.get("stars") or ""), legend)

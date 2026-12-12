@@ -139,8 +139,9 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         ]
     elif kind == "regression_row":
         payload["beta"] = _num(extraction.get("beta"), "beta")
-        payload["se"] = _num(extraction.get("se"), "se")
         payload["test"] = str(extraction.get("test") or "z")
+        if extraction.get("se") not in (None, ""):
+            payload["se"] = _num(extraction.get("se"), "se")
         for field in ("statistic", "ci_low", "ci_high"):
             if extraction.get(field) not in (None, ""):
                 payload[field] = _num(extraction.get(field), field)
@@ -156,6 +157,8 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
                 payload[field] = _num(extraction.get(field), field)
         if extraction.get("p") not in (None, ""):
             payload["p"] = str(extraction.get("p"))
+        if extraction.get("method"):
+            payload["method"] = str(extraction.get("method"))
     else:
         payload["stars"] = str(extraction.get("stars") or "")
         legend = extraction.get("legend") or []

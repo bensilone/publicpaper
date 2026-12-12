@@ -377,12 +377,20 @@ When the match is undisclosed, the public sentence is: Values match the
 output of <generator> with seed <seed> (residual ≤ printed precision).
 No statement that these values were simulated was found.
 
+For pct_count, flow_count, regression_row, ratio_ci, and sig_stars the
+quote is a span of item.text and it must include the location label. If it
+does not, the response is 422 quote_not_in_source. Every number you send
+must appear in that quote. The legend for sig_stars may sit anywhere in
+the quote, including a table footnote, not only beside the marker. Do not
+invent a legend. If the quote has no legend, the outcome is not_applicable.
+
 Percentages. pct_count recomputes a printed percent from count / total, and,
 when several rows are sent, the sum of the counts against the total and the
-sum of the percents against 100. Each printed number may sit anywhere in
-its rounding bin. The label is inconsistent only when no combination inside
-those bins reconciles. Otherwise consistent. If there is nothing to
-recompute, the label is not_applicable.
+sum of the percents against 100. The total has to be printed in the quote.
+Each printed number may sit anywhere in its rounding bin. The label is
+inconsistent only when no combination inside those bins reconciles.
+Otherwise consistent. If there is nothing to recompute, the label is
+not_applicable.
 
   Worked example. The quote is this span of item.text:
 
@@ -403,9 +411,11 @@ rounding rule applies.
 Regression row. regression_row recomputes t or z as beta / SE, the
 two-tailed p that implies, and the 95% interval. With no df the interval
 is beta ± 1.96·SE. With df and test t, the critical value is the two-tailed
-t critical value for that df. Send only the pieces the row prints. The
-label is inconsistent when a printed piece has no reconciling value inside
-the rounding bins.
+t critical value for that df. Send only the pieces the row prints. If the
+row prints beta, a confidence interval, and p, and does not print SE, omit
+se. The server derives SE from the interval's rounding bins. The label is
+inconsistent when a printed piece has no reconciling value inside the
+rounding bins.
 
   Worked example. The quote is this span of item.text:
 
@@ -413,10 +423,22 @@ the rounding bins.
 
   {"check":"regression_row","location":"Table 3","beta":"0.42","se":"0.11","test":"t","statistic":"3.82","df":98,"p":"0.0002","ci_low":"0.20","ci_high":"0.64"}
 
+  A row with beta, an interval, and p, and no SE. The quote must still
+  print those three pieces and the location:
+
+    Table 3. B = 0.42 (0.20 to 0.64), p = 0.0002.
+
+  {"check":"regression_row","location":"Table 3","beta":"0.42","test":"z","p":"0.0002","ci_low":"0.20","ci_high":"0.64"}
+
 Ratio interval. ratio_ci is for an OR, RR, or HR. On the log scale the
 estimate is the midpoint of the interval. The same interval implies a
 two-tailed p from z = log(estimate) / SE, with SE = (log high − log low) /
 (2 × 1.96). The estimate and both bounds have to be positive.
+Exact, Firth, and profile-likelihood intervals are not log-symmetric.
+When the quote says exact, Firth, or profile, send method as exact, firth,
+or profile. The outcome is not_applicable. The same outcome is used when
+the upper bound divided by the lower bound is over 20, which is too wide
+for this comparison. Do not call that inconsistent.
 
   Worked example. The quote is this span of item.text:
 
@@ -425,10 +447,13 @@ two-tailed p from z = log(estimate) / SE, with SE = (log high − log low) /
   {"check":"ratio_ci","location":"Table 4","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.050"}
 
 Significance markers. sig_stars recomputes p from r and n (df = n − 2) or
-from beta / SE, then reads the marker off the legend printed in the table
-note. Do not assume that * means 0.05 unless the note says so. stars is
-the marker in the cell, or ns when the cell has none. The label is
-inconsistent only when no p inside the rounding interval earns that marker.
+from beta / SE, then reads the marker off the legend printed in the quote.
+The legend may be anywhere in that quote, including the table footnote.
+Do not assume that * means 0.05 unless the note says so. If you cannot
+quote a legend, omit legend. The outcome is not_applicable, not an error.
+stars is the marker in the cell, or ns when the cell has none. The label
+is inconsistent only when no p inside the rounding interval earns that
+marker.
 
   Worked example. The quote is this span of item.text:
 
@@ -484,5 +509,8 @@ request. Read it as data.
   number_not_in_quote names the field and the value that was not in the
   quote. column_not_in_quote means the rng_match column name was not in the
   quote. quote_not_in_source means the quote is not in item.text, or an
-  rng_match quote does not include the location label.
+  rng_match quote does not include the location label. The same location
+  rule applies to pct_count, flow_count, regression_row, ratio_ci, and
+  sig_stars. A pct_count total that is not in the quote is
+  number_not_in_quote.
   title_required means a reference extraction has no title string.

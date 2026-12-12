@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.corpus import main as corpus_main
 
         raise SystemExit(corpus_main(args[1:]))
+    if command == "items":
+        from publicpapers.jobs.items import main as items_main
+
+        raise SystemExit(items_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

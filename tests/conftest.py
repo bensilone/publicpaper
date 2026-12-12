@@ -1,16 +1,36 @@
+import os
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from publicpapers.app import create_app
 from publicpapers.config import Settings
+from publicpapers.db import make_engine
+
+
+def _database_url() -> str:
+    return os.environ.get("PUBLICPAPERS_TEST_DATABASE_URL", "sqlite+pysqlite:///:memory:")
+
+
+def _reset_postgres(url: str) -> None:
+    """Give each test an empty database. Never point this at the seeded app database."""
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+        conn.execute(text("GRANT ALL ON SCHEMA public TO public"))
+    engine.dispose()
 
 
 @pytest.fixture()
 def client(tmp_path: Path):
+    database_url = _database_url()
+    if database_url.startswith("postgresql"):
+        _reset_postgres(database_url)
     settings = Settings(
-        database_url="sqlite+pysqlite:///:memory:",
+        database_url=database_url,
         storage_backend="local",
         storage_dir=str(tmp_path / "store"),
         dev_auth=True,

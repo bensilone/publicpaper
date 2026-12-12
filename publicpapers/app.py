@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,6 +39,7 @@ from publicpapers.service import (
     public_paper,
     public_stats,
     recent_confirmed,
+    release_lease,
     set_preferences,
     upsert_github_contributor,
 )
@@ -44,6 +47,7 @@ from publicpapers.storage import build_storage
 
 _SITE = Path(__file__).resolve().parent / "site"
 templates = Jinja2Templates(directory=str(_SITE / "templates"))
+logger = logging.getLogger("publicpapers")
 
 
 class PreferencesIn(BaseModel):
@@ -75,6 +79,11 @@ class IntakeIn(BaseModel):
 class DevicePollIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     device_code: str
+
+
+class ReleaseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = None
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -146,6 +155,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError):
         return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception):
+        trace_id = uuid.uuid4().hex
+        logger.exception("internal_error trace_id=%s path=%s", trace_id, request.url.path)
+        return JSONResponse({"error": "internal_error", "trace_id": trace_id}, status_code=500)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError):
@@ -359,6 +374,29 @@ def create_app(settings: Settings) -> FastAPI:
         lease, item = assign_item(session, contributor, settings)
         paper = session.get(Paper, item.paper_id)
         return assignment_payload(lease, item, paper)
+
+    @app.post("/api/assignments/{lease_id}/release")
+    async def api_release(
+        lease_id: str,
+        request: Request,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        reason = None
+        raw = await request.body()
+        if raw:
+            if "application/json" not in request.headers.get("content-type", ""):
+                raise ApiError(415, "json_required", "Send JSON, or an empty body.")
+            try:
+                body = ReleaseIn.model_validate(await request.json())
+            except Exception as exc:
+                raise ApiError(
+                    422,
+                    "bad_release_reason",
+                    "reason must be skip or cannot_process, or omitted.",
+                ) from exc
+            reason = body.reason or None
+        return release_lease(session, contributor, lease_id, reason)
 
     @app.post("/api/submissions")
     def api_submit(

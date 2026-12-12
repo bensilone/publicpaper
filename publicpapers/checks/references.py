@@ -59,31 +59,94 @@ def _norm_name(value: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def family_name(raw: str) -> str:
+def _tokens(raw: str) -> list[str]:
+    return [part for part in raw.replace(".", " ").split() if part]
+
+
+def _is_initial(token: str) -> bool:
+    return len(token) == 1 and token.isalpha()
+
+
+def _initial_letters(raw: str) -> str:
+    letters = []
+    for token in _tokens(raw):
+        if token.casefold() in _PARTICLES:
+            continue
+        if token[:1].isalpha():
+            letters.append(token[0].casefold())
+    return "".join(letters)
+
+
+def _split_author(raw: str) -> tuple[str, str]:
+    """Surname and initials from a name in any common printed form."""
     text = raw.strip()
     text = re.sub(r"\bet\s+al\.?$", "", text, flags=re.I).strip(" ,;")
-    if not text:
-        return ""
+    if not text or text.casefold() in {"et al", "etal"}:
+        return "", ""
     if "," in text:
-        return _norm_name(text.split(",", 1)[0])
-    parts = [part for part in text.replace(".", " ").split() if part]
+        left, right = text.split(",", 1)
+        return _norm_name(left), _initial_letters(right)
+    parts = _tokens(text)
     if not parts:
-        return ""
-    # "Doe J" and "Doe J." put the surname first and an initial last.
-    if len(parts) >= 2 and len(parts[-1]) == 1:
-        parts = parts[:-1]
+        return "", ""
+    if all(_is_initial(part) for part in parts):
+        return "", ""
+    if _is_initial(parts[-1]):
+        index = len(parts) - 1
+        while index > 0 and _is_initial(parts[index]):
+            index -= 1
+        surname = _norm_name(" ".join(parts[: index + 1]))
+        initials = "".join(part[0].casefold() for part in parts[index + 1 :])
+        return surname, initials
+    if _is_initial(parts[0]):
+        index = 0
+        while index < len(parts) - 1 and _is_initial(parts[index]):
+            index += 1
+        initials = "".join(part[0].casefold() for part in parts[:index])
+        return _norm_name(" ".join(parts[index:])), initials
+    surname_parts = [parts[-1]]
+    given = parts[:-1]
     if len(parts) >= 2 and parts[-2].casefold() in _PARTICLES:
-        return _norm_name(parts[-2] + " " + parts[-1])
-    return _norm_name(parts[-1])
+        surname_parts = [parts[-2], parts[-1]]
+        given = parts[:-2]
+    return _norm_name(" ".join(surname_parts)), _initial_letters(" ".join(given))
+
+
+def family_name(raw: str) -> str:
+    return _split_author(raw)[0]
+
+
+def canonical_author(raw: str) -> str:
+    """Surname plus the first initial, when one was printed.
+
+    "Cavender-Bares J", "J. Cavender-Bares", and "Jeannine Cavender-Bares"
+    all become "cavender-bares j".
+    """
+    surname, initials = _split_author(raw)
+    if not surname:
+        return ""
+    if initials:
+        return f"{surname} {initials[0]}"
+    return surname
 
 
 def family_set(names: list[str]) -> set[str]:
     found = set()
     for name in names:
-        family = family_name(name)
-        if family and family not in {"et al", "etal"}:
-            found.add(family)
+        key = canonical_author(name)
+        if key:
+            found.add(key)
     return found
+
+
+def _authors_compatible(left: str, right: str) -> bool:
+    left_surname, _, left_initial = left.partition(" ")
+    right_surname, _, right_initial = right.partition(" ")
+    if left_surname != right_surname:
+        return False
+    if not left_initial or not right_initial:
+        return True
+    return left_initial[0] == right_initial[0]
 
 
 def title_similarity(left: str, right: str) -> float:
@@ -105,14 +168,24 @@ def titles_match(left: str, right: str) -> bool:
 
 
 def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tuple[bool, float]:
-    left = family_set(extracted)
-    right = family_set(record)
+    left = [key for key in (canonical_author(name) for name in extracted) if key]
+    right = [key for key in (canonical_author(name) for name in record) if key]
     if not left or not right:
         return False, 0.0
-    union = left | right
-    score = len(left & right) / len(union)
+    used: set[int] = set()
+    matched = 0
+    for name in left:
+        for index, other in enumerate(right):
+            if index in used:
+                continue
+            if _authors_compatible(name, other):
+                used.add(index)
+                matched += 1
+                break
+    union = len(left) + len(right) - matched
+    score = matched / union if union else 0.0
     if et_al:
-        return left <= right, score
+        return matched == len(left), score
     return score >= 0.5, score
 
 
@@ -158,15 +231,18 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
         raise ExtractionError("bad_doi", "doi must be a string such as 10.1000/example, or omit it.")
     doi = norm_doi(raw_doi if isinstance(raw_doi, str) else None)
     et_al = any("et al" in author.casefold() for author in authors)
-    # A citation may print no DOI. Title is enough to search; authors and year
-    # are checked when they were printed.
+    # extraction.year is the year printed in the reference. work.year is the
+    # cited record's own year. The citing paper's year is not compared here.
+    cited_year = work.year
     evidence: dict = {
         "check": "reference",
         "resolved": work.found,
         "doi": doi or work.doi,
         "retracted": bool(work.retracted),
         "record_title": work.title,
-        "record_year": work.year,
+        "printed_year": year,
+        "cited_work_year": cited_year,
+        "record_year": cited_year,
         "record_authors": list(work.authors),
         "source": work.source,
     }
@@ -184,11 +260,11 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
         doi_ok = False
     else:
         doi_ok = True
-    if year is None or work.year is None:
+    if year is None or cited_year is None:
         year_ok = True
         year_compared = False
     else:
-        year_ok = int(year) == int(work.year)
+        year_ok = int(year) == int(cited_year)
         year_compared = True
     title_ok = titles_match(title, work.title or "")
     evidence.update(

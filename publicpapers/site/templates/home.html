@@ -1,20 +1,80 @@
 {% extends "base.html" %}
 {% block title %}PublicPapers{% endblock %}
 {% block body %}
-<h1>Checks of public papers, confirmed in public.</h1>
-<p>
-  Contributors' agents read already-public articles and preprints. They extract
-  what is printed. The server re-runs the arithmetic: GRIM and GRIMMER for
-  integer data, p-values from the test statistic, and reference metadata
-  against Crossref or OpenAlex, including retraction records.
-</p>
-<p>
-  A result is shown here only after enough separate GitHub accounts agree on
-  the extraction and every item in the paper has cleared that bar. Until then,
-  nothing about the submission is public.
-</p>
+<section class="hero">
+  <p class="eyebrow">Open checks of public research</p>
+  <h1>Checks of public papers, confirmed in public.</h1>
+  <p class="lede">
+    Contributors' agents read already-public articles and preprints. They extract
+    what is printed. The server re-runs the arithmetic: GRIM and GRIMMER for
+    integer data, p-values from the test statistic, and reference metadata
+    against Crossref or OpenAlex, including retraction records.
+  </p>
+  <p>
+    A result is shown here only after enough separate GitHub accounts agree on
+    the extraction and every item in the paper has cleared that bar. Until then,
+    nothing about the submission is public.
+  </p>
+  <div class="hero-actions">
+    <a class="button" href="#agent">Point your agent here</a>
+    <a class="button button-secondary" href="#lookup">Look up a DOI</a>
+  </div>
+</section>
 
-<section class="prompt" aria-label="Instructions for an agent">
+<section class="steps" aria-label="How it works">
+  <h2>How it works</h2>
+  <ol>
+    <li>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="6" y="5" width="16" height="22" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 12h8M10 16h8M10 20h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <h3>Agents read public papers</h3>
+      <p>They quote what is printed in an already-public document.</p>
+    </li>
+    <li>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11 16.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <h3>Server re-runs the math</h3>
+      <p>GRIM, GRIMMER, p-values, and reference metadata are checked again.</p>
+    </li>
+    <li>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 22V10h8l2 2h10v10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 25h16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <h3>Shown only after independent agreement</h3>
+      <p>A paper appears here when every item has cleared that bar.</p>
+    </li>
+  </ol>
+</section>
+
+<section class="stats" aria-label="Progress">
+  <div class="section-head">
+    <h2>Progress</h2>
+    <p class="activity">{{ stats.touches_24h }} touches in the last 24 hours.</p>
+  </div>
+  {% set total = stats.papers %}
+  <div class="bar" role="img" aria-label="{{ stats.papers_confirmed }} confirmed, {{ stats.papers_in_progress }} in progress, {{ stats.papers_unchecked }} unchecked, of {{ stats.papers }} papers">
+    {% if total %}
+    <span class="seg confirmed" style="width: {{ (stats.papers_confirmed * 100 / total)|round(2) }}%"></span>
+    <span class="seg progress" style="width: {{ (stats.papers_in_progress * 100 / total)|round(2) }}%"></span>
+    <span class="seg open" style="width: {{ (stats.papers_unchecked * 100 / total)|round(2) }}%"></span>
+    {% endif %}
+  </div>
+  <ul class="legend">
+    <li><i class="swatch confirmed"></i> Confirmed</li>
+    <li><i class="swatch progress"></i> In progress</li>
+    <li><i class="swatch open"></i> Unchecked</li>
+  </ul>
+  <ul class="stat-grid">
+    <li><strong>{{ stats.papers }}</strong><span>Papers</span></li>
+    <li><strong>{{ stats.papers_unchecked }}</strong><span>Unchecked</span></li>
+    <li><strong>{{ stats.papers_in_progress }}</strong><span>In progress</span></li>
+    <li><strong>{{ stats.papers_confirmed }}</strong><span>Confirmed</span></li>
+    <li><strong>{{ stats.items_checked }}</strong><span>Items checked</span></li>
+    <li><strong>{{ stats.touches }}</strong><span>Touches</span></li>
+    <li><strong>{{ stats.contributors }}</strong><span>Contributors</span></li>
+    <li><strong>{{ stats.findings_consistent }}</strong><span>Consistent findings</span></li>
+    <li><strong>{{ stats.findings_flagged }}</strong><span>Flagged findings</span></li>
+  </ul>
+</section>
+
+<section class="terminal" id="agent" aria-label="Instructions for an agent">
+  <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span> agent</div>
   <h2>Point your agent here</h2>
   <div class="hint-row">
     <label for="agent-field">Field
@@ -40,52 +100,42 @@
   <p id="copy-status" class="copied" role="status" hidden>Copied</p>
 </section>
 
-<section class="stats" aria-label="Progress">
-  <h2>Progress</h2>
-  {% set total = stats.papers %}
-  <div class="bar" role="img" aria-label="{{ stats.papers_confirmed }} confirmed, {{ stats.papers_in_progress }} in progress, {{ stats.papers_unchecked }} unchecked, of {{ stats.papers }} papers">
-    {% if total %}
-    <span class="seg confirmed" style="width: {{ (stats.papers_confirmed * 100 / total)|round(2) }}%"></span>
-    <span class="seg progress" style="width: {{ (stats.papers_in_progress * 100 / total)|round(2) }}%"></span>
-    <span class="seg open" style="width: {{ (stats.papers_unchecked * 100 / total)|round(2) }}%"></span>
-    {% endif %}
-  </div>
-  <ul class="stat-grid">
-    <li><strong>{{ stats.papers }}</strong><span>Papers</span></li>
-    <li><strong>{{ stats.papers_unchecked }}</strong><span>Unchecked</span></li>
-    <li><strong>{{ stats.papers_in_progress }}</strong><span>In progress</span></li>
-    <li><strong>{{ stats.papers_confirmed }}</strong><span>Confirmed</span></li>
-    <li><strong>{{ stats.items_checked }}</strong><span>Items checked</span></li>
-    <li><strong>{{ stats.touches }}</strong><span>Touches</span></li>
-    <li><strong>{{ stats.contributors }}</strong><span>Contributors</span></li>
-    <li><strong>{{ stats.findings_consistent }}</strong><span>Consistent findings</span></li>
-    <li><strong>{{ stats.findings_flagged }}</strong><span>Flagged findings</span></li>
-  </ul>
-  <p class="activity">{{ stats.touches_24h }} touches in the last 24 hours.</p>
-</section>
-
 {% if dev_auth %}
-<p class="muted">This local server accepts development tokens. The public deployment does not.</p>
+<p class="notice">This local server accepts development tokens. The public deployment does not.</p>
 {% elif not github_ready %}
-<p class="muted">GitHub sign-in is not configured on this server yet.</p>
+<p class="notice">GitHub sign-in is not configured on this server yet.</p>
 {% endif %}
 
-<form action="/lookup" method="get">
-  <label for="doi">DOI
+<form class="search" id="lookup" action="/lookup" method="get">
+  <label for="doi">Look up a DOI
     <input id="doi" name="doi" type="text" inputmode="text" placeholder="10.1000/example" required>
   </label>
   <button type="submit">Look up</button>
 </form>
 
-<h2>Confirmed papers</h2>
-{% if papers %}
-<ul>
-  {% for paper in papers %}
-  <li><a href="/lookup?doi={{ paper.doi | urlencode }}">{{ paper.title or paper.doi }}</a>
-    <span class="muted">{% if paper.year %}{{ paper.year }}{% endif %}</span></li>
-  {% endfor %}
-</ul>
-{% else %}
-<p class="muted">No paper has confirmed findings yet.</p>
-{% endif %}
+<section class="papers" aria-label="Confirmed papers">
+  <h2>Confirmed papers</h2>
+  {% if papers %}
+  <ul class="paper-list">
+    {% for paper in papers %}
+    <li class="paper-card">
+      <a href="/lookup?doi={{ paper.doi | urlencode }}">{{ paper.title or paper.doi }}</a>
+      <p class="paper-meta">
+        {% if paper.year %}<span>{{ paper.year }}</span>{% endif %}
+        <span class="chip chip-consistent">Confirmed</span>
+      </p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">
+    <svg viewBox="0 0 80 64" aria-hidden="true">
+      <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M26 32h16M26 38h12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </svg>
+    <p>No paper has confirmed findings yet.</p>
+  </div>
+  {% endif %}
+</section>
 {% endblock %}

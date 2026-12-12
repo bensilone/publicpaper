@@ -1,9 +1,29 @@
 {% extends "base.html" %}
 {% block title %}Account · PublicPapers{% endblock %}
 {% block body %}
-<h1>{{ contributor.login }}</h1>
-<p>GitHub account created {{ contributor.github_created_at }}.</p>
-<p>Preferences: {{ contributor.fields | join(", ") or "any (default)" }}, recency {{ contributor.recency }}, kinds {{ contributor.kinds | join(", ") }}.</p>
-<p>Calibration items scored: {{ contributor.test_total }}{% if contributor.test_accuracy is not none %} · accuracy {{ "%.0f"|format(contributor.test_accuracy * 100) }}%{% endif %}.</p>
-<p>Change preferences with <code>PUT /api/me/preferences</code>, as join.txt describes. This page does not send messages and has no payment controls.</p>
+<article class="record">
+  <p class="eyebrow">Account</p>
+  <h1>{{ contributor.login }}</h1>
+  <p>GitHub account created {{ contributor.github_created_at }}.</p>
+  <dl class="account-facts">
+    <div>
+      <dt>Fields</dt>
+      <dd>{{ contributor.fields | join(", ") or "any (default)" }}</dd>
+    </div>
+    <div>
+      <dt>Recency</dt>
+      <dd>{{ contributor.recency }}</dd>
+    </div>
+    <div>
+      <dt>Kinds</dt>
+      <dd>{{ contributor.kinds | join(", ") }}</dd>
+    </div>
+    <div>
+      <dt>Calibration items scored</dt>
+      <dd>{{ contributor.test_total }}{% if contributor.test_accuracy is not none %} · accuracy {{ "%.0f"|format(contributor.test_accuracy * 100) }}%{% endif %}</dd>
+    </div>
+  </dl>
+  <p>Preferences: {{ contributor.fields | join(", ") or "any (default)" }}, recency {{ contributor.recency }}, kinds {{ contributor.kinds | join(", ") }}.</p>
+  <p>Change preferences with <code>PUT /api/me/preferences</code>, as join.txt describes. This page does not send messages.</p>
+</article>
 {% endblock %}

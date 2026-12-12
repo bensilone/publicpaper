@@ -7,8 +7,8 @@
   if (toggle) {
     function paintToggle() {
       var dark = currentTheme() === "dark";
-      toggle.textContent = dark ? "Light" : "Dark";
       toggle.setAttribute("aria-pressed", dark ? "true" : "false");
+      toggle.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
     }
     paintToggle();
     toggle.addEventListener("click", function () {
@@ -19,6 +19,23 @@
       } catch (e) {}
       paintToggle();
     });
+  }
+
+  var navButton = document.getElementById("nav-toggle");
+  var header = document.querySelector(".site-header");
+  if (navButton && header) {
+    navButton.addEventListener("click", function () {
+      var open = header.classList.toggle("nav-open");
+      navButton.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+
+  var path = window.location.pathname;
+  var links = document.querySelectorAll("#site-nav a");
+  for (var i = 0; i < links.length; i++) {
+    if (links[i].getAttribute("href") === path) {
+      links[i].setAttribute("aria-current", "page");
+    }
   }
 
   var prompt = document.getElementById("agent-prompt");

@@ -17,7 +17,7 @@ from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, STATISTICALLY_IMPOSS
 
 def grim_totals(mean: str, n: int) -> list[int]:
     if n < 1:
-        raise ExtractionError("n_must_be_positive")
+        raise ExtractionError("n_must_be_positive", "n must be a positive integer.")
     places = decimal_places(mean)
     target = parse_reported(mean)
     ulp = Decimal(10) ** -places if places else Decimal(1)
@@ -40,7 +40,10 @@ def grim_result(extraction: dict) -> tuple[str, dict]:
     mean = extraction.get("mean")
     n = extraction.get("n")
     if not isinstance(mean, str) or not isinstance(n, int) or isinstance(n, bool):
-        raise ExtractionError("incomplete")
+        raise ExtractionError(
+            "incomplete",
+            "A GRIM extraction needs mean as a string and n as an integer.",
+        )
     totals = grim_totals(mean, n)
     label = CONSISTENT if totals else STATISTICALLY_IMPOSSIBLE
     return label, {

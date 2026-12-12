@@ -79,6 +79,24 @@ def upgrade_schema(engine) -> None:
         "JSONB NOT NULL DEFAULT '[]'::jsonb",
         "JSON NOT NULL DEFAULT '[]'",
     )
+    _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
+    _ensure_indexes(engine)
+
+
+_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_items_kind_paper ON items (kind, paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_items_retired_kind ON items (retired_at, kind)",
+    "CREATE INDEX IF NOT EXISTS ix_items_confirmed_at ON items (confirmed_at)",
+    "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
+    "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+)
+
+
+def _ensure_indexes(engine) -> None:
+    """Idempotent. CREATE INDEX IF NOT EXISTS is safe on the existing production database."""
+    with engine.begin() as conn:
+        for statement in _INDEXES:
+            conn.execute(text(statement))
 
 
 def _add_column(engine, table: str, column: str, postgres_type: str, other_type: str) -> None:

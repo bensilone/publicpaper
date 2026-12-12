@@ -92,6 +92,9 @@ class Item(Base):
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmed_contributor_ids: Mapped[list | None] = mapped_column(JSONValue, nullable=True)
     supporter_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Set when a reference has no checkable title and has never been submitted.
+    # Assignment ignores these rows. Items that already have a submission stay.
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Lease(Base):

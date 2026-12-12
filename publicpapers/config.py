@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     calibration_tests: int = 3
     test_item_rate: float = 0.1
     recency_cutoff_year: int = 2015
+    stats_cache_seconds: int = 30
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

@@ -5,7 +5,8 @@ import pytest
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.grimmer import grimmer_result, min_sum_squares
 from publicpapers.checks.grimmer import _realizable
-from publicpapers.labels import CONSISTENT, STATISTICALLY_IMPOSSIBLE
+from publicpapers.checks.grimmer import GRIMMER_MAX_N
+from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, STATISTICALLY_IMPOSSIBLE
 
 
 def _exhaustive(n, lo, hi):
@@ -33,6 +34,21 @@ def test_known_sample_passes_and_a_fine_sd_fails():
     label, evidence = grimmer_result({"mean": "3.00", "sd": "0.10", "n": 5})
     assert label == STATISTICALLY_IMPOSSIBLE
     assert evidence["reason"] == "no_sum_of_squares_in_rounding_bin"
+
+
+def test_large_n_is_not_diagnostic():
+    label, evidence = grimmer_result({"mean": "2.83", "sd": "0.76", "n": 2647})
+    assert label == NOT_APPLICABLE
+    assert evidence["reason"] == "not_diagnostic_at_this_sample_size"
+    assert "not diagnostic" in evidence["message"]
+    at_limit, limit_evidence = grimmer_result({"mean": "2.83", "sd": "0.76", "n": GRIMMER_MAX_N})
+    assert at_limit == NOT_APPLICABLE
+    assert limit_evidence["reason"] == "not_diagnostic_at_this_sample_size"
+    # One below the limit still runs the check. This mean fails GRIM, so the
+    # search does not walk thousands of integers.
+    below, below_evidence = grimmer_result({"mean": "0.001", "sd": "0.10", "n": GRIMMER_MAX_N - 1})
+    assert below == STATISTICALLY_IMPOSSIBLE
+    assert below_evidence["reason"] == "mean_fails_grim"
 
 
 def test_grim_failure_short_circuits_grimmer():

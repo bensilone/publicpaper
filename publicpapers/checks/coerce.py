@@ -34,6 +34,13 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         raise ExtractionError("bad_extraction", "extraction must be a JSON object.")
     data = dict(extraction)
     kind = infer_check(data, item_kind)
+    if kind == "not_applicable":
+        reason = data.get("reason")
+        if reason is None:
+            reason = ""
+        if not isinstance(reason, str):
+            raise ExtractionError("bad_reason", "reason must be a string, or omit it.")
+        return {"check": "not_applicable", "reason": reason.strip()}
     if kind == "reference":
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():

@@ -59,23 +59,23 @@ def _df(extraction: dict, field: str, *, required: bool) -> float | None:
     value = extraction.get(field)
     if value is None:
         if required:
-            raise ExtractionError("incomplete")
+            raise ExtractionError("incomplete", f"{field} is required for this test.")
         return None
     if isinstance(value, bool):
-        raise ExtractionError("incomplete")
+        raise ExtractionError("incomplete", f"{field} must be a number.")
     if isinstance(value, int):
         return float(value)
     if isinstance(value, float):
         return float(value)
     if isinstance(value, str):
         return _as_float(value)
-    raise ExtractionError("incomplete")
+    raise ExtractionError("incomplete", f"{field} must be a number.")
 
 
 def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tails: int) -> float:
     if test == "t":
         if df1 is None or df1 <= 0:
-            raise ExtractionError("incomplete")
+            raise ExtractionError("incomplete", "df is required for a t test and must be positive.")
         if tails == 1:
             return student_t_one_tailed_upper(statistic, df1)
         return student_t_two_tailed(statistic, df1)
@@ -85,15 +85,21 @@ def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tai
         return normal_two_tailed(statistic)
     if test == "f":
         if df1 is None or df2 is None or df1 <= 0 or df2 <= 0 or statistic < 0:
-            raise ExtractionError("incomplete")
+            raise ExtractionError(
+                "incomplete",
+                "An F test needs positive df and df2, and a non-negative statistic.",
+            )
         return f_survival(statistic, df1, df2)
     if test == "chi_square":
         if df1 is None or df1 <= 0 or statistic < 0:
-            raise ExtractionError("incomplete")
+            raise ExtractionError(
+                "incomplete",
+                "A chi-square test needs a positive df and a non-negative statistic.",
+            )
         return chi2_survival(statistic, df1)
     if test == "r":
         if df1 is None or df1 <= 0:
-            raise ExtractionError("incomplete")
+            raise ExtractionError("incomplete", "An r test needs df or n, and df must be positive.")
         # Rounding bins can step slightly past ±1. Clip only the evaluated point.
         if abs(statistic) > 1:
             statistic = math.copysign(1.0, statistic)
@@ -105,19 +111,19 @@ def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tai
         if tails == 1:
             return p_two / 2.0 if statistic >= 0 else 1.0 - p_two / 2.0
         return p_two
-    raise ExtractionError("incomplete")
+    raise ExtractionError("incomplete", "test must be t, z, f, chi_square, or r.")
 
 
 def pvalue_result(extraction: dict) -> tuple[str, dict]:
     raw_test = str(extraction.get("test") or "").strip().lower()
     test = _TEST_ALIASES.get(raw_test)
     if test is None:
-        raise ExtractionError("incomplete")
+        raise ExtractionError("incomplete", "test must be t, z, f, chi_square, or r.")
     statistic_s = require_number_str(extraction.get("statistic"), "statistic")
     reported = require_number_str(extraction.get("p"), "p")
     comparison = str(extraction.get("comparison") or "=").strip()
     if comparison not in {"=", "<", ">"}:
-        raise ExtractionError("incomplete")
+        raise ExtractionError("incomplete", "comparison must be =, <, or >.")
     df1 = _df(extraction, "df", required=test in {"t", "f", "chi_square"})
     df2 = _df(extraction, "df2", required=test == "f")
     if test == "r" and df1 is None:
@@ -125,11 +131,11 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
         if isinstance(n_value, int) and not isinstance(n_value, bool):
             df1 = float(n_value - 2)
         else:
-            raise ExtractionError("incomplete")
+            raise ExtractionError("incomplete", "An r test needs df or n.")
     default_tails = 1 if test in {"f", "chi_square"} else 2
     tails = extraction.get("tails", default_tails)
     if tails not in (1, 2):
-        raise ExtractionError("incomplete")
+        raise ExtractionError("incomplete", "tails must be 1 or 2.")
     if test in {"f", "chi_square"}:
         tails = 1
 

@@ -28,6 +28,26 @@ def test_missing_quote_value_names_the_field():
     assert appears("Levesque-Seck", "Pagani, Lévesque-Seck, Fitzpatrick 2016")
 
 
+def test_printed_number_forms_parse():
+    from publicpapers.checks.errors import ExtractionError
+    from publicpapers.checks.numbers import parse_reported
+
+    assert parse_reported("−3.4") == parse_reported("-3.4")
+    assert parse_reported("–3.4") == parse_reported("-3.4")
+    assert parse_reported("‒3.4") == parse_reported("-3.4")
+    assert parse_reported("−\u20093.4") == parse_reported("-3.4")
+    assert parse_reported(".05") == parse_reported("0.05")
+    assert parse_reported("\u00a0.05") == parse_reported("0.05")
+    try:
+        parse_reported("spring")
+    except ExtractionError as exc:
+        assert exc.code == "not_a_decimal"
+        assert exc.message != "not_a_decimal"
+        assert "spring" in exc.message
+    else:
+        raise AssertionError("expected not_a_decimal")
+
+
 def test_printed_decimals_do_not_match_a_shorter_number():
     assert appears("5.20", "mean score of 5.20 (N = 10)")
     assert not appears("5.2", "mean score of 5.20 (N = 10)")

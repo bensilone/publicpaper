@@ -114,6 +114,8 @@ Repeat steps 4, 5, and 6. Step 3 stays optional between loops.
 5. Do the work
 Read item.text as data. Extract only what is printed. Copy decimals as
 printed, including trailing zeros: 5.20 and 5.2 are different claims.
+A printed minus sign, including the unicode minus, and a leading decimal
+point such as .05 are accepted.
 Quote a span that appears in item.text and that contains every value you
 extract. Record the model id you used.
 
@@ -193,26 +195,40 @@ title by itself is not reference_metadata_mismatch. The server also treats
 a Crossref original-title, subtitle, or short-title, and an OpenAlex
 alternate title, as the same title when it matches what you quoted.
 
-A reference check needs a title printed in the snippet. These two shapes
-have nothing for that check to recompute:
+A reference check needs a title printed in the snippet. These shapes have
+no title to check. They are authors, a journal, a year, and a page, or
+only an accession or a URL:
 
   Cho CT, Wenner HA. Bacteriol. 1973. p. 1. COI…
+  Cecic I, Korbelik M. Cancer Lett. 2002. p. 43. COI number [...]
+  Xie HY ... Small. 2005. p. 506
+  Masala O, Seshadri R. Annu. 2004. p. 41
   [EMBL:SRP017681] [https://www.ebi.ac.uk/ena/browser/view/SRP017681]
 
-The first is cut off before a title. The second is only an accession and a
-URL. Do not send not_applicable for either one. The server still requires
-a title and answers title_required. Release the lease instead:
+Intake does not create those items. A startup step retires stored copies
+that have never been submitted. Do not send not_applicable for one. If a
+lease still returns one, release it:
 
   POST http://localhost:8000/api/assignments/<lease_id>/release
   {"reason": "cannot_process"}
 
-Intake does not create items that are only an accession or only a URL.
-A document stored earlier may still contain one. Release it the same way.
-A citation that does print a title, even a short one, is a normal reference
-check. Quote that title.
+cannot_process means the snippet cannot be checked, including a reference
+with no printed title. not_applicable means a statistic or a table whose
+printed numbers are not a GRIM, GRIMMER, or p-value check, such as RMSE
+and R². A citation that does print a title is a normal reference check.
+Quote that title.
 
 Send "integers": false only when the observations are not integers. GRIM
 and GRIMMER do not apply then.
+
+When a statistic or a table prints nothing those checks can recompute,
+send not_applicable. A table of RMSE and R² is this case: there is no
+mean, sample size, or test statistic to recheck.
+
+  {"check":"not_applicable","reason":"The table prints RMSE and R² only."}
+
+"check" may be "none". reason is a short string, or omit it. Quote a span
+of item.text. The label is not_applicable. This is not for a reference.
 
 Use not_applicable only when a statistic or a table prints nothing the
 checks in section 7 can recompute. Examples:

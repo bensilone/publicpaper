@@ -9,8 +9,17 @@ from publicpapers.checks.errors import ExtractionError
 
 
 def ascii_number(raw: str) -> str:
-    """Compatibility digits become ASCII so a printed ５.２０ is the number 5.20."""
+    """Printed numbers become ASCII before parsing.
+
+    U+2212, U+2012, and U+2013 are minus signs. Non-breaking and thin spaces
+    are removed. Compatibility digits such as ５.２０ become 5.20. A leading
+    "." is left for the parser, which already accepts ".05".
+    """
     text = unicodedata.normalize("NFKC", raw.strip())
+    for dash in ("\u2212", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014"):
+        text = text.replace(dash, "-")
+    # NFKC turns thin spaces into ordinary spaces. A printed number has none.
+    text = "".join(char for char in text if not char.isspace())
     chars = []
     for char in text:
         if char.isdecimal():
@@ -28,7 +37,7 @@ def decimal_places(raw: str) -> int:
         return 0
     frac = text.split(".", 1)[1]
     if not frac.isdigit():
-        raise ExtractionError("not_a_decimal")
+        raise ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.")
     return len(frac)
 
 
@@ -41,7 +50,7 @@ def parse_reported(raw: str) -> Decimal:
     try:
         value = Decimal(text)
     except Exception as exc:
-        raise ExtractionError("not_a_decimal") from exc
+        raise ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.") from exc
     places = decimal_places(raw)
     quant = Decimal(10) ** -places if places else Decimal(1)
     return value.quantize(quant, rounding=ROUND_HALF_UP)
@@ -90,5 +99,13 @@ def require_int(value: object, field: str) -> int:
 
 def require_number_str(value: object, field: str) -> str:
     text = require_str(value, field)
-    parse_reported(text)
+    try:
+        parse_reported(text)
+    except ExtractionError as exc:
+        if exc.code == "not_a_decimal":
+            raise ExtractionError(
+                "not_a_decimal",
+                f"Could not parse {field} value {text!r} as a decimal.",
+            ) from exc
+        raise
     return text

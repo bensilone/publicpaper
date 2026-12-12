@@ -31,6 +31,9 @@ from publicpapers.checks.numbers import (
 from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, STATISTICALLY_IMPOSSIBLE
 
 _NODE_CAP = 2_000_000
+# Above this size the integer search is not diagnostic and the recursion
+# cannot finish. The result is not_applicable, not a server error.
+GRIMMER_MAX_N = 200
 
 
 def min_sum_squares(n: int, total: int) -> int:
@@ -159,7 +162,7 @@ def _candidate_sum_squares(
     places = decimal_places(sd)
     target = parse_reported(sd)
     if target < 0:
-        raise ExtractionError("sd_must_be_non_negative")
+        raise ExtractionError("sd_must_be_non_negative", "sd must be zero or positive.")
     ulp = Decimal(10) ** -places if places else Decimal(1)
     low = target - ulp / 2
     high = target + ulp / 2
@@ -207,6 +210,16 @@ def grimmer_result(extraction: dict) -> tuple[str, dict]:
     n = require_int(extraction.get("n"), "n")
     if n < 2:
         return NOT_APPLICABLE, {"check": "grimmer", "reason": "n_below_2"}
+    if n >= GRIMMER_MAX_N:
+        return NOT_APPLICABLE, {
+            "check": "grimmer",
+            "reason": "not_diagnostic_at_this_sample_size",
+            "n": n,
+            "message": (
+                f"GRIMMER is not diagnostic at this sample size (n={n}). "
+                f"The integer search applies below n={GRIMMER_MAX_N}."
+            ),
+        }
     population = str(extraction.get("sd_kind") or "sample").lower() == "population"
     totals = grim_totals(mean, n)
     evidence = {

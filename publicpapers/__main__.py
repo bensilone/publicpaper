@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     if command == "consensus":
         from publicpapers.jobs.consensus import main as consensus_main
 
-        raise SystemExit(consensus_main())
+        raise SystemExit(consensus_main(args[1:]))
     if command == "corpus":
         from publicpapers.jobs.corpus import main as corpus_main
 
@@ -53,6 +53,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.leases import main as leases_main
 
         raise SystemExit(leases_main(args[1:]))
+    if command == "metadata":
+        from publicpapers.jobs.metadata import main as metadata_main
+
+        raise SystemExit(metadata_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

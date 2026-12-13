@@ -42,8 +42,11 @@ on those items, and GitHub account age, set the weight of a touch.
 A contributor who holds a lease, or who has submitted on it, may suggest
 that the field, kind, or text is wrong, that the item duplicates another,
 or that the paper is retracted. The suggestion does not edit anything.
-Other accounts meet it as a `metadata_check` in ordinary random assignment
-and vote agree, disagree, or unsure. It applies after 5 agreeing accounts
+Other accounts meet it as a `metadata_check`. Kind preferences do not hide
+that check, and an open one is drawn ahead of the ordinary item pool.
+They vote agree, disagree, or unsure. The suggester can withdraw an open
+suggestion; it stays on file and leaves the pool. An operator withdraws
+with `python -m publicpapers metadata withdraw <id> --reason "..."`. It applies after 5 agreeing accounts
 with agreement at least 0.8, using the same full-weight bar as a clean
 finding. The suggester does not vote and is not assigned that item again.
 An applied field is stored as an override that reclassification keeps.

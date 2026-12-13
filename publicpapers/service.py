@@ -745,7 +745,9 @@ def _assign_public_item(
                 raise
             pool_item = None
     should_open = pool_item is None or (
-        settings.corpus_open_rate > 0 and random.random() < settings.corpus_open_rate
+        pool_item.kind != METADATA_CHECK_KIND
+        and settings.corpus_open_rate > 0
+        and random.random() < settings.corpus_open_rate
     )
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
@@ -783,7 +785,7 @@ def _limit_assignment_statements(session: Session) -> None:
     session.execute(text("SET LOCAL lock_timeout = '2000'"))
 
 
-def _assignment_filters(contributor: Contributor, settings: Settings) -> list:
+def _assignment_filters(contributor: Contributor, settings: Settings, *, kind: str | None = None) -> list:
     """Filters a sample_key probe can use without a NOT IN over the whole pool."""
     filters = [
         Paper.public.is_(True),
@@ -796,7 +798,10 @@ def _assignment_filters(contributor: Contributor, settings: Settings) -> list:
     if fields and ANY not in fields:
         filters.append(Paper.field.in_(fields))
     kinds = _stored_kinds(contributor)
-    if kinds:
+    # A metadata check is not a statistic, table, or reference. A preference
+    # for those kinds must not hide it, or one open check never surfaces
+    # behind the rest of the pool.
+    if kinds and kind != METADATA_CHECK_KIND:
         filters.append(Item.kind.in_(kinds))
     if contributor.recency == "older":
         filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
@@ -869,7 +874,7 @@ def _probe_public_item(
     submitted, just released, or at the lease cap) is checked on that row.
     When those misses are common the fallback reads at most 32 candidates.
     """
-    filters = _assignment_filters(contributor, settings)
+    filters = _assignment_filters(contributor, settings, kind=kind)
     for _ in range(8):
         rows = _sample_candidates(session, filters, kind, 1)
         if not rows:
@@ -889,13 +894,18 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     so each kind that still has a row is equally likely.
     """
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
-    if METADATA_CHECK_KIND not in kinds:
-        kinds = [*kinds, METADATA_CHECK_KIND]
+    # One open metadata check must not wait behind tens of thousands of
+    # ordinary items, and a corpus open must not replace it.
+    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND)
+    if meta is not None and random.random() < 0.5:
+        return meta
     found: dict[str, Item] = {}
     for kind in kinds:
         item = _probe_public_item(session, contributor, settings, now, kind)
         if item is not None:
             found[kind] = item
+    if meta is not None:
+        found[METADATA_CHECK_KIND] = meta
     if not found:
         raise ApiError(
         404,
@@ -1173,11 +1183,146 @@ def recompute_item(
         return
     zeroed = zeroed_contributor_ids(session, storage, paper, settings, now)
     submissions = list(session.scalars(select(Submission).where(Submission.item_id == item.id)))
+    contributors = {
+        row.id: row
+        for row in session.scalars(
+            select(Contributor).where(Contributor.id.in_({row.contributor_id for row in submissions} or {""}))
+        )
+    }
+    decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now)
+    _store_decision(item, decision, now)
+    private_log(
+        session,
+        storage,
+        kind="consensus",
+        paper_id=paper.id,
+        item_id=item.id,
+        payload={
+            "label": item.confirmed_label,
+            "supporters": item.supporter_count,
+            "zeroed": sorted(zeroed),
+        },
+    )
+    recompute_paper(session, paper, now)
+
+
+def recompute_all(session: Session, storage: Storage, settings: Settings) -> int:
+    """Full recompute. Prefer the consensus job, which batches and commits."""
+    now = utcnow()
+    paper_ids = list(
+        session.scalars(
+            select(Item.paper_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(Item.is_hidden_test.is_(False), Paper.public.is_(True))
+            .distinct()
+        )
+    )
+    return recompute_papers(session, storage, settings, paper_ids, now)
+
+
+def recompute_papers(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    paper_ids: list[str],
+    now: datetime,
+) -> int:
+    """Recompute every public item on these papers. One query per table, not per item.
+
+    Cluster membership is still per paper. A private log is written when a new
+    cluster is recorded, not once per item.
+    """
+    if not paper_ids:
+        return 0
+    papers = {
+        paper.id: paper
+        for paper in session.scalars(select(Paper).where(Paper.id.in_(paper_ids)))
+    }
+    items = list(
+        session.scalars(
+            select(Item).where(
+                Item.paper_id.in_(paper_ids),
+                Item.is_hidden_test.is_(False),
+            )
+        )
+    )
+    item_ids = [item.id for item in items]
+    submissions: list[Submission] = []
+    if item_ids:
+        submissions = list(session.scalars(select(Submission).where(Submission.item_id.in_(item_ids))))
+    contributor_ids = list({row.contributor_id for row in submissions})
+    contributors = {}
+    if contributor_ids:
+        contributors = {
+            row.id: row
+            for row in session.scalars(select(Contributor).where(Contributor.id.in_(contributor_ids)))
+        }
+    flags = list(session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id.in_(paper_ids))))
+    items_by_paper: dict[str, list[Item]] = {}
+    for item in items:
+        items_by_paper.setdefault(item.paper_id, []).append(item)
+    submissions_by_item: dict[str, list[Submission]] = {}
+    for submission in submissions:
+        submissions_by_item.setdefault(submission.item_id, []).append(submission)
+    flags_by_paper: dict[str, list[ClusterFlag]] = {}
+    for flag in flags:
+        flags_by_paper.setdefault(flag.paper_id, []).append(flag)
+    counted = 0
+    for paper_id in paper_ids:
+        paper = papers.get(paper_id)
+        if paper is None or not paper.public:
+            continue
+        paper_items = items_by_paper.get(paper_id, [])
+        paper_submissions = [row for item in paper_items for row in submissions_by_item.get(item.id, [])]
+        zeroed = _zeroed_for_paper(
+            session,
+            storage,
+            settings,
+            paper,
+            paper_submissions,
+            contributors,
+            flags_by_paper.get(paper_id, []),
+            now,
+        )
+        for item in paper_items:
+            if item.kind == METADATA_CHECK_KIND:
+                continue
+            decision = _decision_for_submissions(
+                submissions_by_item.get(item.id, []),
+                contributors,
+                zeroed,
+                settings,
+                now,
+            )
+            _store_decision(item, decision, now)
+            counted += 1
+        visible = [
+            item
+            for item in paper_items
+            if item.retired_at is None and item.kind != METADATA_CHECK_KIND
+        ]
+        visible_ids = {item.id for item in visible}
+        _sync_paper_confirmation(
+            paper,
+            visible,
+            [row for row in paper_submissions if row.item_id in visible_ids],
+            now,
+        )
+    return counted
+
+
+def _decision_for_submissions(
+    submissions: list[Submission],
+    contributors: dict[str, Contributor],
+    zeroed: set[str],
+    settings: Settings,
+    now: datetime,
+) -> Decision | None:
     touches: list[Touch] = []
     for submission in submissions:
         if submission.voided_at is not None:
             continue
-        contributor = session.get(Contributor, submission.contributor_id)
+        contributor = contributors.get(submission.contributor_id)
         if contributor is None:
             continue
         weight = touch_weight(
@@ -1198,11 +1343,14 @@ def recompute_item(
                 created_at=as_utc(submission.created_at),
             )
         )
-    decision = decide(
+    return decide(
         touches,
         clean_weight=settings.clean_pass_weight,
         flag_weight=settings.flag_weight,
     )
+
+
+def _store_decision(item: Item, decision: Decision | None, now: datetime) -> None:
     if decision is None:
         item.confirmed_label = None
         item.confirmed_fingerprint = None
@@ -1211,36 +1359,85 @@ def recompute_item(
         item.confirmed_contributor_ids = None
         item.confirmed_at = None
         item.supporter_count = 0
+        return
+    item.confirmed_label = decision.label
+    item.confirmed_fingerprint = decision.fingerprint
+    item.confirmed_quote = decision.quote
+    item.confirmed_evidence = decision.evidence
+    item.confirmed_contributor_ids = list(decision.contributor_ids)
+    item.supporter_count = decision.supporters
+    if item.confirmed_at is None:
+        item.confirmed_at = now
+
+
+def _sync_paper_confirmation(
+    paper: Paper,
+    visible: list[Item],
+    submissions: list[Submission],
+    now: datetime,
+) -> None:
+    """Match recompute_paper: the paper is confirmed only when every live item is."""
+    if visible and all(item.confirmed_at is not None for item in visible):
+        if paper.confirmed_at is None:
+            paper.confirmed_at = now
     else:
-        item.confirmed_label = decision.label
-        item.confirmed_fingerprint = decision.fingerprint
-        item.confirmed_quote = decision.quote
-        item.confirmed_evidence = decision.evidence
-        item.confirmed_contributor_ids = list(decision.contributor_ids)
-        item.supporter_count = decision.supporters
-        if item.confirmed_at is None:
-            item.confirmed_at = now
-    private_log(
-        session,
-        storage,
-        kind="consensus",
-        paper_id=paper.id,
-        item_id=item.id,
-        payload={
-            "label": item.confirmed_label,
-            "supporters": item.supporter_count,
-            "zeroed": sorted(zeroed),
-        },
+        paper.confirmed_at = None
+    confirmed = bool(visible) and paper.confirmed_at is not None
+    by_id = {item.id: item for item in visible}
+    for submission in submissions:
+        item = by_id.get(submission.item_id)
+        if submission.voided_at is not None or item is None or not confirmed:
+            if item is not None:
+                submission.in_confirmed_result = False
+            continue
+        supporters = set(item.confirmed_contributor_ids or [])
+        submission.in_confirmed_result = (
+            submission.fingerprint == item.confirmed_fingerprint
+            and submission.contributor_id in supporters
+        )
+
+
+def _zeroed_for_paper(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    paper: Paper,
+    submissions: list[Submission],
+    contributors: dict[str, Contributor],
+    flags: list[ClusterFlag],
+    now: datetime,
+) -> set[str]:
+    people_by_id: dict[str, Person] = {}
+    for submission in submissions:
+        contributor = contributors.get(submission.contributor_id)
+        if contributor is None or contributor.id in people_by_id:
+            continue
+        people_by_id[contributor.id] = Person(
+            contributor.id,
+            as_utc(contributor.github_created_at),
+            as_utc(contributor.created_at),
+        )
+    people = list(people_by_id.values())
+    fresh = new_account_cluster_ids(
+        people,
+        now=now,
+        min_accounts=settings.cluster_min_accounts,
+        new_account_age=timedelta(days=settings.new_account_days),
     )
-    recompute_paper(session, paper, now)
-
-
-def recompute_all(session: Session, storage: Storage, settings: Settings) -> int:
-    now = utcnow()
-    items = list(session.scalars(select(Item).where(Item.is_hidden_test.is_(False))))
-    for item in items:
-        recompute_item(session, storage, item, settings, now)
-    return len(items)
+    if fresh:
+        _record_cluster(session, storage, paper.id, "new_account_cluster", fresh, now)
+    for group in same_day_groups(
+        people,
+        window=timedelta(hours=settings.cluster_window_hours),
+        min_accounts=settings.cluster_min_accounts,
+    ):
+        _record_cluster(session, storage, paper.id, "same_day_github", group, now)
+    sticky: set[str] = set()
+    for flag in flags:
+        if flag.reason == "new_account_cluster":
+            sticky.update(flag.contributor_ids or [])
+    sticky.update(fresh)
+    return sticky
 
 
 def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> bool:
@@ -1428,6 +1625,7 @@ def accept_submission(
         fingerprint=digest,
         in_confirmed_result=False,
         created_at=now,
+        touched_at=now,
     )
     session.add(submission)
     lease.submitted_at = now
@@ -1602,6 +1800,7 @@ def reevaluate_submissions(
         if was_void:
             submission.voided_at = None
             submission.void_reason = None
+        submission.touched_at = utcnow()
         changed += 1
         if not item.is_hidden_test:
             item_ids.add(item.id)
@@ -1679,6 +1878,7 @@ def amend_submission_label(
     entry = {"label": label, "at": utcnow().isoformat(), "source": source}
     history.append(entry)
     submission.label_amendments = history
+    submission.touched_at = utcnow()
     private_log(
         session,
         storage,
@@ -2059,6 +2259,7 @@ def _mark_void(submission: Submission, now: datetime, reason: str) -> None:
     submission.voided_at = now
     submission.void_reason = reason
     submission.in_confirmed_result = False
+    submission.touched_at = now
 
 
 def void_submissions_on_released_leases(session: Session, storage: Storage, settings: Settings) -> int:
@@ -2276,6 +2477,7 @@ def restore_voided_submissions(
             continue
         submission.voided_at = None
         submission.void_reason = None
+        submission.touched_at = utcnow()
         restored.append(submission.id)
         touched_items.add(item.id)
         logger.warning(

@@ -143,6 +143,9 @@ class Submission(Base):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     in_confirmed_result: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Create, void, restore, and label amendment. Consensus uses it as the
+    # incremental watermark. Null only on rows written before the column existed.
+    touched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set when a stored submission fails a later validation rule, or when an
     # operator reopens the item. The row stays. Consensus ignores it.
     # void_reason says why. An admin: prefix, and the reopen reason, are not restored.
@@ -246,8 +249,11 @@ class MetadataSuggestion(Base):
     proposed_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str] = mapped_column(Text)
     evidence: Mapped[str] = mapped_column(Text)
+    # DOI, URL, or OpenAlex id parsed from evidence, when one is present.
+    evidence_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)
     reject_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    withdraw_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -280,3 +286,12 @@ class MetadataChange(Base):
     confirmer_count: Mapped[int] = mapped_column(Integer, default=0)
     suggested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class JobWatermark(Base):
+    """When a maintenance job last finished. Consensus reads this to stay incremental."""
+
+    __tablename__ = "job_watermarks"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -1,29 +1,189 @@
-"""Recompute every item. Safe to rerun after a threshold change."""
+"""Recompute confirmed labels. Incremental unless --full is passed.
+
+The job does not scan corpus_papers. Schema setup skips corpus indexes so a
+corpus backfill is not locked. Open metadata suggestions are resolved here,
+and that step reads corpus_papers only by paper id when a suggestion applies.
+"""
 
 from __future__ import annotations
 
-from publicpapers.config import get_settings
+import argparse
+import logging
+import time
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from publicpapers.config import Settings, get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.service import ensure_hidden_tests, recompute_all
-from publicpapers.storage import build_storage
+from publicpapers.models import Item, JobWatermark, MetadataSuggestion, MetadataVote, Paper, Submission
+from publicpapers.service import ensure_hidden_tests, recompute_papers
+from publicpapers.storage import Storage, build_storage
+from publicpapers.suggestions import resolve_open_suggestions
+
+log = logging.getLogger("publicpapers.consensus")
+
+WATERMARK = "consensus"
+_PAPER_CHUNK = 200
+_LOG_EVERY = 1000
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Recompute item consensus")
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Recompute every public item. The default is items touched since the last success.",
+    )
+    args = parser.parse_args(argv)
     settings = get_settings()
+    started = time.perf_counter()
+    log.info("consensus start full=%s", args.full)
     engine = make_engine(settings.database_url)
-    init_db(engine)
+    log.info("consensus phase=schema")
+    # Corpus indexes are created by the API boot, not here. CREATE INDEX on
+    # corpus_papers locks that table while the backfill is writing it.
+    init_db(engine, corpus_indexes=False)
+    log.info("consensus phase=schema done elapsed=%.2f", time.perf_counter() - started)
     factory = make_session_factory(engine)
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     with factory() as session:
-        ensure_hidden_tests(session, storage)
-        count = recompute_all(session, storage, settings)
-        from publicpapers.suggestions import resolve_open_suggestions
-
-        resolved = resolve_open_suggestions(session, settings)
-        session.commit()
-    print(f"recomputed {count} items")
-    print(f"resolved {resolved} metadata suggestions")
+        result = run_consensus(session, storage, settings, full=args.full, started=started)
+    log.info(
+        "consensus done items=%s papers=%s suggestions=%s full=%s elapsed=%.2f",
+        result["items"],
+        result["papers"],
+        result["suggestions"],
+        result["full"],
+        result["elapsed"],
+    )
     return 0
+
+
+def run_consensus(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    *,
+    full: bool = False,
+    started: float | None = None,
+) -> dict:
+    """Recompute dirty papers, then open metadata suggestions. Commits in chunks.
+
+    A missing watermark runs a full pass once and stores the clock captured
+    at the start, so touches that arrive during the run are picked up next time.
+    """
+    from publicpapers.service import utcnow
+
+    clock = started if started is not None else time.perf_counter()
+    mark = utcnow()
+    log.info("consensus phase=hidden_tests")
+    ensure_hidden_tests(session, storage)
+    session.commit()
+    log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
+
+    watermark = None if full else _watermark(session)
+    ran_full = full or watermark is None
+    if watermark is None and not full:
+        log.info("consensus phase=select no watermark, full recompute")
+    log.info(
+        "consensus phase=select since=%s",
+        "full" if ran_full else watermark.isoformat(),
+    )
+    paper_ids = consensus_paper_ids(session, None if ran_full else watermark)
+    session.commit()
+    log.info(
+        "consensus phase=select papers=%s elapsed=%.2f",
+        len(paper_ids),
+        time.perf_counter() - clock,
+    )
+
+    log.info("consensus phase=recompute start papers=%s", len(paper_ids))
+    items = 0
+    next_log = _LOG_EVERY
+    for offset in range(0, len(paper_ids), _PAPER_CHUNK):
+        chunk = paper_ids[offset : offset + _PAPER_CHUNK]
+        counted = recompute_papers(session, storage, settings, chunk, mark)
+        session.commit()
+        items += counted
+        finished_chunk = offset + len(chunk) >= len(paper_ids)
+        if items >= next_log or finished_chunk:
+            log.info(
+                "consensus phase=recompute processed=%s elapsed=%.2f",
+                items,
+                time.perf_counter() - clock,
+            )
+            while next_log <= items:
+                next_log += _LOG_EVERY
+
+    log.info("consensus phase=suggestions")
+    resolved = resolve_open_suggestions(session, settings)
+    _save_watermark(session, mark)
+    session.commit()
+    elapsed = time.perf_counter() - clock
+    log.info(
+        "consensus phase=suggestions resolved=%s elapsed=%.2f",
+        resolved,
+        elapsed,
+    )
+    return {
+        "items": items,
+        "papers": len(paper_ids),
+        "suggestions": resolved,
+        "full": ran_full,
+        "elapsed": elapsed,
+    }
+
+
+def consensus_paper_ids(session: Session, since) -> list[str]:
+    """Public papers to recompute. ``since`` None means every one.
+
+    Incremental papers are those with a submission touch or a metadata vote
+    at or after ``since``. The whole paper is included because a new touch
+    can change cluster weights on its other items.
+    """
+    public_items = (
+        select(Item.paper_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(Item.is_hidden_test.is_(False), Paper.public.is_(True))
+        .distinct()
+    )
+    if since is None:
+        return list(session.scalars(public_items))
+    touched = (
+        select(Item.paper_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .join(Submission, Submission.item_id == Item.id)
+        .where(
+            Item.is_hidden_test.is_(False),
+            Paper.public.is_(True),
+            Submission.touched_at >= since,
+        )
+    )
+    voted = (
+        select(MetadataSuggestion.paper_id)
+        .join(Paper, Paper.id == MetadataSuggestion.paper_id)
+        .join(MetadataVote, MetadataVote.suggestion_id == MetadataSuggestion.id)
+        .where(Paper.public.is_(True), MetadataVote.created_at >= since)
+    )
+    return list(session.scalars(touched.union(voted)))
+
+
+def _watermark(session: Session):
+    from publicpapers.service import as_utc
+
+    row = session.get(JobWatermark, WATERMARK)
+    if row is None:
+        return None
+    return as_utc(row.completed_at)
+
+
+def _save_watermark(session: Session, mark) -> None:
+    row = session.get(JobWatermark, WATERMARK)
+    if row is None:
+        session.add(JobWatermark(name=WATERMARK, completed_at=mark))
+    else:
+        row.completed_at = mark
 
 
 if __name__ == "__main__":

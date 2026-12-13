@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     if command == "consensus":
         from publicpapers.jobs.consensus import main as consensus_main
 
-        raise SystemExit(consensus_main())
+        raise SystemExit(consensus_main(args[1:]))
     if command == "corpus":
         from publicpapers.jobs.corpus import main as corpus_main
 

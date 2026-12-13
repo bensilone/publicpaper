@@ -34,12 +34,12 @@ def make_session_factory(engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def init_db(engine) -> None:
+def init_db(engine, *, corpus_indexes: bool = True) -> None:
     Base.metadata.create_all(engine)
-    upgrade_schema(engine)
+    upgrade_schema(engine, corpus_indexes=corpus_indexes)
 
 
-def upgrade_schema(engine) -> None:
+def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     """Safe to run on every boot, including the existing production database.
 
     New tables from create_all already use jsonb on Postgres. Databases created
@@ -111,7 +111,9 @@ def upgrade_schema(engine) -> None:
         "BOOLEAN NOT NULL DEFAULT 0",
     )
     _add_column(engine, "items", "duplicate_of", "VARCHAR(36)", "VARCHAR(36)")
-    _ensure_indexes(engine)
+    _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
+    _backfill_submission_touches(engine)
+    _ensure_indexes(engine, corpus_indexes=corpus_indexes)
 
 
 _INDEXES = (
@@ -123,6 +125,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
+    "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     # Assignment probes one indexed slice. Equalities lead, sample_key is the
     # range, so LIMIT 1 does not sort the field. Era is a residual filter.
     """
@@ -244,10 +247,32 @@ def _backfill_sample_keys(engine) -> None:
         conn.execute(text(statement))
 
 
-def _ensure_indexes(engine) -> None:
-    """Idempotent. CREATE INDEX IF NOT EXISTS is safe on the existing production database."""
+def _backfill_submission_touches(engine) -> None:
+    """Fill touched_at once. A second boot updates nothing."""
+    if "submissions" not in set(inspect(engine).get_table_names()):
+        return
+    present = {info["name"] for info in inspect(engine).get_columns("submissions")}
+    if "touched_at" not in present:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE submissions SET touched_at = COALESCE(voided_at, created_at) "
+                "WHERE touched_at IS NULL"
+            )
+        )
+
+
+def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
+    """Idempotent. CREATE INDEX IF NOT EXISTS is safe on the existing production database.
+
+    Consensus skips the corpus indexes. Those statements lock corpus_papers,
+    and the backfill is writing that table. The API boot still creates them.
+    """
     with engine.begin() as conn:
         for statement in _INDEXES:
+            if not corpus_indexes and "corpus_papers" in statement:
+                continue
             conn.execute(text(statement))
 
 

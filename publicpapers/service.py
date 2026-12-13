@@ -67,6 +67,7 @@ from publicpapers.storage import Storage
 logger = logging.getLogger("publicpapers")
 # Exact text returned by GET. Restore and reevaluate leave this void in place.
 REOPEN_VOID_REASON = "item reopened for full resubmission"
+RELEASED_LEASE_VOID_REASON = "submitted on released lease"
 _ID_TOKEN = re.compile(r"^[0-9a-f-]{1,36}$")
 _stats_lock = threading.Lock()
 _stats_cached_at: datetime | None = None
@@ -1323,6 +1324,12 @@ def accept_submission(
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
     if lease.submitted_at is not None:
         raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
+    if lease.released_at is not None:
+        raise ApiError(
+            409,
+            "lease_already_released",
+            "This lease was already released. Ask for a new assignment.",
+        )
     if as_utc(lease.expires_at) <= now:
         raise ApiError(409, "lease_expired", "This lease has expired.")
     item = session.get(Item, lease.item_id)
@@ -1555,7 +1562,7 @@ def reevaluate_submissions(
 
 def _void_is_sticky(reason: str | None) -> bool:
     text = reason or ""
-    return text.startswith("admin:") or text == REOPEN_VOID_REASON
+    return text.startswith("admin:") or text in {REOPEN_VOID_REASON, RELEASED_LEASE_VOID_REASON}
 
 
 def resolve_by_prefix(session: Session, model, ident: str, label: str):
@@ -1998,6 +2005,39 @@ def _mark_void(submission: Submission, now: datetime, reason: str) -> None:
     submission.voided_at = now
     submission.void_reason = reason
     submission.in_confirmed_result = False
+
+
+def void_submissions_on_released_leases(session: Session, storage: Storage, settings: Settings) -> int:
+    """Void a submission whose lease was already released when it was stored.
+
+    A lease released by a preference change, a manual release, expiry handling,
+    or reopen cannot accept a later submission. Rows are kept. A submission
+    made while the lease was still open is left alone, even if the lease was
+    released afterwards. A second boot voids nothing new.
+    """
+    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
+    now = utcnow()
+    voided_ids: list[str] = []
+    touched: set[str] = set()
+    for submission in rows:
+        lease = session.get(Lease, submission.lease_id)
+        if lease is None or lease.released_at is None:
+            continue
+        if as_utc(lease.released_at) > as_utc(submission.created_at):
+            continue
+        _mark_void(submission, now, RELEASED_LEASE_VOID_REASON)
+        voided_ids.append(submission.id)
+        touched.add(submission.item_id)
+        logger.warning(
+            "voided_released_lease id=%s reason=%s",
+            submission.id,
+            RELEASED_LEASE_VOID_REASON,
+        )
+    for item_id in touched:
+        item = session.get(Item, item_id)
+        if item is not None and not item.is_hidden_test:
+            recompute_item(session, storage, item, settings, now)
+    return len(voided_ids)
 
 
 def void_invalid_submissions(session: Session, storage: Storage, settings: Settings) -> int:

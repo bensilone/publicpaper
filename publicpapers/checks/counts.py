@@ -11,6 +11,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
+from publicpapers.checks.numbers import parse_reported
 from publicpapers.checks.rounding import as_location, as_printed, meets_printed, printed_bin, quotient_image, scale_image, sum_image
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
@@ -101,8 +102,21 @@ def normalize_flow(data: dict, item_kind: str | None) -> dict:
     }
 
 
+def _count_span(raw: str) -> tuple[Decimal, Decimal]:
+    """An integer count is that integer. A printed decimal keeps its rounding bin.
+
+    printed_bin("43") is [42.5, 43.5). 43.5/47 is about 92.55, which meets a
+    printed 92.5 even though 43/47 is 91.5. Only a count the paper rounded
+    deserves that bin.
+    """
+    if "." not in raw:
+        value = parse_reported(raw)
+        return value, value
+    return printed_bin(raw)
+
+
 def _percent_image(count: str, total: str) -> tuple[Decimal, Decimal] | None:
-    ratio = quotient_image(printed_bin(count), printed_bin(total))
+    ratio = quotient_image(_count_span(count), _count_span(total))
     if ratio is None:
         return None
     return scale_image(ratio, _HUNDRED)
@@ -125,7 +139,7 @@ def pct_result(extraction: dict) -> tuple[str, dict]:
             if image is None or not meets_printed(image[0], image[1], percent):
                 failures.append(f"{percent}% of {total} does not meet count {row['count']}")
         if len(rows) >= 2:
-            image = sum_image([printed_bin(row["count"]) for row in rows])
+            image = sum_image([_count_span(row["count"]) for row in rows])
             checked += 1
             if not meets_printed(image[0], image[1], str(total)):
                 failures.append(f"the counts do not sum to {total}")
@@ -169,7 +183,7 @@ def flow_result(extraction: dict) -> tuple[str, dict]:
                 f"{relation['count']} is not {relation['percent']}% of {relation['of']}"
             )
     for group in sums:
-        image = sum_image([printed_bin(part) for part in group["parts"]])
+        image = sum_image([_count_span(part) for part in group["parts"]])
         if not meets_printed(image[0], image[1], group["total"]):
             shown = " + ".join(group["parts"])
             failures.append(f"{shown} does not sum to {group['total']}")

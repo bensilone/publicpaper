@@ -209,8 +209,10 @@ Extraction shapes, with numeric values as strings:
   {{"check":"pvalue","test":"t","statistic":"4.00","df":40,"p":"<.001","tails":2}}
   test is t, welch, z, f, chi_square, or r.
   f also needs df2. r may send df, or n (df = n - 2).
-  df and n are positive integers. A fractional df is only for a Welch t
-  (test welch), and only when that fractional df is printed on its own.
+  df and n are positive integers, except a fractional df that is printed
+  for a Welch t (test welch) or an F test. Greenhouse-Geisser and
+  Satterthwaite values such as F(2, 74.2) and F(1.032, 2.064) are sent as
+  df and df2. A fractional df on t, z, chi_square, or r is a 422.
   df and n have to be their own numbers in the quote. They cannot be the
   digits of the statistic or the p-value.
   A correlation matrix often prints r and p with no n or df. You may use

@@ -218,6 +218,18 @@ def private_log(
     )
 
 
+def _public_float(value: float) -> float:
+    """Six decimal places, except a non-zero value that would collapse to 0.
+
+    F(1, 44) = 109.71 is about 1.6e-13. round(that, 6) is 0.0, which is a
+    display problem. The check already compared the full value.
+    """
+    rounded = round(value, 6)
+    if rounded == 0.0 and value != 0.0:
+        return value
+    return rounded
+
+
 def sanitize_evidence(evidence: dict | None) -> dict:
     if not evidence:
         return {}
@@ -226,9 +238,9 @@ def sanitize_evidence(evidence: dict | None) -> dict:
         if key not in _PUBLIC_EVIDENCE:
             continue
         if isinstance(value, float):
-            public[key] = round(value, 6)
+            public[key] = _public_float(value)
         elif isinstance(value, list) and value and isinstance(value[0], float):
-            public[key] = [round(item, 6) for item in value]
+            public[key] = [_public_float(item) for item in value]
         else:
             public[key] = value
     return public
@@ -1936,26 +1948,82 @@ def backfill_void_reasons(session: Session, storage: Storage | None = None) -> l
     return found
 
 
-def restore_voided_submissions(session: Session, storage: Storage, settings: Settings) -> int:
+def repair_item_texts(session: Session) -> list[str]:
+    """Rewrite stored item text when encoding repair changes it.
+
+    A second call changes nothing. Hidden calibration items are left alone.
+    """
+    from publicpapers.textrepair import repaired_or_none
+
+    changed: list[str] = []
+    rows = session.scalars(select(Item).where(Item.is_hidden_test.is_(False)))
+    for item in rows:
+        fixed = repaired_or_none(item.text or "")
+        if fixed is None:
+            continue
+        item.text = fixed
+        changed.append(item.id)
+    logger.warning(
+        "repaired_item_text count=%s ids=%s",
+        len(changed),
+        ",".join(changed),
+    )
+    return changed
+
+
+def restore_voided_submissions(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    *,
+    only_id: str | None = None,
+) -> int:
     """Clear automatic voids that pass the current quote rules.
 
-    Admin voids stay voided. A second boot restores nothing new.
+    The comparison uses the current stored item text, with the same repair
+    applied to the quote. Admin voids and a reopen void stay voided. The
+    submission row stays either way. A cleared void is also written to the
+    private log with the reason it had. A second boot restores nothing new.
     """
-    rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_not(None))))
+    statement = select(Submission).where(Submission.voided_at.is_not(None))
+    if only_id:
+        statement = statement.where(Submission.id == only_id)
+    rows = list(session.scalars(statement))
     restored: list[str] = []
     touched_items: set[str] = set()
     for submission in rows:
-        if _void_is_sticky(submission.void_reason):
+        previous = submission.void_reason
+        if _void_is_sticky(previous):
             continue
         item = session.get(Item, submission.item_id)
         if item is None or item.is_hidden_test:
             continue
-        if _submission_still_valid(submission, item) is not None:
+        current = _submission_still_valid(submission, item)
+        if current is not None:
+            logger.warning(
+                "restore_left_void id=%s void_reason=%s current=%s",
+                submission.id,
+                previous or "",
+                current,
+            )
             continue
         submission.voided_at = None
         submission.void_reason = None
         restored.append(submission.id)
         touched_items.add(item.id)
+        logger.warning(
+            "restored_voided_submission id=%s previous_reason=%s",
+            submission.id,
+            previous or "",
+        )
+        private_log(
+            session,
+            storage,
+            kind="void_restored",
+            item_id=submission.item_id,
+            contributor_id=submission.contributor_id,
+            payload={"submission_id": submission.id, "previous_reason": previous or ""},
+        )
     logger.warning(
         "restored_voided_submissions count=%s ids=%s",
         len(restored),

@@ -83,8 +83,8 @@ def _require_sample_size(value: float, field: str, *, allow_fraction: bool) -> N
     if not whole and not allow_fraction:
         raise ExtractionError(
             "bad_df",
-            f"{field} must be a positive integer. A fractional df is only accepted "
-            'for a Welch t test (test "welch").',
+            f"{field} must be a positive integer. A fractional df is accepted "
+            'for a Welch t test (test "welch") and for an F test.',
         )
 
 
@@ -155,11 +155,11 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
     reported = require_number_str(p_raw, "p")
     df1 = _df(extraction, "df", required=test in {"t", "welch", "f", "chi_square"})
     df2 = _df(extraction, "df2", required=test == "f")
-    allow_fraction = test == "welch"
+    allow_fraction = test in {"welch", "f"}
     if df1 is not None:
         _require_sample_size(df1, "df", allow_fraction=allow_fraction)
     if df2 is not None:
-        _require_sample_size(df2, "df2", allow_fraction=False)
+        _require_sample_size(df2, "df2", allow_fraction=test == "f")
     n_raw = extraction.get("n")
     if n_raw not in (None, ""):
         n_parsed = _df({"n": n_raw}, "n", required=True)

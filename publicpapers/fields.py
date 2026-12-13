@@ -29,7 +29,14 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgenom"), "biology"),
     (re.compile(r"\bphysiolog"), "biology"),
     (re.compile(r"\bbiolog|\bbiomed|\bgenetic"), "biology"),
-    (re.compile(r"\bmedic|\bhealth\b|\bclinical\b"), "medicine"),
+    (re.compile(
+        r"\bmedic|\bhealth\b|\bclinical\b|\bpatients?\b|"
+        r"\btumo[u]?rs?\b|\bcancer\b|\bcarcinoma|\blesions?\b|"
+        r"\bradiolog|\bnuclear medicine\b|\bpositron|\bcomputed tomography\b|"
+        r"\bmagnetic resonance\b|\bstandardized uptake\b|"
+        r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
+        r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir"
+    ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
     (re.compile(r"\bsocial\b"), "social_science"),
     (re.compile(r"\bphysics\b|\bastrophys|\bphysical review\b"), "physics"),
@@ -88,11 +95,26 @@ def field_from_text(blob: str) -> str | None:
     return None
 
 
+def _topic_text(topic: dict) -> str:
+    parts = [str(topic.get("display_name") or "")]
+    for key in ("subfield", "field"):
+        block = topic.get(key) or {}
+        if isinstance(block, dict):
+            parts.append(str(block.get("display_name") or ""))
+    return " ".join(parts)
+
+
 def field_from_openalex(work: dict | None) -> str | None:
-    """The primary topic's field. Later topics do not override it."""
+    """The primary topic's field. Later topics do not override it.
+
+    A clinical or biological topic wins over a Physics and Astronomy or
+    Mathematics label. Radiology and nuclear medicine are often filed there.
+    """
     if not work:
         return None
     topics = [topic for topic in (work.get("topics") or []) if isinstance(topic, dict)]
+    text_field = field_from_text(_topic_text(topics[0])) if topics else None
+    openalex_field = None
     for topic in topics:
         block = topic.get("field") or {}
         if not isinstance(block, dict):
@@ -100,18 +122,17 @@ def field_from_openalex(work: dict | None) -> str | None:
         name = str(block.get("display_name") or "").strip().casefold()
         mapped = _OPENALEX_FIELD.get(name)
         if mapped:
-            return mapped
+            openalex_field = mapped
+            break
+    if text_field in {"medicine", "biology", "psychology"} and openalex_field in {None, "physics", "math", "other"}:
+        return text_field
+    if openalex_field:
+        return openalex_field
+    if text_field:
+        return text_field
     if not topics:
         return None
-    primary = topics[0]
-    parts = [str(primary.get("display_name") or "")]
-    subfield = primary.get("subfield") or {}
-    if isinstance(subfield, dict):
-        parts.append(str(subfield.get("display_name") or ""))
-    mapped = field_from_text(" ".join(parts))
-    if mapped:
-        return mapped
-    domain = primary.get("domain") or {}
+    domain = topics[0].get("domain") or {}
     if not isinstance(domain, dict):
         return None
     name = str(domain.get("display_name") or "").casefold()

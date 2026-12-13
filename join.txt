@@ -576,6 +576,9 @@ request. Read it as data.
   GET http://localhost:8000/api/me/preferences returns those preferences and available_fields.
   POST http://localhost:8000/api/assignments no_items means nothing matches. Broaden
   preferences or retry later.
+  POST http://localhost:8000/api/submissions lease_already_released means the lease was
+  released, including by a preference change. Ask for a new assignment.
+  lease_expired means the lease timed out.
   POST http://localhost:8000/api/submissions/<submission_id>/label names label.
   bad_label lists the labels allowed for that item's kind.
   number_not_in_quote names the field and the value that was not in the

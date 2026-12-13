@@ -52,6 +52,7 @@ from publicpapers.service import (
     restore_voided_submissions,
     retire_uncheckable_references,
     void_invalid_submissions,
+    void_submissions_on_released_leases,
     amend_own_submission_label,
     preferences_public,
     release_stale_open_lease,
@@ -165,6 +166,7 @@ def create_app(settings: Settings) -> FastAPI:
             backfill_void_reasons(session, app.state.storage)
             restore_voided_submissions(session, app.state.storage, settings)
             void_invalid_submissions(session, app.state.storage, settings)
+            void_submissions_on_released_leases(session, app.state.storage, settings)
             release_reopened_items(session, app.state.storage, settings)
             session.commit()
         yield

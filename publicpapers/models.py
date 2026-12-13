@@ -127,6 +127,9 @@ class Submission(Base):
     quote: Mapped[str] = mapped_column(Text)
     extraction: Mapped[dict] = mapped_column(JSONValue)
     bot_label: Mapped[str] = mapped_column(String(64))
+    # Append-only corrections of bot_label. The original label stays.
+    # Each entry is {label, at, source}. Consensus uses server_label only.
+    label_amendments: Mapped[list | None] = mapped_column(JSONValue, nullable=True)
     server_label: Mapped[str] = mapped_column(String(64))
     server_evidence: Mapped[dict] = mapped_column(JSONValue)
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)

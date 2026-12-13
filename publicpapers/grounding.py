@@ -330,6 +330,12 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
     else:
         for field in ("r", "n", "beta", "se", "df"):
             fields.append((field, extraction.get(field)))
+        p_value = extraction.get("p")
+        if isinstance(p_value, str):
+            from publicpapers.checks.numbers import split_p_operator
+
+            _operator, number = split_p_operator(p_value)
+            fields.append(("p", number))
         legend = list(extraction.get("legend") or [])
         if legend and all(appears(str(row.get("alpha") or ""), quote) for row in legend):
             for row in legend:

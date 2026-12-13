@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.regression import _p_span, _ratio
+from publicpapers.checks.numbers import parse_reported, split_p_operator
 from publicpapers.checks.rounding import as_location, as_printed, printed_bin
 from publicpapers.checks.special import student_t_two_tailed
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
@@ -80,7 +81,25 @@ def normalize_stars(data: dict, item_kind: str | None) -> dict:
             if "." in shown or int(shown) <= 0:
                 raise ExtractionError("bad_df", "df must be a positive integer.")
             out["df"] = int(shown)
+    if data.get("p") not in (None, ""):
+        operator, number = split_p_operator(str(data.get("p")))
+        printed = as_printed(number, "p")
+        out["p"] = f"{operator}{printed}" if operator else printed
     return out
+
+
+def _printed_p_span(printed: str) -> tuple[float, float] | None:
+    """Range of probabilities the printed p allows, for a legend comparison."""
+    operator, number = split_p_operator(printed)
+    low, high = printed_bin(number)
+    if operator is None:
+        return float(low), float(high)
+    bound = float(parse_reported(number))
+    if operator in {"<", "≤"}:
+        return 0.0, bound
+    if operator in {">", "≥"}:
+        return bound, 1.0
+    return None
 
 
 def _marker_for(p: float, legend: list[tuple[str, str]]) -> str:
@@ -181,11 +200,21 @@ def stars_result(extraction: dict) -> tuple[str, dict]:
         df = extraction.get("df")
         p_low, p_high = _p_span(span[0], span[1], test="t" if df else "z", df=df)
         source = "beta"
+    elif extraction.get("p"):
+        span = _printed_p_span(str(extraction["p"]))
+        if span is None:
+            return NOT_APPLICABLE, {
+                "check": "sig_stars",
+                "reason": "p_not_usable",
+                "summary": "The printed p did not determine a range to compare with the legend.",
+            }
+        p_low, p_high = span
+        source = "p"
     else:
         return NOT_APPLICABLE, {
             "check": "sig_stars",
             "reason": "nothing to recompute",
-            "summary": "The marker needs r and n, or a coefficient and its standard error.",
+            "summary": "The marker needs r and n, a coefficient and its standard error, or a printed p.",
         }
     samples = [p_low, p_high]
     for _marker, alpha in legend:

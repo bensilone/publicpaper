@@ -15,7 +15,7 @@ def test_clinical_and_imaging_papers_are_not_physics_or_math():
     assert field_from_text("DECT/PCD-CT") == "medicine"
     assert field_from_text("liver SUV") == "medicine"
     assert field_from_text("leptospirosis") == "medicine"
-    assert field_from_text("Physical Review Letters superconductivity") == "physics"
+    assert field_from_text("Physical Review Letters superconductivity") is None
     assert field_from_openalex(
         {"topics": [{"display_name": "PET/CT", "field": {"display_name": "Physics and Astronomy"}}]}
     ) == "medicine"

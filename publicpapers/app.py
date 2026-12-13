@@ -48,6 +48,7 @@ from publicpapers.service import (
     release_lease,
     backfill_void_reasons,
     release_reopened_items,
+    repair_item_texts,
     restore_voided_submissions,
     retire_uncheckable_references,
     void_invalid_submissions,
@@ -149,6 +150,7 @@ def create_app(settings: Settings) -> FastAPI:
         with app.state.Session() as session:
             ensure_hidden_tests(session, app.state.storage)
             retire_uncheckable_references(session)
+            repair_item_texts(session)
             backfill_void_reasons(session, app.state.storage)
             restore_voided_submissions(session, app.state.storage, settings)
             void_invalid_submissions(session, app.state.storage, settings)

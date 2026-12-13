@@ -10,7 +10,14 @@ import argparse
 
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.service import ApiError, reevaluate_submissions, void_submission
+from publicpapers.models import Submission
+from publicpapers.service import (
+    ApiError,
+    reevaluate_submissions,
+    resolve_by_prefix,
+    restore_voided_submissions,
+    void_submission,
+)
 from publicpapers.storage import build_storage
 
 
@@ -22,6 +29,12 @@ def main(argv: list[str] | None = None) -> int:
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
+    restore = sub.add_parser("restore")
+    restore.add_argument(
+        "submission_id",
+        nargs="?",
+        help="Full id or unique prefix. Omit to restore every void that now grounds.",
+    )
     args = parser.parse_args(argv)
     settings = get_settings()
     engine = make_engine(settings.database_url)
@@ -42,6 +55,30 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             session.commit()
             print(f"voided {full_id}", flush=True)
+            return 0
+        if args.cmd == "restore":
+            only_id = None
+            if args.submission_id:
+                try:
+                    row = resolve_by_prefix(session, Submission, args.submission_id, "submission")
+                except ApiError as exc:
+                    print(exc.message, flush=True)
+                    return 1
+                if row.voided_at is None:
+                    print(f"submission {row.id} is not voided", flush=True)
+                    return 0
+                only_id = row.id
+            changed = restore_voided_submissions(session, storage, settings, only_id=only_id)
+            session.commit()
+            if only_id:
+                row = session.get(Submission, only_id)
+                if row is None or row.voided_at is not None:
+                    reason = "" if row is None else (row.void_reason or "")
+                    print(f"left void {only_id} reason={reason}", flush=True)
+                    return 1
+                print(f"restored {only_id}", flush=True)
+                return 0
+            print(f"restored {changed} submissions", flush=True)
             return 0
     finally:
         session.close()

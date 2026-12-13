@@ -27,8 +27,23 @@ def _stars(value: object) -> str:
 
 
 def _legend(value: object) -> list[tuple[str, str]]:
-    if value in (None, "", {}):
+    if value in (None, "", {}, []):
         return []
+    # A stored submission keeps the normalized list. Reading it again has to
+    # succeed, or startup cannot restore a void that still grounds.
+    if isinstance(value, list):
+        mapped: dict[str, object] = {}
+        for row in value:
+            if not isinstance(row, dict):
+                raise ExtractionError(
+                    "bad_legend",
+                    "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
+                )
+            marker = row.get("marker")
+            if not isinstance(marker, str) or not marker.strip():
+                raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
+            mapped[marker.strip()] = row.get("alpha")
+        value = mapped
     if not isinstance(value, dict):
         raise ExtractionError(
             "bad_legend",

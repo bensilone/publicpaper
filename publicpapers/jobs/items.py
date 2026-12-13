@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import argparse
 
-from sqlalchemy import select
-
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.models import Item
-from publicpapers.textrepair import repaired_or_none
+from publicpapers.service import repair_item_texts
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,17 +25,12 @@ def repair_encoding() -> int:
     engine = make_engine(settings.database_url)
     init_db(engine)
     session = make_session_factory(engine)()
-    changed = 0
     try:
-        rows = session.scalars(select(Item).where(Item.is_hidden_test.is_(False)))
-        for item in rows:
-            fixed = repaired_or_none(item.text or "")
-            if fixed is None:
-                continue
-            item.text = fixed
-            changed += 1
+        changed = repair_item_texts(session)
         session.commit()
     finally:
         session.close()
-    print(f"repaired {changed} items", flush=True)
+    print(f"repaired {len(changed)} items", flush=True)
+    for item_id in changed:
+        print(f"repaired item {item_id}", flush=True)
     return 0

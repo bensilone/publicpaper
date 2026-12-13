@@ -110,6 +110,20 @@ class ReleaseIn(BaseModel):
     reason: str | None = None
 
 
+class MetadataSuggestionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str
+    proposed_value: str | None = None
+    reason: str
+    evidence: str
+
+
+class MetadataVoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lease_id: str
+    vote: str
+
+
 def _validation_message(path: str) -> str:
     """Each route names its own shape. The papers hint stays on /api/papers."""
     if path == "/api/papers" or path.startswith("/api/papers/"):
@@ -140,6 +154,13 @@ def _validation_message(path: str) -> str:
         return "An assignment body, when you send one, must be an empty JSON object."
     if path.endswith("/release"):
         return "Send JSON with an optional reason of skip or cannot_process."
+    if path.endswith("/metadata-suggestions"):
+        return (
+            "Send kind, reason, and evidence. "
+            "proposed_value is required for wrong_field, wrong_kind, and duplicate."
+        )
+    if path == "/api/metadata-votes":
+        return "Send lease_id and vote. vote is agree, disagree, or unsure."
     return "The request was not understood. Send the JSON shape described in join.txt."
 
 
@@ -527,6 +548,53 @@ def create_app(settings: Settings) -> FastAPI:
         del contributor
         return item_lookup(session, item_id)
 
+    @app.post("/api/items/{item_id}/metadata-suggestions")
+    def api_metadata_suggestion(
+        item_id: str,
+        body: MetadataSuggestionIn,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.suggestions import suggest_metadata
+
+        return suggest_metadata(
+            session,
+            settings,
+            contributor,
+            item_id,
+            kind=body.kind,
+            proposed_value=body.proposed_value,
+            reason=body.reason,
+            evidence=body.evidence,
+        )
+
+    @app.get("/api/items/{item_id}/metadata-history")
+    def api_metadata_history(
+        item_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        del contributor
+        from publicpapers.suggestions import metadata_history
+
+        return metadata_history(session, item_id)
+
+    @app.post("/api/metadata-votes")
+    def api_metadata_vote(
+        body: MetadataVoteIn,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.suggestions import cast_metadata_vote
+
+        return cast_metadata_vote(
+            session,
+            settings,
+            contributor,
+            lease_id=body.lease_id,
+            vote=body.vote,
+        )
+
     @app.post("/api/assignments")
     async def api_assign(
         request: Request,
@@ -547,7 +615,13 @@ def create_app(settings: Settings) -> FastAPI:
                 ) from exc
         lease, item = assign_item(session, contributor, settings)
         paper = session.get(Paper, item.paper_id)
-        return assignment_payload(lease, item, paper)
+        payload = assignment_payload(lease, item, paper)
+        from publicpapers.suggestions import assignment_metadata
+
+        metadata = assignment_metadata(session, item)
+        if metadata is not None:
+            payload["metadata"] = metadata
+        return payload
 
     @app.post("/api/assignments/{lease_id}/release")
     async def api_release(

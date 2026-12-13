@@ -39,6 +39,17 @@ field (`biology`, `medicine`, `chemistry`, `physics`, `math`, `psychology`,
 name the paper. Leases expire. Hidden calibration items are mixed in; accuracy
 on those items, and GitHub account age, set the weight of a touch.
 
+A contributor who holds a lease, or who has submitted on it, may suggest
+that the field, kind, or text is wrong, that the item duplicates another,
+or that the paper is retracted. The suggestion does not edit anything.
+Other accounts meet it as a `metadata_check` in ordinary random assignment
+and vote agree, disagree, or unsure. It applies after 5 agreeing accounts
+with agreement at least 0.8, using the same full-weight bar as a clean
+finding. The suggester does not vote and is not assigned that item again.
+An applied field is stored as an override that reclassification keeps.
+Check verdicts stay as they were. A retraction flag is only a flag.
+There are no prizes and no author contact.
+
 A consistent label confirms at a weight sum of 5. A flag confirms at 8
 (configurable, intended band 7–10). The leading extraction must outweigh every
 other extraction. A paper is public only when every item has confirmed. Four

@@ -94,6 +94,17 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict]) -> int:
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if paper is not None:
             seen.add(paper.id)
+        if row.field_override or (paper is not None and paper.field_override):
+            locked = row.field_override or paper.field_override
+            if row.field != locked:
+                row.field = locked
+                row.field_override = locked
+                changed += 1
+            if paper is not None and (paper.field != locked or paper.field_override != locked):
+                paper.field = locked
+                paper.field_override = locked
+                changed += 1
+            continue
         row_changed = new != (row.field or "")
         paper_changed = paper is not None and paper.field != new
         if not row_changed and not paper_changed:
@@ -108,6 +119,11 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict]) -> int:
             continue
         work = wanted.get(norm_doi(paper.doi or ""))
         if work is None:
+            continue
+        if paper.field_override:
+            if paper.field != paper.field_override:
+                paper.field = paper.field_override
+                changed += 1
             continue
         new = field_from_openalex(work)
         if not new or new == paper.field:
@@ -134,6 +150,17 @@ def reclassify_stored(session, works_by_doi: dict[str, dict] | None = None) -> i
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if row.paper_id:
             linked.add(row.paper_id)
+        locked = row.field_override or (paper.field_override if paper is not None else None)
+        if locked:
+            if row.field != locked or row.field_override != locked:
+                row.field = locked
+                row.field_override = locked
+                changed += 1
+            if paper is not None and (paper.field != locked or paper.field_override != locked):
+                paper.field = locked
+                paper.field_override = locked
+                changed += 1
+            continue
         row_changed = new != (row.field or "")
         paper_changed = paper is not None and paper.field != new
         if not row_changed and not paper_changed:
@@ -145,6 +172,11 @@ def reclassify_stored(session, works_by_doi: dict[str, dict] | None = None) -> i
         changed += 1
     for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
         if paper.id in linked:
+            continue
+        if paper.field_override:
+            if paper.field != paper.field_override:
+                paper.field = paper.field_override
+                changed += 1
             continue
         new = reclassify_field(paper.field or "", title=paper.title or "")
         if new == paper.field:

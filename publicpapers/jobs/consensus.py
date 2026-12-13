@@ -17,8 +17,12 @@ def main() -> int:
     with factory() as session:
         ensure_hidden_tests(session, storage)
         count = recompute_all(session, storage, settings)
+        from publicpapers.suggestions import resolve_open_suggestions
+
+        resolved = resolve_open_suggestions(session, settings)
         session.commit()
     print(f"recomputed {count} items")
+    print(f"resolved {resolved} metadata suggestions")
     return 0
 
 

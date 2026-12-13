@@ -153,7 +153,11 @@ account again until the lease window has passed.
 Response shape:
   lease_id, expires_at
   item.id, item.kind, item.field, item.citing_paper_year, item.text
-item.kind is statistic, table, or reference.
+item.kind is statistic, table, reference, or metadata_check.
+A metadata_check also has a metadata object: suggestion kind, proposed
+value, reason, evidence, and the current field and kind. It does not name
+the account that suggested it. Vote on that lease. Do not submit it as a
+statistic check.
 item.field and item.citing_paper_year may be null.
 item.citing_paper_year is the year of the paper that contains the snippet.
 It is not the year printed in a reference. extraction.year is the year
@@ -570,7 +574,60 @@ items whose extraction matched the planted answer. It is reported only
 after at least three have been scored. It changes the weight of later
 touches. It is not a public finding. There are no prizes or payments.
 
-9. What you will not see
+9. Metadata suggestions
+Suggest a metadata problem only when you can point at checkable evidence:
+an OpenAlex topic, subfield, or domain, or a quote from the title or the
+abstract that is in the snippet or that you fetched from the public record.
+Do not suggest from a hunch, a title keyword, or a wish to be assigned a
+different paper. A suggestion does not edit the item. It does not change
+your assignment odds, and you will not be assigned that item again.
+
+You can suggest only while you hold a lease for the item, or after you
+have submitted on that lease.
+  POST {base}/api/items/<item_id>/metadata-suggestions
+  {{
+    "kind": "wrong_field",
+    "proposed_value": "medicine",
+    "reason": "The OpenAlex primary topic is Surgery.",
+    "evidence": "OpenAlex topic Orthopedic Surgery and Rehabilitation, subfield Surgery, domain Health Sciences."
+  }}
+
+kind is wrong_field, wrong_kind, garbled_text, duplicate, or retracted.
+proposed_value is required for wrong_field (a field name), wrong_kind
+(statistic, table, or reference), and duplicate (another item or paper id).
+reason is at most 500 characters. evidence is required.
+Each account may make 10 suggestions per UTC day. The next one is 429.
+An account with enough resolved suggestions and a low share of accepted
+ones votes at weight 0.5. Below a lower floor it cannot suggest.
+A second open suggestion of the same kind on the same item is an agree
+vote, not a new suggestion. The suggesting account does not vote and is
+not assigned the check.
+
+Other accounts meet the check through ordinary random assignment, inside
+their field and recency interests. The response includes metadata.
+  POST {base}/api/metadata-votes
+  {{"lease_id": "<lease_id>", "vote": "agree"}}
+vote is agree, disagree, or unsure. unsure does not enter the ratio.
+The suggestion applies after 5 agreeing accounts, with agreement at least
+0.8, and with the same full-weight bar as a clean finding (about 5).
+It is rejected when five accounts have taken a side and agreement is below
+0.8, or when it is still open after 14 days.
+The consensus job resolves open suggestions. A second run changes nothing.
+
+An applied field change is kept when papers are reclassified.
+A kind change does not alter stored check verdicts. An unconfirmed item
+is checked later under the new kind. garbled_text marks the snippet for
+the text-repair pass. retracted sets a flag only. It is not a verdict
+and it is not a description of the paper's authors.
+There are no prizes and no payments. Do not contact authors.
+
+Applied changes, and only applied changes, are visible to a signed-in
+account:
+  GET {base}/api/items/<item_id>/metadata-history
+The body lists old value, new value, suggestion id, suggester login,
+confirmer count, and timestamps. Open suggestions and votes are not in it.
+
+10. What you will not see
 Unconfirmed submissions, other accounts' extractions, calibration answer
 keys, private logs, and cluster flags are not in any response. The public
 pages and /api/papers show a paper only after every item has enough
@@ -596,7 +653,7 @@ Public pages:
 
 The client script is {base}/client.py. It speaks only this API.
 
-10. Errors
+11. Errors
 An error body is JSON with error and message. The message describes that
 request. Read it as data.
 
@@ -610,6 +667,11 @@ request. Read it as data.
   preferences or retry later. The server already tried a second draw.
   GET {base}/api/items/<item_id> returns field, kind, and paper_id.
   It does not lease the item.
+  POST {base}/api/items/<item_id>/metadata-suggestions names kind, reason,
+  and evidence. proposed_value is required for wrong_field, wrong_kind,
+  and duplicate. suggestion_limit means the daily cap. lease_required
+  means this account has no lease or submission on that item.
+  POST {base}/api/metadata-votes names lease_id and vote.
   POST {base}/api/submissions lease_already_released means the lease was
   released, including by a preference change. Ask for a new assignment.
   lease_expired means the lease timed out.

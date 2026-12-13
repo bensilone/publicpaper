@@ -74,6 +74,10 @@ class Paper(Base):
     byte_size: Mapped[int] = mapped_column(Integer, default=0)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set when contributors agree the field was wrong. Reclassify leaves it.
+    field_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # A retraction flag only. It is not a finding and it is not a verdict.
+    retracted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
 class Item(Base):
@@ -98,6 +102,10 @@ class Item(Base):
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Random probe for assignment. Null only on rows written before the column existed.
     sample_key: Mapped[int | None] = mapped_column(Integer, nullable=True, default=lambda: secrets.randbelow(2_147_483_646) + 1)
+    # Set when a metadata suggestion says the snippet text is garbled.
+    needs_text_repair: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The other item or paper id, after a duplicate suggestion is applied.
+    duplicate_of: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class Lease(Base):
@@ -203,6 +211,7 @@ class CorpusPaper(Base):
     paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True)
     openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
+    field_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
     enrichment_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     content_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -221,3 +230,53 @@ class CorpusCheckpoint(Base):
     seen: Mapped[int] = mapped_column(Integer, default=0)
     stored: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MetadataSuggestion(Base):
+    """A contributor's note that metadata looks wrong. It does not edit the item."""
+
+    __tablename__ = "metadata_suggestions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    suggester_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    check_item_id: Mapped[str | None] = mapped_column(ForeignKey("items.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    proposed_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    reject_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MetadataVote(Base):
+    """One agree, disagree, or unsure on an open suggestion. The suggester has none."""
+
+    __tablename__ = "metadata_votes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    suggestion_id: Mapped[str] = mapped_column(ForeignKey("metadata_suggestions.id"), index=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    vote: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MetadataChange(Base):
+    """Public audit row written only when a suggestion is applied."""
+
+    __tablename__ = "metadata_changes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    suggestion_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggester_login: Mapped[str] = mapped_column(String(64))
+    confirmer_count: Mapped[int] = mapped_column(Integer, default=0)
+    suggested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

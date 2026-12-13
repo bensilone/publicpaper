@@ -94,6 +94,23 @@ def upgrade_schema(engine) -> None:
         "BOOLEAN NOT NULL DEFAULT false",
         "BOOLEAN NOT NULL DEFAULT 0",
     )
+    _add_column(engine, "papers", "field_override", "VARCHAR(32)", "VARCHAR(32)")
+    _add_column(
+        engine,
+        "papers",
+        "retracted",
+        "BOOLEAN NOT NULL DEFAULT false",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    )
+    _add_column(engine, "corpus_papers", "field_override", "VARCHAR(32)", "VARCHAR(32)")
+    _add_column(
+        engine,
+        "items",
+        "needs_text_repair",
+        "BOOLEAN NOT NULL DEFAULT false",
+        "BOOLEAN NOT NULL DEFAULT 0",
+    )
+    _add_column(engine, "items", "duplicate_of", "VARCHAR(36)", "VARCHAR(36)")
     _ensure_indexes(engine)
 
 
@@ -118,6 +135,14 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_suggestion_open
+    ON metadata_suggestions (item_id, kind) WHERE status = 'open'
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_vote_once
+    ON metadata_votes (suggestion_id, contributor_id)
+    """,
 )
 
 

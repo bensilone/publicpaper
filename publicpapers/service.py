@@ -745,7 +745,9 @@ def _assign_public_item(
                 raise
             pool_item = None
     should_open = pool_item is None or (
-        settings.corpus_open_rate > 0 and random.random() < settings.corpus_open_rate
+        pool_item.kind != METADATA_CHECK_KIND
+        and settings.corpus_open_rate > 0
+        and random.random() < settings.corpus_open_rate
     )
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
@@ -783,7 +785,7 @@ def _limit_assignment_statements(session: Session) -> None:
     session.execute(text("SET LOCAL lock_timeout = '2000'"))
 
 
-def _assignment_filters(contributor: Contributor, settings: Settings) -> list:
+def _assignment_filters(contributor: Contributor, settings: Settings, *, kind: str | None = None) -> list:
     """Filters a sample_key probe can use without a NOT IN over the whole pool."""
     filters = [
         Paper.public.is_(True),
@@ -796,7 +798,10 @@ def _assignment_filters(contributor: Contributor, settings: Settings) -> list:
     if fields and ANY not in fields:
         filters.append(Paper.field.in_(fields))
     kinds = _stored_kinds(contributor)
-    if kinds:
+    # A metadata check is not a statistic, table, or reference. A preference
+    # for those kinds must not hide it, or one open check never surfaces
+    # behind the rest of the pool.
+    if kinds and kind != METADATA_CHECK_KIND:
         filters.append(Item.kind.in_(kinds))
     if contributor.recency == "older":
         filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
@@ -869,7 +874,7 @@ def _probe_public_item(
     submitted, just released, or at the lease cap) is checked on that row.
     When those misses are common the fallback reads at most 32 candidates.
     """
-    filters = _assignment_filters(contributor, settings)
+    filters = _assignment_filters(contributor, settings, kind=kind)
     for _ in range(8):
         rows = _sample_candidates(session, filters, kind, 1)
         if not rows:
@@ -889,13 +894,18 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     so each kind that still has a row is equally likely.
     """
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
-    if METADATA_CHECK_KIND not in kinds:
-        kinds = [*kinds, METADATA_CHECK_KIND]
+    # One open metadata check must not wait behind tens of thousands of
+    # ordinary items, and a corpus open must not replace it.
+    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND)
+    if meta is not None and random.random() < 0.5:
+        return meta
     found: dict[str, Item] = {}
     for kind in kinds:
         item = _probe_public_item(session, contributor, settings, now, kind)
         if item is not None:
             found[kind] = item
+    if meta is not None:
+        found[METADATA_CHECK_KIND] = meta
     if not found:
         raise ApiError(
         404,

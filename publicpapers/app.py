@@ -157,8 +157,11 @@ def _validation_message(path: str) -> str:
     if path.endswith("/metadata-suggestions"):
         return (
             "Send kind, reason, and evidence. "
+            "reason and evidence need at least 20 non-whitespace characters. "
             "proposed_value is required for wrong_field, wrong_kind, and duplicate."
         )
+    if path.endswith("/withdraw") or "/metadata-suggestions/" in path:
+        return "Withdraw is DELETE, or POST with no body, for your own open suggestion."
     if path == "/api/metadata-votes":
         return "Send lease_id and vote. vote is agree, disagree, or unsure."
     return "The request was not understood. Send the JSON shape described in join.txt."
@@ -567,6 +570,21 @@ def create_app(settings: Settings) -> FastAPI:
             reason=body.reason,
             evidence=body.evidence,
         )
+
+    @app.api_route(
+        "/api/items/{item_id}/metadata-suggestions/{suggestion_id}",
+        methods=["DELETE"],
+    )
+    @app.post("/api/items/{item_id}/metadata-suggestions/{suggestion_id}/withdraw")
+    def api_withdraw_suggestion(
+        item_id: str,
+        suggestion_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.suggestions import withdraw_suggestion
+
+        return withdraw_suggestion(session, contributor, item_id, suggestion_id)
 
     @app.get("/api/items/{item_id}/metadata-history")
     def api_metadata_history(

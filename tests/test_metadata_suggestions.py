@@ -109,7 +109,14 @@ def test_daily_cap_and_duplicate_agree(client):
     _lease(client, "capped", item_id)
     first = _suggest(client, "capped", item_id)
     assert first.status_code == 200, first.text
-    second = _suggest(client, "capped", item_id, kind="garbled_text", proposed_value=None, evidence="The cell reads 1Â h.")
+    second = _suggest(
+        client,
+        "capped",
+        item_id,
+        kind="garbled_text",
+        proposed_value=None,
+        evidence="The cell text is mojibake, reading 1Â h in the printed table.",
+    )
     assert second.status_code == 200, second.text
     third = _suggest(
         client,
@@ -128,6 +135,7 @@ def test_daily_cap_and_duplicate_agree(client):
     agreed = _suggest(client, "second", item_id)
     assert agreed.status_code == 200, agreed.text
     assert agreed.json()["recorded"] == "agree"
+    assert agreed.json()["merged_into"] == first.json()["suggestion_id"]
     assert agreed.json()["suggestion_id"] == first.json()["suggestion_id"]
     session = client.app.state.Session()
     try:
@@ -434,6 +442,184 @@ def test_low_acceptance_blocks_and_halves_weight(client):
         blocked_setup.commit()
     finally:
         blocked_setup.close()
-    denied = _suggest(client, "weak", tracked_item_id, kind="wrong_kind", proposed_value="table", evidence="The snippet is a table.")
+    denied = _suggest(
+        client,
+        "weak",
+        tracked_item_id,
+        kind="wrong_kind",
+        proposed_value="table",
+        evidence="The snippet is a full table, not a single statistic sentence.",
+    )
     assert denied.status_code == 403
     assert denied.json()["error"] == "suggestion_blocked"
+
+
+def test_evidence_quality_duplicate_value_and_withdraw(client):
+    make_user(client, "author")
+    make_user(client, "other")
+    item_id = add_paper(
+        client,
+        doi="10.9/meta-quality",
+        field="medicine",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _lease(client, "author", item_id)
+    weak = _suggest(
+        client,
+        "author",
+        item_id,
+        proposed_value="biology",
+        evidence="x" * 20,
+        reason="This reason is long enough to pass.",
+    )
+    assert weak.status_code == 422
+    assert weak.json()["error"] == "weak_evidence"
+    short = _suggest(
+        client,
+        "author",
+        item_id,
+        proposed_value="biology",
+        evidence="OpenAlex topic Surgery in Health Sciences, https://openalex.org/W1234567890",
+        reason="too short",
+    )
+    assert short.status_code == 422
+    assert short.json()["error"] == "bad_reason"
+    created = _suggest(
+        client,
+        "author",
+        item_id,
+        proposed_value="biology",
+        evidence="OpenAlex topic Surgery in Health Sciences, https://openalex.org/W1234567890",
+        reason="The primary topic is surgery, not mathematics.",
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["evidence_ref"] == "https://openalex.org/W1234567890"
+    suggestion_id = created.json()["suggestion_id"]
+    _lease(client, "other", item_id)
+    different = _suggest(client, "other", item_id, proposed_value="chemistry")
+    assert different.status_code == 409
+    assert different.json()["error"] == "suggestion_open"
+    same = _suggest(client, "author", item_id, proposed_value="biology")
+    assert same.status_code == 409
+    check_id = _check_id(client, suggestion_id)
+    make_user(client, "voter")
+    voted = _vote(client, "voter", check_id, "agree")
+    assert voted.status_code == 200, voted.text
+    withdrawn = client.delete(
+        f"/api/items/{item_id}/metadata-suggestions/{suggestion_id}",
+        headers=auth("author"),
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "withdrawn"
+    stranger = client.post(
+        f"/api/items/{item_id}/metadata-suggestions/{suggestion_id}/withdraw",
+        headers=auth("other"),
+    )
+    assert stranger.status_code == 403
+    history = client.get(f"/api/items/{item_id}/metadata-history", headers=auth("author"))
+    assert history.json()["changes"] == []
+    session = client.app.state.Session()
+    try:
+        row = session.get(MetadataSuggestion, suggestion_id)
+        assert row.status == "withdrawn"
+        check = session.get(Item, check_id)
+        assert check.retired_at is not None
+        paper = session.get(Paper, row.paper_id)
+        assert paper.field == "medicine"
+        from publicpapers.suggestions import resolve_suggestion
+
+        assert resolve_suggestion(session, client.app.state.settings, row, utcnow()) == "withdrawn"
+    finally:
+        session.close()
+    client.app.state.settings.metadata_suggestions_per_day = 1
+    again = _suggest(
+        client,
+        "author",
+        item_id,
+        proposed_value="biology",
+        evidence="OpenAlex topic Surgery in Health Sciences, doi 10.1000/example.meta",
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["evidence_ref"] == "10.1000/example.meta"
+    from publicpapers.suggestions import withdraw_suggestion
+
+    session = client.app.state.Session()
+    try:
+        body = withdraw_suggestion(
+            session,
+            None,
+            "",
+            again.json()["suggestion_id"],
+            reason="operator closed a duplicate flag",
+            admin=True,
+        )
+        session.commit()
+        assert body["status"] == "withdrawn"
+        stored = session.get(MetadataSuggestion, body["suggestion_id"])
+        assert stored.withdraw_reason == "operator closed a duplicate flag"
+        assert stored.reject_reason == "admin"
+    finally:
+        session.close()
+
+
+def test_metadata_check_is_assigned_ahead_of_a_large_pool(client):
+    make_user(client, "pool-owner")
+    make_user(client, "pool-reader")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("pool-reader"),
+        json={"kinds": ["statistic"], "fields": [], "recency": "any"},
+    )
+    item_id = add_paper(
+        client,
+        doi="10.9/meta-pool",
+        field="medicine",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    session = client.app.state.Session()
+    try:
+        paper_id = session.get(Item, item_id).paper_id
+        for index in range(40):
+            session.add(
+                Item(
+                    id=new_id(),
+                    paper_id=paper_id,
+                    kind="statistic",
+                    position=index + 1,
+                    text=MEAN_OK,
+                    is_hidden_test=False,
+                )
+            )
+        session.commit()
+    finally:
+        session.close()
+    lease_id = _lease(client, "pool-owner", item_id)
+    created = _suggest(
+        client,
+        "pool-owner",
+        item_id,
+        proposed_value="biology",
+        evidence="OpenAlex subfield Surgery, domain Health Sciences, not mathematics.",
+    )
+    assert created.status_code == 200, created.text
+    client.post(
+        f"/api/assignments/{lease_id}/release",
+        headers=auth("pool-owner"),
+        json={"reason": "skip"},
+    )
+    client.app.state.settings.corpus_open_rate = 1.0
+    seen = False
+    for _ in range(24):
+        response = client.post("/api/assignments", headers=auth("pool-reader"), json={})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if body["item"]["kind"] == "metadata_check":
+            seen = True
+            assert body["metadata"]["suggestion_id"] == created.json()["suggestion_id"]
+            break
+        client.post(
+            f"/api/assignments/{body['lease_id']}/release",
+            headers=auth("pool-reader"),
+            json={"reason": "skip"},
+        )
+    assert seen

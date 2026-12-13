@@ -249,8 +249,11 @@ class MetadataSuggestion(Base):
     proposed_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str] = mapped_column(Text)
     evidence: Mapped[str] = mapped_column(Text)
+    # DOI, URL, or OpenAlex id parsed from evidence, when one is present.
+    evidence_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)
     reject_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    withdraw_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

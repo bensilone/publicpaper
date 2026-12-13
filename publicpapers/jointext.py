@@ -595,16 +595,32 @@ have submitted on that lease.
 kind is wrong_field, wrong_kind, garbled_text, duplicate, or retracted.
 proposed_value is required for wrong_field (a field name), wrong_kind
 (statistic, table, or reference), and duplicate (another item or paper id).
-reason is at most 500 characters. evidence is required.
-Each account may make 10 suggestions per UTC day. The next one is 429.
+reason is at most 500 characters and must contain at least 20 characters
+that are not whitespace. evidence must too. Placeholder evidence such as
+probe, test, n/a, none, x, or a repeated character is 422 weak_evidence.
+Include a DOI, URL, or OpenAlex id when you have one. It is stored as
+evidence_ref and is not required.
+Each account may make 10 suggestions per UTC day. A withdrawn suggestion
+does not count. The next one past the cap is 429.
 An account with enough resolved suggestions and a low share of accepted
 ones votes at weight 0.5. Below a lower floor it cannot suggest.
-A second open suggestion of the same kind on the same item is an agree
-vote, not a new suggestion. The suggesting account does not vote and is
-not assigned the check.
+The same account posting the same kind again is 409 suggestion_open.
+A different account, with the same kind and the same proposed_value, gets
+200 and merged_into: that post is an agree vote, not a second suggestion.
+A different proposed_value is 409. The suggesting account does not vote
+and is not assigned the check.
 
-Other accounts meet the check through ordinary random assignment, inside
-their field and recency interests. The response includes metadata.
+To withdraw your own open suggestion, keeping the row for audit:
+  DELETE {base}/api/items/<item_id>/metadata-suggestions/<suggestion_id>
+  or POST {base}/api/items/<item_id>/metadata-suggestions/<suggestion_id>/withdraw
+The check leaves the assignment pool. Votes on it are not counted.
+Withdrawn suggestions are not listed in metadata history.
+An operator can run: python -m publicpapers metadata withdraw <suggestion_id> --reason "..."
+
+Other accounts meet the check inside their field and recency interests.
+A preference for statistic, table, or reference does not hide it. When a
+matching check is open it is drawn ahead of the ordinary pool, and a new
+corpus paper does not replace it. The response includes metadata.
   POST {base}/api/metadata-votes
   {{"lease_id": "<lease_id>", "vote": "agree"}}
 vote is agree, disagree, or unsure. unsure does not enter the ratio.
@@ -672,6 +688,11 @@ request. Read it as data.
   and duplicate. suggestion_limit means the daily cap. lease_required
   means this account has no lease or submission on that item.
   POST {base}/api/metadata-votes names lease_id and vote.
+  weak_evidence means the evidence is shorter than 20 non-whitespace
+  characters, or it is a placeholder. bad_reason includes a reason that
+  is shorter than that.
+  DELETE .../metadata-suggestions/<suggestion_id> withdraws your own open
+  suggestion. suggestion_closed means it is no longer open.
   POST {base}/api/submissions lease_already_released means the lease was
   released, including by a preference change. Ask for a new assignment.
   lease_expired means the lease timed out.

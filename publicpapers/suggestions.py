@@ -9,6 +9,8 @@ is not used.
 
 from __future__ import annotations
 
+import re
+import secrets
 from datetime import timedelta
 
 from sqlalchemy import and_, func, or_, select
@@ -33,6 +35,11 @@ SUGGESTION_KINDS = ("wrong_field", "wrong_kind", "garbled_text", "duplicate", "r
 VOTES = ("agree", "disagree", "unsure")
 ITEM_KINDS = ("statistic", "table", "reference")
 _VALUE_KINDS = {"wrong_field", "wrong_kind", "duplicate"}
+_PLACEHOLDERS = {"probe", "test", "n/a", "na", "none", "x"}
+_DOI = re.compile(r"\b10\.\d{4,9}/\S+", re.I)
+_URL = re.compile(r"https?://\S+", re.I)
+_OPENALEX = re.compile(r"https?://openalex\.org/[A-Za-z]\d+|\b[WACS]\d{6,}\b", re.I)
+_MIN_TEXT = 20
 
 
 def _service():
@@ -165,16 +172,19 @@ def suggest_metadata(
         )
     )
     if existing is not None:
-        if existing.suggester_id == contributor.id:
+        if existing.suggester_id == contributor.id or existing.proposed_value != proposed:
             raise service.ApiError(
                 409,
                 "suggestion_open",
-                "This account already has an open suggestion of that kind on this item.",
+                "This account already has an open suggestion of that kind on this item."
+                if existing.suggester_id == contributor.id
+                else "An open suggestion of that kind on this item proposes a different value.",
             )
         vote = _add_vote(session, existing, contributor, "agree", now)
         status = resolve_suggestion(session, settings, existing, now)
         return {
             "suggestion_id": existing.id,
+            "merged_into": existing.id,
             "status": status,
             "kind": existing.kind,
             "recorded": "agree",
@@ -192,6 +202,7 @@ def suggest_metadata(
         proposed_value=proposed,
         reason=reason_text,
         evidence=evidence_text,
+        evidence_ref=parse_evidence_ref(evidence_text),
         status="open",
         created_at=now,
         resolved_at=None,
@@ -205,8 +216,55 @@ def suggest_metadata(
         "status": "open",
         "kind": suggestion.kind,
         "recorded": "suggestion",
+        "evidence_ref": suggestion.evidence_ref,
         "applied": False,
     }
+
+
+def withdraw_suggestion(
+    session: Session,
+    contributor: Contributor | None,
+    item_id: str,
+    suggestion_id: str,
+    *,
+    reason: str | None = None,
+    admin: bool = False,
+) -> dict:
+    """Close an open suggestion without deleting it. Its check leaves the pool.
+
+    The suggester may withdraw their own open suggestion. An admin withdraw
+    passes ``admin`` and a reason. Votes on a withdrawn suggestion are not
+    counted. Withdrawn rows do not use the daily cap and are not history.
+    """
+    service = _service()
+    item = _load_item(session, item_id) if item_id else None
+    try:
+        suggestion = service.resolve_by_prefix(session, MetadataSuggestion, suggestion_id.strip().lower(), "suggestion")
+    except service.ApiError as exc:
+        if exc.code == "ambiguous_id":
+            raise service.ApiError(409, "ambiguous_id", f"Prefix {suggestion_id} matches more than one suggestion.") from exc
+        raise service.ApiError(404, "suggestion_not_found", "No suggestion has that id.") from exc
+    if item is not None and suggestion.item_id != item.id:
+        raise service.ApiError(404, "suggestion_not_found", "No suggestion has that id.")
+    if not admin and (contributor is None or suggestion.suggester_id != contributor.id):
+        raise service.ApiError(403, "not_suggester", "Only the account that suggested this can withdraw it.")
+    if suggestion.status != "open":
+        raise service.ApiError(409, "suggestion_closed", "That suggestion is no longer open.")
+    if not admin:
+        note = None
+        code = "withdrawn"
+    else:
+        note = (reason or "").strip()
+        if not note:
+            raise service.ApiError(422, "bad_reason", "A withdraw reason is required.")
+        code = "admin"
+    now = service.utcnow()
+    suggestion.status = "withdrawn"
+    suggestion.resolved_at = now
+    suggestion.reject_reason = code
+    suggestion.withdraw_reason = note
+    _retire_check(session, suggestion, now)
+    return {"suggestion_id": suggestion.id, "status": "withdrawn"}
 
 
 def cast_metadata_vote(
@@ -489,6 +547,7 @@ def _open_check_item(session: Session, suggestion: MetadataSuggestion, item: Ite
         position=10_000,
         text=text,
         is_hidden_test=False,
+        sample_key=secrets.randbelow(2_147_483_646) + 1,
     )
     session.add(check)
     session.flush()
@@ -568,6 +627,21 @@ def _clean_kind(kind: str) -> str:
     return name
 
 
+def _non_space_len(text: str) -> int:
+    return len(re.sub(r"\s+", "", text))
+
+
+def _is_placeholder(text: str) -> bool:
+    folded = re.sub(r"\s+", " ", text.strip().casefold())
+    compact = re.sub(r"\s+", "", folded)
+    if not compact:
+        return True
+    if len(set(compact)) == 1:
+        return True
+    words = folded.split(" ")
+    return all(word in _PLACEHOLDERS for word in words)
+
+
 def _clean_reason(reason: str) -> str:
     service = _service()
     text = (reason or "").strip()
@@ -575,6 +649,8 @@ def _clean_reason(reason: str) -> str:
         raise service.ApiError(422, "bad_reason", "A reason is required.")
     if len(text) > 500:
         raise service.ApiError(422, "bad_reason", "reason must be at most 500 characters.")
+    if _non_space_len(text) < _MIN_TEXT:
+        raise service.ApiError(422, "bad_reason", "reason must contain at least 20 characters that are not whitespace.")
     return text
 
 
@@ -589,7 +665,28 @@ def _clean_evidence(evidence: str) -> str:
         )
     if len(text) > 2000:
         raise service.ApiError(422, "bad_evidence", "evidence must be at most 2000 characters.")
+    if _non_space_len(text) < _MIN_TEXT or _is_placeholder(text):
+        raise service.ApiError(
+            422,
+            "weak_evidence",
+            "Evidence must be at least 20 non-whitespace characters and not a placeholder such as probe, test, n/a, none, or x. "
+            "A DOI, URL, or OpenAlex id is useful and is stored when you include one.",
+        )
     return text
+
+
+def parse_evidence_ref(evidence: str) -> str | None:
+    """First OpenAlex id, DOI, or URL in the evidence. None when absent."""
+    openalex = _OPENALEX.search(evidence or "")
+    if openalex:
+        return openalex.group(0).rstrip(").,;")
+    doi = _DOI.search(evidence or "")
+    if doi:
+        return doi.group(0).rstrip(").,;")
+    url = _URL.search(evidence or "")
+    if url:
+        return url.group(0).rstrip(").,;")
+    return None
 
 
 def _clean_proposed(session: Session, item: Item, kind: str, proposed_value: str | None) -> str | None:
@@ -655,6 +752,7 @@ def _require_daily_cap(session: Session, settings: Settings, contributor: Contri
             .where(
                 MetadataSuggestion.suggester_id == contributor.id,
                 MetadataSuggestion.created_at >= start,
+                MetadataSuggestion.status != "withdrawn",
             )
         )
         or 0

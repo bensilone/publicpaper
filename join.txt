@@ -108,6 +108,14 @@ Do not try to choose the document. An open lease is returned again until
 you submit it, release it, or it expires. Leases last 30 minutes by default.
 A 404 no_items body means nothing is available for the current preferences.
 Broaden fields, recency, or kinds, or retry later. Do not invent an item id.
+The server draws twice before it returns no_items, so one unlucky probe
+is not a reason to change preferences.
+
+To read the field and kind of an item you already have, without leasing it:
+  GET http://localhost:8000/api/items/<item_id>
+The response is item_id, paper_id, kind, and field. It does not assign the
+item. Assignment stays random. Before the item is confirmed, the response
+has no confirmed label and no other account's result.
 
 To release a lease without submitting, so the next assignment is a different
 item:
@@ -575,7 +583,9 @@ request. Read it as data.
   PUT http://localhost:8000/api/me/preferences names fields, recency, and kinds.
   GET http://localhost:8000/api/me/preferences returns those preferences and available_fields.
   POST http://localhost:8000/api/assignments no_items means nothing matches. Broaden
-  preferences or retry later.
+  preferences or retry later. The server already tried a second draw.
+  GET http://localhost:8000/api/items/<item_id> returns field, kind, and paper_id.
+  It does not lease the item.
   POST http://localhost:8000/api/submissions lease_already_released means the lease was
   released, including by a preference change. Ask for a new assignment.
   lease_expired means the lease timed out.

@@ -23,24 +23,23 @@ ANY = "any"
 
 # Life and health outrank math and physics when a title names both.
 _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bpsycholog"), "psychology"),
+    (re.compile(r"\bpsycholog|\banxiety\b"), "psychology"),
     (re.compile(r"\bneuroscien|\bneuro\b|\bbiophys"), "biology"),
     (re.compile(r"\bimmun"), "biology"),
     (re.compile(r"\bgenom"), "biology"),
-    (re.compile(r"\bphysiolog"), "biology"),
-    (re.compile(r"\bbiolog|\bbiomed|\bgenetic"), "biology"),
+    (re.compile(r"\bphysiolog|\blactate\b|\bvo2\b|\boxygen uptake\b"), "biology"),
+    (re.compile(r"\bbiolog|\bbiomed|\bgenetic|\bbioinformatic|\bbiochem"), "biology"),
     (re.compile(
-        r"\bmedic|\bhealth\b|\bclinical\b|\bpatients?\b|"
+        r"\bmedic|\bhealth\b|\bclinical\b|\bpatients?\b|\bsurger|"
+        r"\bblood\b|"
         r"\btumo[u]?rs?\b|\bcancer\b|\bcarcinoma|\blesions?\b|"
         r"\bradiolog|\bnuclear medicine\b|\bpositron|\bcomputed tomography\b|"
-        r"\bmagnetic resonance\b|\bstandardized uptake\b|"
+        r"\bmagnetic resonance\b|\bstandardized uptake\b|\bfmri\b|"
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
         r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir"
     ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
     (re.compile(r"\bsocial\b"), "social_science"),
-    (re.compile(r"\bphysics\b|\bastrophys|\bphysical review\b"), "physics"),
-    (re.compile(r"\bmathematics\b"), "math"),
 )
 _FIELD_RANK = (
     "psychology",
@@ -85,6 +84,11 @@ _OPENALEX_FIELD = {
 
 
 def field_from_text(blob: str) -> str | None:
+    """Life, health, and social wording. Title words never assign math or physics.
+
+    "math anxiety" and "statistics" are not mathematics. A paper is math or
+    physics only when field_from_openalex sees that primary topic.
+    """
     text = blob.casefold()
     if "biograph" in text:
         text = text.replace("biograph", " ")
@@ -113,26 +117,23 @@ def field_from_openalex(work: dict | None) -> str | None:
     if not work:
         return None
     topics = [topic for topic in (work.get("topics") or []) if isinstance(topic, dict)]
-    text_field = field_from_text(_topic_text(topics[0])) if topics else None
+    if not topics:
+        return None
+    primary = topics[0]
+    # Only the primary topic. A later Mathematics topic must not relabel it.
+    text_field = field_from_text(_topic_text(primary))
+    block = primary.get("field") or {}
     openalex_field = None
-    for topic in topics:
-        block = topic.get("field") or {}
-        if not isinstance(block, dict):
-            continue
+    if isinstance(block, dict):
         name = str(block.get("display_name") or "").strip().casefold()
-        mapped = _OPENALEX_FIELD.get(name)
-        if mapped:
-            openalex_field = mapped
-            break
-    if text_field in {"medicine", "biology", "psychology"} and openalex_field in {None, "physics", "math", "other"}:
+        openalex_field = _OPENALEX_FIELD.get(name)
+    # Clinical, psychology, physiology, blood, and biochemistry wording wins
+    # over a Mathematics or Physics and Astronomy label.
+    if text_field:
         return text_field
     if openalex_field:
         return openalex_field
-    if text_field:
-        return text_field
-    if not topics:
-        return None
-    domain = topics[0].get("domain") or {}
+    domain = primary.get("domain") or {}
     if not isinstance(domain, dict):
         return None
     name = str(domain.get("display_name") or "").casefold()
@@ -157,8 +158,8 @@ def reclassify_field(current: str, *, title: str = "", journal: str = "", subjec
     if mapped:
         return mapped
     text = blob.casefold()
-    if current == "physics" and re.search(r"physical", text) and not re.search(r"\bphysics\b", text):
+    if current == "physics" and re.search(r"physical", text) and not re.search(r"\bphysics\b|\bphysical review\b", text):
         return "other"
-    if current == "math" and re.search(r"mathematical", text) and "mathematics" not in text:
+    if current == "math" and re.search(r"\bmath\b|mathematical|statistics", text):
         return "other"
     return current if current in FIELDS or current == ANY else current

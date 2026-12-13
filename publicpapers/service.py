@@ -733,11 +733,16 @@ def _assign_public_item(
     for the paper this assignment opens.
     """
     pool_item = None
-    try:
-        pool_item = _choose_public_item(session, contributor, settings, now)
-    except ApiError as exc:
-        if exc.code != "no_items":
-            raise
+    # Random probes can miss a non-empty pool once. Try a second draw before
+    # telling the client that nothing is available.
+    for _attempt in range(2):
+        try:
+            pool_item = _choose_public_item(session, contributor, settings, now)
+            break
+        except ApiError as exc:
+            if exc.code != "no_items":
+                raise
+            pool_item = None
     should_open = pool_item is None or (
         settings.corpus_open_rate > 0 and random.random() < settings.corpus_open_rate
     )
@@ -892,6 +897,33 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     )
     kind = random.choice(list(found))
     return found[kind]
+
+
+def item_lookup(session: Session, item_id: str) -> dict:
+    """Field and kind for one item. This does not create a lease.
+
+    Other accounts' submissions are not included. A confirmed label is
+    included only after the item is confirmed.
+    """
+    item = session.get(Item, item_id)
+    if item is None:
+        raise ApiError(404, "item_not_found", "No item has that id.")
+    paper = session.get(Paper, item.paper_id)
+    body = {
+        "item_id": item.id,
+        "paper_id": item.paper_id,
+        "kind": item.kind,
+        "field": None if paper is None or not paper.public else paper.field,
+    }
+    if (
+        item.confirmed_at is not None
+        and not item.is_hidden_test
+        and paper is not None
+        and paper.public
+        and item.confirmed_label
+    ):
+        body["confirmed_label"] = item.confirmed_label
+    return body
 
 
 def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:

@@ -31,7 +31,7 @@ def test_field_words_do_not_treat_physical_or_mathematical_as_disciplines():
     assert field_from_text("Height and physical growth of children") is None
     assert field_from_text("Eye-tracking during reading") is None
     assert field_from_text("A mathematical model of neuroscience circuits") == "biology"
-    assert field_from_text("Physical Review Letters superconductivity") == "physics"
+    assert field_from_text("Physical Review Letters superconductivity") is None
     assert field_from_openalex(NEURO) == "biology"
     assert (
         field_from_openalex(

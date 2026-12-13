@@ -30,6 +30,7 @@ from publicpapers.service import (
     ApiError,
     accept_submission,
     assignment_payload,
+    item_lookup,
     assign_item,
     contributor_from_bearer,
     contributor_public,
@@ -514,6 +515,15 @@ def create_app(settings: Settings) -> FastAPI:
         set_preferences(contributor, body.fields, body.recency, body.kinds)
         release_stale_open_lease(session, contributor, settings)
         return preferences_public(session, contributor)
+
+    @app.get("/api/items/{item_id}")
+    def api_item(
+        item_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        del contributor
+        return item_lookup(session, item_id)
 
     @app.post("/api/assignments")
     async def api_assign(

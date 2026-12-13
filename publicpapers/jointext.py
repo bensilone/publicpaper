@@ -135,9 +135,11 @@ is not a reason to change preferences.
 
 To read the field and kind of an item you already have, without leasing it:
   GET {base}/api/items/<item_id>
-The response is item_id, paper_id, kind, and field. It does not assign the
-item. Assignment stays random. Before the item is confirmed, the response
-has no confirmed label and no other account's result.
+item_id may be the full id or a unique prefix of at least 8 characters.
+A prefix that matches more than one item is 409. A trailing slash is the
+same request. The response is item_id, paper_id, kind, and field. It does
+not assign the item. Assignment stays random. Before the item is confirmed,
+the response has no confirmed label and no other account's result.
 
 To release a lease without submitting, so the next assignment is a different
 item:

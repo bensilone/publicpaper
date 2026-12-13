@@ -6,9 +6,13 @@ import argparse
 
 from sqlalchemy import select
 
+from publicpapers.checks.references import norm_doi
 from publicpapers.config import get_settings
+from publicpapers.corpus.http import PoliteClient, RateLimited
+from publicpapers.corpus.metadata import _openalex, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.fields import reclassify_field
+from publicpapers.fields import field_from_openalex, reclassify_field
+from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper, Paper
 
 
@@ -28,7 +32,12 @@ def reclassify() -> int:
     init_db(engine)
     session = make_session_factory(engine)()
     try:
-        changed = reclassify_stored(session)
+        try:
+            works = _fetch_openalex_for_math_physics(session, settings.contact_email)
+        except Exception:
+            print("openalex refresh skipped", flush=True)
+            works = {}
+        changed = reclassify_stored(session, works)
         session.commit()
     finally:
         session.close()
@@ -36,9 +45,84 @@ def reclassify() -> int:
     return 0
 
 
-def reclassify_stored(session) -> int:
-    """Recompute fields from title, journal, and subject. A second run changes nothing."""
+def _fetch_openalex_for_math_physics(session, contact: str) -> dict[str, dict]:
+    """Works for rows still labeled math or physics. A failure leaves the local pass to run."""
+    dois: list[str] = []
+    seen: set[str] = set()
+    rows = list(session.scalars(select(CorpusPaper).where(CorpusPaper.field.in_(("math", "physics")))))
+    papers = list(
+        session.scalars(
+            select(Paper).where(Paper.field.in_(("math", "physics")), Paper.source != "calibration")
+        )
+    )
+    for row in [*rows, *papers]:
+        doi = norm_doi(row.doi or "")
+        if doi and doi not in seen:
+            seen.add(doi)
+            dois.append(doi)
+    if not dois:
+        return {}
+    mailto, api_key = openalex_credentials(contact)
+    http = PoliteClient(contact)
+    found: dict[str, dict] = {}
+    try:
+        for start in range(0, len(dois), 25):
+            try:
+                found.update(_openalex(http, dois[start : start + 25], mailto, api_key))
+            except (RateLimited, UpstreamError, ValueError):
+                print("openalex refresh stopped early", flush=True)
+                break
+    finally:
+        http.client.close()
+    return found
+
+
+def apply_topic_fields(session, works_by_doi: dict[str, dict]) -> int:
+    """Set fields from OpenAlex works. The same works a second time change nothing."""
+    wanted = {norm_doi(doi): work for doi, work in works_by_doi.items() if norm_doi(doi) and isinstance(work, dict)}
+    if not wanted:
+        return 0
     changed = 0
+    seen: set[str] = set()
+    for row in session.scalars(select(CorpusPaper)):
+        work = wanted.get(norm_doi(row.doi or ""))
+        if work is None:
+            continue
+        new = field_from_openalex(work)
+        if not new:
+            continue
+        paper = session.get(Paper, row.paper_id) if row.paper_id else None
+        if paper is not None:
+            seen.add(paper.id)
+        row_changed = new != (row.field or "")
+        paper_changed = paper is not None and paper.field != new
+        if not row_changed and not paper_changed:
+            continue
+        if row_changed:
+            row.field = new
+        if paper_changed:
+            paper.field = new
+        changed += 1
+    for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
+        if paper.id in seen:
+            continue
+        work = wanted.get(norm_doi(paper.doi or ""))
+        if work is None:
+            continue
+        new = field_from_openalex(work)
+        if not new or new == paper.field:
+            continue
+        paper.field = new
+        changed += 1
+    return changed
+
+
+def reclassify_stored(session, works_by_doi: dict[str, dict] | None = None) -> int:
+    """Recompute fields from OpenAlex works when given, then from stored text.
+
+    A second call with the same rows and the same works changes nothing.
+    """
+    changed = apply_topic_fields(session, works_by_doi or {})
     linked: set[str] = set()
     for row in session.scalars(select(CorpusPaper)):
         new = reclassify_field(
@@ -47,16 +131,18 @@ def reclassify_stored(session) -> int:
             journal=row.journal or "",
             subject=row.subject or "",
         )
+        paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if row.paper_id:
             linked.add(row.paper_id)
-        if new == row.field:
+        row_changed = new != (row.field or "")
+        paper_changed = paper is not None and paper.field != new
+        if not row_changed and not paper_changed:
             continue
-        row.field = new
+        if row_changed:
+            row.field = new
+        if paper_changed:
+            paper.field = new
         changed += 1
-        if row.paper_id:
-            paper = session.get(Paper, row.paper_id)
-            if paper is not None and paper.field != new:
-                paper.field = new
     for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
         if paper.id in linked:
             continue

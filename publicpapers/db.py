@@ -82,6 +82,7 @@ def upgrade_schema(engine) -> None:
     _add_column(engine, "items", "retired_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "voided_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "submissions", "void_reason", "TEXT", "TEXT")
+    _add_column(engine, "submissions", "label_amendments", "JSONB", "JSON")
     _add_column(engine, "leases", "purpose", "VARCHAR(32)", "VARCHAR(32)")
     _live_submission_uniqueness(engine)
     _add_column(engine, "items", "sample_key", "INTEGER", "INTEGER")

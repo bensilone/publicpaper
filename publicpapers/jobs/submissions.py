@@ -13,6 +13,7 @@ from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.models import Submission
 from publicpapers.service import (
     ApiError,
+    amend_submission_label,
     reevaluate_submissions,
     resolve_by_prefix,
     restore_voided_submissions,
@@ -29,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
+    amend = sub.add_parser("amend")
+    amend.add_argument("submission_id")
+    amend.add_argument("--label", required=True)
     restore = sub.add_parser("restore")
     restore.add_argument(
         "submission_id",
@@ -55,6 +59,16 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             session.commit()
             print(f"voided {full_id}", flush=True)
+            return 0
+        if args.cmd == "amend":
+            try:
+                row = resolve_by_prefix(session, Submission, args.submission_id, "submission")
+                amend_submission_label(session, storage, row, args.label, source="admin")
+            except ApiError as exc:
+                print(exc.message, flush=True)
+                return 1
+            session.commit()
+            print(f"amended {row.id} label={args.label} server={row.server_label}", flush=True)
             return 0
         if args.cmd == "restore":
             only_id = None

@@ -418,33 +418,54 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
 ITEM_KINDS = ("statistic", "table", "reference")
 
 
+def _fold_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip().casefold().replace(" ", "_")
+
+
 def set_preferences(
     contributor: Contributor,
     fields: list[str] | None,
     recency: str | None,
     kinds: list[str] | None = None,
 ) -> None:
-    """Update only the preferences that were sent. Omitted ones stay as they are."""
+    """Update only the preferences that were sent. Omitted ones stay as they are.
+
+    Names are case-insensitive. An empty list means every value of that
+    preference, for fields and for kinds. ``any`` is sent on its own.
+    """
     if fields is not None:
-        if not isinstance(fields, list) or not fields:
+        if not isinstance(fields, list):
             raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-        cleaned: list[str] = []
-        for field in fields:
-            if not isinstance(field, str):
-                raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-            if field == ANY:
-                cleaned = [ANY]
-                break
-            if field not in FIELDS or field in cleaned:
+        if not fields:
+            contributor.fields = []
+        else:
+            cleaned: list[str] = []
+            saw_any = False
+            for raw in fields:
+                field = _fold_name(raw)
+                if not field:
+                    raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
+                if field == ANY:
+                    saw_any = True
+                    continue
                 if field not in FIELDS:
                     raise ApiError(422, "bad_field", "fields must list a known field, or \"any\".")
-                continue
-            cleaned.append(field)
-        contributor.fields = cleaned
+                if field not in cleaned:
+                    cleaned.append(field)
+            if saw_any and cleaned:
+                raise ApiError(
+                    422,
+                    "bad_field",
+                    "Send any on its own, or list specific fields.",
+                )
+            contributor.fields = [ANY] if saw_any else cleaned
     if recency is not None:
-        if recency not in {"older", "newer", "any"}:
+        folded = _fold_name(recency)
+        if folded not in {"older", "newer", "any"}:
             raise ApiError(422, "bad_recency", "recency must be older, newer, or any.")
-        contributor.recency = recency
+        contributor.recency = folded
     if kinds is None:
         return
     if not isinstance(kinds, list):
@@ -457,8 +478,9 @@ def set_preferences(
         contributor.kinds = []
         return
     chosen: list[str] = []
-    for kind in kinds:
-        if not isinstance(kind, str) or kind not in ITEM_KINDS:
+    for raw in kinds:
+        kind = _fold_name(raw)
+        if kind not in ITEM_KINDS:
             raise ApiError(
                 422,
                 "bad_kind",
@@ -471,6 +493,79 @@ def set_preferences(
 
 def _stored_kinds(contributor: Contributor) -> list[str]:
     return [kind for kind in (contributor.kinds or []) if kind in ITEM_KINDS]
+
+
+def fields_with_items(session: Session) -> list[str]:
+    """Fields that currently have an assignable public item.
+
+    A field that is missing, including other when nothing is classified as
+    other, has no items. Choosing it returns no_items.
+    """
+    rows = session.scalars(
+        select(Paper.field)
+        .join(Item, Item.paper_id == Paper.id)
+        .where(
+            Paper.public.is_(True),
+            Item.is_hidden_test.is_(False),
+            Item.retired_at.is_(None),
+            Item.confirmed_at.is_(None),
+        )
+        .distinct()
+    )
+    found = {field for field in rows if field in FIELDS}
+    return [field for field in FIELDS if field in found]
+
+
+def preferences_public(session: Session, contributor: Contributor) -> dict:
+    body = contributor_public(contributor)
+    body["available_fields"] = fields_with_items(session)
+    return body
+
+
+def release_stale_open_lease(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime | None = None,
+) -> str | None:
+    """Release an open lease that the new preferences no longer include.
+
+    A lease that still matches is left open. The next assignment returns it.
+    Hidden calibration items follow kinds only.
+    """
+    now = now or utcnow()
+    lease = _open_lease(session, contributor, now)
+    if lease is None or lease_matches_preferences(session, contributor, lease, settings):
+        return None
+    lease.released_at = now
+    lease.release_reason = "preferences"
+    return lease.id
+
+
+def lease_matches_preferences(
+    session: Session,
+    contributor: Contributor,
+    lease: Lease,
+    settings: Settings,
+) -> bool:
+    item = session.get(Item, lease.item_id)
+    if item is None:
+        return False
+    kinds = _stored_kinds(contributor)
+    if kinds and item.kind not in kinds:
+        return False
+    if item.is_hidden_test:
+        return True
+    paper = session.get(Paper, item.paper_id)
+    fields = [field for field in (contributor.fields or []) if field in FIELDS or field == ANY]
+    if fields and ANY not in fields and (paper is None or paper.field not in fields):
+        return False
+    if paper is not None and paper.year is not None:
+        if contributor.recency == "older" and paper.year >= settings.recency_cutoff_year:
+            return False
+        if contributor.recency == "newer" and paper.year < settings.recency_cutoff_year:
+            return False
+    return True
 
 
 def contributor_public(contributor: Contributor) -> dict:
@@ -660,7 +755,11 @@ def _assign_public_item(
                 return item
     if pool_item is not None:
         return pool_item
-    raise ApiError(404, "no_items", "No item is available for these preferences.")
+    raise ApiError(
+        404,
+        "no_items",
+        "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
+    )
 
 
 def _limit_assignment_statements(session: Session) -> None:
@@ -785,7 +884,11 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
         if item is not None:
             found[kind] = item
     if not found:
-        raise ApiError(404, "no_items", "No item is available for these preferences.")
+        raise ApiError(
+        404,
+        "no_items",
+        "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
+    )
     kind = random.choice(list(found))
     return found[kind]
 
@@ -1362,6 +1465,8 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
         "touches": touches,
         "voided": submission.voided_at is not None,
         "void_reason": submission.void_reason,
+        "submitted_label": submission.bot_label,
+        "label_amendments": list(submission.label_amendments or []),
     }
 
 
@@ -1472,6 +1577,71 @@ def resolve_by_prefix(session: Session, model, ident: str, label: str):
     if len(rows) > 1:
         raise ApiError(409, "ambiguous_id", f"Prefix {ident} matches more than one {label}.")
     return rows[0]
+
+
+def amend_own_submission_label(
+    session: Session,
+    storage: Storage,
+    contributor: Contributor,
+    submission_id: str,
+    label: str,
+) -> dict:
+    submission = session.get(Submission, submission_id)
+    if submission is None or submission.contributor_id != contributor.id:
+        raise ApiError(404, "submission_not_found", "That submission is not on this account.")
+    return amend_submission_label(session, storage, submission, label, source="contributor")
+
+
+def amend_submission_label(
+    session: Session,
+    storage: Storage,
+    submission: Submission,
+    label: str,
+    *,
+    source: str,
+) -> dict:
+    """Append a label correction. The original label and the server outcome stay.
+
+    ``source`` is ``contributor`` or ``admin``. A second identical label is refused.
+    """
+    item = session.get(Item, submission.item_id)
+    if item is None:
+        raise ApiError(404, "submission_not_found", "That submission is not on this account.")
+    allowed = labels_for_kind(item.kind)
+    if label not in allowed:
+        names = ", ".join(label_list_for_kind(item.kind))
+        raise ApiError(422, "bad_label", f"label must be one of: {names}.")
+    history = list(submission.label_amendments or [])
+    current = history[-1]["label"] if history else submission.bot_label
+    if label == current:
+        raise ApiError(409, "label_unchanged", "That label is already the latest one on this submission.")
+    entry = {"label": label, "at": utcnow().isoformat(), "source": source}
+    history.append(entry)
+    submission.label_amendments = history
+    private_log(
+        session,
+        storage,
+        kind="label_amendment",
+        paper_id=item.paper_id,
+        item_id=item.id,
+        contributor_id=submission.contributor_id,
+        payload={
+            "submission_id": submission.id,
+            "original_label": submission.bot_label,
+            "label": label,
+            "source": source,
+            "server_label": submission.server_label,
+        },
+    )
+    logger.warning(
+        "label_amended id=%s original=%s label=%s source=%s server=%s",
+        submission.id,
+        submission.bot_label,
+        label,
+        source,
+        submission.server_label,
+    )
+    return submission_outcome(session, submission)
 
 
 def void_submission(session: Session, storage: Storage, settings: Settings, submission_id: str, reason: str) -> str:

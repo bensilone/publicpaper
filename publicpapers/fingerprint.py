@@ -180,6 +180,8 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         for field in ("r", "n", "beta", "se"):
             if extraction.get(field) not in (None, ""):
                 payload[field] = _num(extraction.get(field), field)
+        if extraction.get("p") not in (None, ""):
+            payload["p"] = str(extraction.get("p"))
         if extraction.get("df") not in (None, ""):
             payload["df"] = int(extraction.get("df"))
     return payload

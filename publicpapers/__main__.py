@@ -45,6 +45,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.submissions import main as submissions_main
 
         raise SystemExit(submissions_main(args[1:]))
+    if command == "papers":
+        from publicpapers.jobs.papers import main as papers_main
+
+        raise SystemExit(papers_main(args[1:]))
     if command == "leases":
         from publicpapers.jobs.leases import main as leases_main
 

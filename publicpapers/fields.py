@@ -1,4 +1,12 @@
-"""Broad fields a contributor can prefer. Bots never request a paper."""
+"""Broad fields a contributor can prefer. Bots never request a paper.
+
+Classification uses the primary OpenAlex field name when that record exists.
+Title, journal, and subject text are a fallback, matched on words. A hit on
+"physical" or "mathematical" is not physics or math: those words show up in
+bone-mass studies and in neuroscience tables.
+"""
+
+import re
 
 FIELDS = (
     "biology",
@@ -13,60 +21,123 @@ FIELDS = (
 
 ANY = "any"
 
+# Life and health outrank math and physics when a title names both.
+_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bpsycholog"), "psychology"),
+    (re.compile(r"\bneuroscien|\bneuro\b|\bbiophys"), "biology"),
+    (re.compile(r"\bimmun"), "biology"),
+    (re.compile(r"\bgenom"), "biology"),
+    (re.compile(r"\bphysiolog"), "biology"),
+    (re.compile(r"\bbiolog|\bbiomed|\bgenetic"), "biology"),
+    (re.compile(r"\bmedic|\bhealth\b|\bclinical\b"), "medicine"),
+    (re.compile(r"\bchem"), "chemistry"),
+    (re.compile(r"\bsocial\b"), "social_science"),
+    (re.compile(r"\bphysics\b|\bastrophys|\bphysical review\b"), "physics"),
+    (re.compile(r"\bmathematics\b"), "math"),
+)
+_FIELD_RANK = (
+    "psychology",
+    "biology",
+    "medicine",
+    "chemistry",
+    "social_science",
+    "physics",
+    "math",
+)
+
+# OpenAlex field display names. The domain "Physical Sciences" is not physics:
+# it also covers chemistry, earth science, and materials.
+_OPENALEX_FIELD = {
+    "medicine": "medicine",
+    "nursing": "medicine",
+    "health professions": "medicine",
+    "dentistry": "medicine",
+    "pharmacology, toxicology and pharmaceutics": "medicine",
+    "biochemistry, genetics and molecular biology": "biology",
+    "agricultural and biological sciences": "biology",
+    "immunology and microbiology": "biology",
+    "neuroscience": "biology",
+    "veterinary": "biology",
+    "chemistry": "chemistry",
+    "chemical engineering": "chemistry",
+    "materials science": "chemistry",
+    "physics and astronomy": "physics",
+    "mathematics": "math",
+    "psychology": "psychology",
+    "social sciences": "social_science",
+    "economics, econometrics and finance": "social_science",
+    "business, management and accounting": "social_science",
+    "arts and humanities": "other",
+    "computer science": "other",
+    "engineering": "other",
+    "earth and planetary sciences": "other",
+    "environmental science": "other",
+    "energy": "other",
+    "decision sciences": "other",
+}
+
 
 def field_from_text(blob: str) -> str | None:
     text = blob.casefold()
-    rules = (
-        ("math", "math"),
-        ("psycholog", "psychology"),
-        ("chem", "chemistry"),
-        ("social", "social_science"),
-        ("bio", "biology"),
-        ("medic", "medicine"),
-        ("health", "medicine"),
-        ("neuro", "biology"),
-        ("genom", "biology"),
-        ("immun", "biology"),
-    )
-    for needle, field in rules:
-        if needle in text:
-            if needle == "bio" and "biograph" in text:
-                continue
+    if "biograph" in text:
+        text = text.replace("biograph", " ")
+    hits = {field for pattern, field in _TEXT_RULES if pattern.search(text)}
+    for field in _FIELD_RANK:
+        if field in hits:
             return field
-    if "physic" in text and "biophysic" not in text and "physician" not in text:
-        return "physics"
     return None
 
 
 def field_from_openalex(work: dict | None) -> str | None:
+    """The primary topic's field. Later topics do not override it."""
     if not work:
         return None
-    topics = work.get("topics") or []
-    parts: list[str] = []
+    topics = [topic for topic in (work.get("topics") or []) if isinstance(topic, dict)]
     for topic in topics:
-        if not isinstance(topic, dict):
+        block = topic.get("field") or {}
+        if not isinstance(block, dict):
             continue
-        for key in ("display_name",):
-            if topic.get(key):
-                parts.append(str(topic[key]))
-        for nested in ("field", "domain", "subfield"):
-            block = topic.get(nested) or {}
-            if isinstance(block, dict) and block.get("display_name"):
-                parts.append(str(block["display_name"]))
-    for concept in work.get("concepts") or []:
-        if isinstance(concept, dict) and concept.get("display_name"):
-            parts.append(str(concept["display_name"]))
-    blob = " ".join(parts)
+        name = str(block.get("display_name") or "").strip().casefold()
+        mapped = _OPENALEX_FIELD.get(name)
+        if mapped:
+            return mapped
+    if not topics:
+        return None
+    primary = topics[0]
+    parts = [str(primary.get("display_name") or "")]
+    subfield = primary.get("subfield") or {}
+    if isinstance(subfield, dict):
+        parts.append(str(subfield.get("display_name") or ""))
+    mapped = field_from_text(" ".join(parts))
+    if mapped:
+        return mapped
+    domain = primary.get("domain") or {}
+    if not isinstance(domain, dict):
+        return None
+    name = str(domain.get("display_name") or "").casefold()
+    if "life sciences" in name:
+        return "biology"
+    if "health sciences" in name:
+        return "medicine"
+    if "social sciences" in name:
+        return "social_science"
+    return None
+
+
+def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:
+    """Field for a stored paper from the text we still have.
+
+    A second call returns the same field. Text that does not name a discipline
+    leaves the stored field, except a physics or math label that came from
+    the words "physical" or "mathematical" and nothing stronger.
+    """
+    blob = " ".join(part for part in (subject, title, journal) if part)
     mapped = field_from_text(blob)
     if mapped:
         return mapped
-    domains = " ".join(parts).casefold()
-    if "life sciences" in domains:
-        return "biology"
-    if "health sciences" in domains:
-        return "medicine"
-    if "social sciences" in domains:
-        return "social_science"
-    if "physical sciences" in domains:
-        return "physics"
-    return None
+    text = blob.casefold()
+    if current == "physics" and re.search(r"physical", text) and not re.search(r"\bphysics\b", text):
+        return "other"
+    if current == "math" and re.search(r"mathematical", text) and "mathematics" not in text:
+        return "other"
+    return current if current in FIELDS or current == ANY else current

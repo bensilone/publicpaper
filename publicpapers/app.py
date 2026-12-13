@@ -52,6 +52,9 @@ from publicpapers.service import (
     restore_voided_submissions,
     retire_uncheckable_references,
     void_invalid_submissions,
+    amend_own_submission_label,
+    preferences_public,
+    release_stale_open_lease,
     set_preferences,
     upsert_github_contributor,
 )
@@ -95,6 +98,11 @@ class DevicePollIn(BaseModel):
     device_code: str
 
 
+class LabelIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str
+
+
 class ReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str | None = None
@@ -107,6 +115,8 @@ def _validation_message(path: str) -> str:
             "page and limit must be integers. Omit doi to list confirmed papers, "
             "or pass a DOI such as 10.1000/example."
         )
+    if path.endswith("/label"):
+        return "Send JSON with label. The original label is kept. The server outcome does not change."
     if path == "/api/submissions":
         return (
             "A submission needs JSON with lease_id, model, quote, label, and extraction. "
@@ -115,9 +125,10 @@ def _validation_message(path: str) -> str:
         )
     if path == "/api/me/preferences":
         return (
-            "Send fields, recency, or kinds. Omitted fields keep their current values. "
-            "fields is a list of field names. recency is older, newer, or any. "
-            "kinds is statistic, table, or reference, or [] for every kind."
+            "Send fields, recency, or kinds. Omitted keys keep their current values. "
+            "null is not allowed. [] on fields or kinds accepts every value. "
+            "Names are case-insensitive. any is sent on its own. "
+            "recency is older, newer, or any."
         )
     if path == "/api/intake":
         return "Send JSON with pmcid, doi, or url as strings. Do not upload a file."
@@ -464,13 +475,43 @@ def create_app(settings: Settings) -> FastAPI:
     def api_me(contributor=Depends(require_contributor)):
         return contributor_public(contributor)
 
-    @app.put("/api/me/preferences")
-    def api_preferences(
-        body: PreferencesIn,
+    @app.get("/api/me/preferences")
+    def api_get_preferences(
         contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
     ):
+        return preferences_public(session, contributor)
+
+    @app.put("/api/me/preferences")
+    async def api_preferences(
+        request: Request,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        import json
+
+        from pydantic import ValidationError
+
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise ApiError(422, "bad_request", _validation_message(request.url.path)) from exc
+        if not isinstance(raw, dict):
+            raise ApiError(422, "bad_request", _validation_message(request.url.path))
+        for key, code in (("fields", "bad_field"), ("recency", "bad_recency"), ("kinds", "bad_kind")):
+            if key in raw and raw[key] is None:
+                raise ApiError(
+                    422,
+                    code,
+                    f"{key} cannot be null. Omit {key} to keep the current value.",
+                )
+        try:
+            body = PreferencesIn.model_validate(raw)
+        except ValidationError as exc:
+            raise ApiError(422, "bad_request", _validation_message(request.url.path)) from exc
         set_preferences(contributor, body.fields, body.recency, body.kinds)
-        return contributor_public(contributor)
+        release_stale_open_lease(session, contributor, settings)
+        return preferences_public(session, contributor)
 
     @app.post("/api/assignments")
     async def api_assign(
@@ -537,6 +578,21 @@ def create_app(settings: Settings) -> FastAPI:
             bot_label=body.label,
         )
         return submission_outcome(session, submission)
+
+    @app.post("/api/submissions/{submission_id}/label")
+    def api_amend_label(
+        submission_id: str,
+        body: LabelIn,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return amend_own_submission_label(
+            session,
+            app.state.storage,
+            contributor,
+            submission_id,
+            body.label,
+        )
 
     @app.get("/api/submissions/{submission_id}")
     def api_submission(

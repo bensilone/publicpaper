@@ -45,6 +45,17 @@ class Settings(BaseSettings):
     test_item_rate: float = 0.1
     recency_cutoff_year: int = 2015
     stats_cache_seconds: int = 30
+    # Metadata suggestions. A suggestion is not a verdict and does not edit
+    # the item until other accounts agree. See join.txt.
+    metadata_suggestions_per_day: int = 10
+    metadata_agree_touches: int = 5
+    metadata_agree_ratio: float = 0.8
+    metadata_timeout_days: int = 14
+    # After this many resolved suggestions, a low acceptance rate halves
+    # the account's vote weight. Below the floor, the account cannot suggest.
+    metadata_history_min: int = 4
+    metadata_weight_rate: float = 0.5
+    metadata_block_rate: float = 0.25
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

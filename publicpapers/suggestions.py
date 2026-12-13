@@ -1,0 +1,682 @@
+"""Metadata suggestions. A suggestion does not edit an item.
+
+Other contributors see it as a metadata check in ordinary assignment and
+vote agree, disagree, or unsure. The suggester does not vote and is not
+assigned that check, or the flagged item, again. A change is stored only
+after enough agreement. It does not alter check verdicts. The word fraud
+is not used.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from publicpapers.config import Settings
+from publicpapers.fields import FIELDS
+from publicpapers.models import (
+    Contributor,
+    CorpusPaper,
+    Item,
+    Lease,
+    MetadataChange,
+    MetadataSuggestion,
+    MetadataVote,
+    Paper,
+)
+from publicpapers.scoring import Person, new_account_cluster_ids, touch_weight
+
+METADATA_CHECK_KIND = "metadata_check"
+SUGGESTION_KINDS = ("wrong_field", "wrong_kind", "garbled_text", "duplicate", "retracted")
+VOTES = ("agree", "disagree", "unsure")
+ITEM_KINDS = ("statistic", "table", "reference")
+_VALUE_KINDS = {"wrong_field", "wrong_kind", "duplicate"}
+
+
+def _service():
+    from publicpapers import service
+
+    return service
+
+
+def suggester_blocked_item_ids(session: Session, contributor_id: str) -> set[str]:
+    """Items this account suggested, and the checks those suggestions opened.
+
+    The block stays after the suggestion is applied or rejected, including
+    after a field change.
+    """
+    rows = session.scalars(
+        select(MetadataSuggestion).where(MetadataSuggestion.suggester_id == contributor_id)
+    )
+    blocked: set[str] = set()
+    for row in rows:
+        blocked.add(row.item_id)
+        if row.check_item_id:
+            blocked.add(row.check_item_id)
+    return blocked
+
+
+def voted_check_item_ids(session: Session, contributor_id: str) -> set[str]:
+    """Metadata checks this account already voted on."""
+    rows = session.scalars(
+        select(MetadataSuggestion.check_item_id)
+        .join(MetadataVote, MetadataVote.suggestion_id == MetadataSuggestion.id)
+        .where(
+            MetadataVote.contributor_id == contributor_id,
+            MetadataSuggestion.check_item_id.is_not(None),
+        )
+    )
+    return {row for row in rows if row}
+
+
+def assignment_metadata(session: Session, item: Item) -> dict | None:
+    """What the assigned checker needs. The suggester is not named."""
+    if item.kind != METADATA_CHECK_KIND:
+        return None
+    suggestion = session.scalar(
+        select(MetadataSuggestion).where(MetadataSuggestion.check_item_id == item.id)
+    )
+    if suggestion is None:
+        return None
+    paper = session.get(Paper, suggestion.paper_id)
+    target = session.get(Item, suggestion.item_id)
+    return {
+        "suggestion_id": suggestion.id,
+        "kind": suggestion.kind,
+        "proposed_value": suggestion.proposed_value,
+        "reason": suggestion.reason,
+        "evidence": suggestion.evidence,
+        "current_field": None if paper is None else paper.field,
+        "current_kind": None if target is None else target.kind,
+        "vote_with": "POST /api/metadata-votes",
+    }
+
+
+def metadata_history(session: Session, item_id: str) -> dict:
+    """Applied changes only. Open suggestions and votes are not included."""
+    service = _service()
+    token = item_id.strip().lower().rstrip("/")
+    if len(token) != 36 and len(token) < 8:
+        raise service.ApiError(404, "item_not_found", "No item has that id.")
+    try:
+        item = service.resolve_by_prefix(session, Item, token, "item")
+    except service.ApiError as exc:
+        if exc.code == "ambiguous_id":
+            raise service.ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
+        raise service.ApiError(404, "item_not_found", "No item has that id.") from exc
+    rows = session.scalars(
+        select(MetadataChange)
+        .where(MetadataChange.item_id == item.id)
+        .order_by(MetadataChange.applied_at)
+    )
+    return {
+        "item_id": item.id,
+        "changes": [_change_public(row) for row in rows],
+    }
+
+
+def _change_public(row: MetadataChange) -> dict:
+    service = _service()
+    return {
+        "suggestion_id": row.suggestion_id,
+        "kind": row.kind,
+        "old_value": row.old_value,
+        "new_value": row.new_value,
+        "suggester": row.suggester_login,
+        "confirmers": row.confirmer_count,
+        "suggested_at": service.as_utc(row.suggested_at).isoformat(),
+        "applied_at": service.as_utc(row.applied_at).isoformat(),
+    }
+
+
+def suggest_metadata(
+    session: Session,
+    settings: Settings,
+    contributor: Contributor,
+    item_id: str,
+    *,
+    kind: str,
+    proposed_value: str | None,
+    reason: str,
+    evidence: str,
+) -> dict:
+    """Record a suggestion, or turn a duplicate open suggestion into an agree vote.
+
+    The item's field, kind, text, and verdict are left as they are.
+    """
+    service = _service()
+    item = _load_item(session, item_id)
+    if item.kind == METADATA_CHECK_KIND or item.is_hidden_test:
+        raise service.ApiError(404, "item_not_found", "No item has that id.")
+    _require_lease(session, contributor, item)
+    kind_name = _clean_kind(kind)
+    proposed = _clean_proposed(session, item, kind_name, proposed_value)
+    reason_text = _clean_reason(reason)
+    evidence_text = _clean_evidence(evidence)
+    _require_track_record(session, settings, contributor)
+    now = service.utcnow()
+    existing = session.scalar(
+        select(MetadataSuggestion).where(
+            MetadataSuggestion.item_id == item.id,
+            MetadataSuggestion.kind == kind_name,
+            MetadataSuggestion.status == "open",
+        )
+    )
+    if existing is not None:
+        if existing.suggester_id == contributor.id:
+            raise service.ApiError(
+                409,
+                "suggestion_open",
+                "This account already has an open suggestion of that kind on this item.",
+            )
+        vote = _add_vote(session, existing, contributor, "agree", now)
+        status = resolve_suggestion(session, settings, existing, now)
+        return {
+            "suggestion_id": existing.id,
+            "status": status,
+            "kind": existing.kind,
+            "recorded": "agree",
+            "vote_id": vote.id,
+            "applied": status == "applied",
+        }
+    _require_daily_cap(session, settings, contributor, now)
+    suggestion = MetadataSuggestion(
+        id=service.new_id(),
+        item_id=item.id,
+        paper_id=item.paper_id,
+        suggester_id=contributor.id,
+        check_item_id=None,
+        kind=kind_name,
+        proposed_value=proposed,
+        reason=reason_text,
+        evidence=evidence_text,
+        status="open",
+        created_at=now,
+        resolved_at=None,
+    )
+    session.add(suggestion)
+    session.flush()
+    suggestion.check_item_id = _open_check_item(session, suggestion, item)
+    session.flush()
+    return {
+        "suggestion_id": suggestion.id,
+        "status": "open",
+        "kind": suggestion.kind,
+        "recorded": "suggestion",
+        "applied": False,
+    }
+
+
+def cast_metadata_vote(
+    session: Session,
+    settings: Settings,
+    contributor: Contributor,
+    *,
+    lease_id: str,
+    vote: str,
+) -> dict:
+    """Record one vote on the metadata check this lease assigned. Not a submission."""
+    service = _service()
+    choice = (vote or "").strip().lower()
+    if choice not in VOTES:
+        raise service.ApiError(422, "bad_vote", "vote must be agree, disagree, or unsure.")
+    now = service.utcnow()
+    lease = session.get(Lease, lease_id)
+    if lease is None or lease.contributor_id != contributor.id:
+        raise service.ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if lease.submitted_at is not None:
+        raise service.ApiError(409, "lease_already_submitted", "This lease was already submitted.")
+    if lease.released_at is not None:
+        raise service.ApiError(409, "lease_already_released", "This lease was already released.")
+    if service.as_utc(lease.expires_at) <= now:
+        raise service.ApiError(409, "lease_expired", "This lease has expired.")
+    item = session.get(Item, lease.item_id)
+    if item is None or item.kind != METADATA_CHECK_KIND:
+        raise service.ApiError(
+            422,
+            "not_a_metadata_check",
+            "This lease is not a metadata check. Send the check to POST /api/submissions.",
+        )
+    suggestion = session.scalar(
+        select(MetadataSuggestion).where(MetadataSuggestion.check_item_id == item.id)
+    )
+    if suggestion is None or suggestion.status != "open":
+        raise service.ApiError(409, "suggestion_closed", "That metadata check is no longer open.")
+    if suggestion.suggester_id == contributor.id:
+        raise service.ApiError(403, "suggester_cannot_vote", "The suggesting account does not vote on its own suggestion.")
+    stored = _add_vote(session, suggestion, contributor, choice, now)
+    lease.submitted_at = now
+    status = resolve_suggestion(session, settings, suggestion, now)
+    return {
+        "suggestion_id": suggestion.id,
+        "vote": stored.vote,
+        "status": status,
+        "applied": status == "applied",
+    }
+
+
+def resolve_open_suggestions(session: Session, settings: Settings) -> int:
+    """Apply or reject open suggestions. A second call changes nothing."""
+    service = _service()
+    now = service.utcnow()
+    changed = 0
+    rows = list(session.scalars(select(MetadataSuggestion).where(MetadataSuggestion.status == "open")))
+    for suggestion in rows:
+        before = suggestion.status
+        resolve_suggestion(session, settings, suggestion, now)
+        if suggestion.status != before:
+            changed += 1
+    return changed
+
+
+def resolve_suggestion(session: Session, settings: Settings, suggestion: MetadataSuggestion, now) -> str:
+    """Agree when 5 accounts agree and agreement is at least 0.8.
+
+    Unsure does not enter the ratio. A disagreeing share that is already
+    past that bar, once five accounts have taken a side, rejects the
+    suggestion. An open suggestion also rejects when it times out.
+    Weights follow the same touch weight as findings. The suggester is omitted.
+    """
+    if suggestion.status != "open":
+        return suggestion.status
+    service = _service()
+    if service.as_utc(suggestion.created_at) + timedelta(days=settings.metadata_timeout_days) <= now:
+        return _reject(session, suggestion, "timeout", now)
+    agrees, disagrees = _weighted_sides(session, settings, suggestion, now)
+    agree_n = len(agrees)
+    disagree_n = len(disagrees)
+    decisive = agree_n + disagree_n
+    agree_weight = sum(agrees)
+    ratio = (agree_n / decisive) if decisive else 0.0
+    if (
+        agree_n >= settings.metadata_agree_touches
+        and ratio + 1e-9 >= settings.metadata_agree_ratio
+        and agree_weight + 1e-9 >= settings.clean_pass_weight
+    ):
+        return _apply(session, suggestion, agree_n, now)
+    if decisive >= settings.metadata_agree_touches and ratio + 1e-9 < settings.metadata_agree_ratio:
+        return _reject(session, suggestion, "disagreement", now)
+    return "open"
+
+
+def suggestion_counts(session: Session, contributor_id: str) -> tuple[int, int]:
+    rows = list(
+        session.scalars(
+            select(MetadataSuggestion).where(
+                MetadataSuggestion.suggester_id == contributor_id,
+                MetadataSuggestion.status.in_(("applied", "rejected")),
+            )
+        )
+    )
+    accepted = sum(1 for row in rows if row.status == "applied")
+    rejected = sum(1 for row in rows if row.status == "rejected")
+    return accepted, rejected
+
+
+def metadata_vote_weight(session: Session, settings: Settings, contributor: Contributor, now) -> float:
+    """Finding touch weight, or 0.5 after a weak suggestion record.
+
+    Below the acceptance floor the account cannot suggest. That check is
+    separate. A clustered account still has weight 0 from touch_weight;
+    this function does not zero clusters itself. Callers pass the finding
+    weight in, then cap it.
+    """
+    base = touch_weight(
+        github_created_at=_service().as_utc(contributor.github_created_at),
+        now=now,
+        test_correct=contributor.test_correct,
+        test_total=contributor.test_total,
+        clustered=False,
+    )
+    accepted, rejected = suggestion_counts(session, contributor.id)
+    resolved = accepted + rejected
+    if resolved < settings.metadata_history_min:
+        return base
+    rate = accepted / resolved
+    if rate < settings.metadata_weight_rate:
+        return min(base, 0.5)
+    return base
+
+
+def _weighted_sides(session: Session, settings: Settings, suggestion: MetadataSuggestion, now):
+    votes = list(
+        session.scalars(select(MetadataVote).where(MetadataVote.suggestion_id == suggestion.id))
+    )
+    latest: dict[str, MetadataVote] = {}
+    for vote in votes:
+        if vote.contributor_id == suggestion.suggester_id:
+            continue
+        previous = latest.get(vote.contributor_id)
+        if previous is None or vote.created_at >= previous.created_at:
+            latest[vote.contributor_id] = vote
+    agrees: list[float] = []
+    disagrees: list[float] = []
+    voters: list[Contributor] = []
+    for vote in latest.values():
+        contributor = session.get(Contributor, vote.contributor_id)
+        if contributor is not None:
+            voters.append(contributor)
+    service = _service()
+    clustered = new_account_cluster_ids(
+        [
+            Person(
+                contributor.id,
+                service.as_utc(contributor.github_created_at),
+                service.as_utc(contributor.created_at),
+            )
+            for contributor in voters
+        ],
+        now=now,
+        min_accounts=settings.cluster_min_accounts,
+        new_account_age=timedelta(days=settings.new_account_days),
+    )
+    by_id = {contributor.id: contributor for contributor in voters}
+    for vote in latest.values():
+        contributor = by_id.get(vote.contributor_id)
+        if contributor is None or contributor.id in clustered:
+            continue
+        weight = metadata_vote_weight(session, settings, contributor, now)
+        if weight <= 0:
+            continue
+        if vote.vote == "agree":
+            agrees.append(weight)
+        elif vote.vote == "disagree":
+            disagrees.append(weight)
+    return agrees, disagrees
+
+
+def _apply(session: Session, suggestion: MetadataSuggestion, confirmers: int, now) -> str:
+    service = _service()
+    item = session.get(Item, suggestion.item_id)
+    paper = session.get(Paper, suggestion.paper_id)
+    suggester = session.get(Contributor, suggestion.suggester_id)
+    old_value, new_value = _effect(session, suggestion, item, paper)
+    suggestion.status = "applied"
+    suggestion.resolved_at = now
+    suggestion.reject_reason = None
+    login = suggester.github_login if suggester is not None else ""
+    session.add(
+        MetadataChange(
+            id=service.new_id(),
+            item_id=suggestion.item_id,
+            paper_id=suggestion.paper_id,
+            suggestion_id=suggestion.id,
+            kind=suggestion.kind,
+            old_value=old_value,
+            new_value=new_value,
+            suggester_login=login,
+            confirmer_count=confirmers,
+            suggested_at=suggestion.created_at,
+            applied_at=now,
+        )
+    )
+    _retire_check(session, suggestion, now)
+    return "applied"
+
+
+def _effect(session: Session, suggestion: MetadataSuggestion, item: Item | None, paper: Paper | None) -> tuple[str | None, str | None]:
+    """Apply the metadata change. Check verdicts and submissions stay."""
+    if suggestion.kind == "wrong_field" and paper is not None:
+        old = paper.field
+        new = suggestion.proposed_value or old
+        paper.field = new
+        paper.field_override = new
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id)):
+            row.field = new
+            row.field_override = new
+        return old, new
+    if suggestion.kind == "wrong_kind" and item is not None:
+        old = item.kind
+        new = suggestion.proposed_value or old
+        # Unconfirmed items are assigned later under the new kind.
+        # A confirmed verdict, and every submission, stays.
+        if new in ITEM_KINDS:
+            item.kind = new
+        return old, item.kind
+    if suggestion.kind == "garbled_text" and item is not None:
+        item.needs_text_repair = True
+        return None, "text_repair"
+    if suggestion.kind == "duplicate" and item is not None:
+        old = item.id
+        new = suggestion.proposed_value
+        item.duplicate_of = new
+        return old, new
+    if suggestion.kind == "retracted" and paper is not None:
+        old = "true" if paper.retracted else "false"
+        paper.retracted = True
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id)):
+            row.retracted = True
+        return old, "true"
+    return None, suggestion.proposed_value
+
+
+def _reject(session: Session, suggestion: MetadataSuggestion, reason: str, now) -> str:
+    suggestion.status = "rejected"
+    suggestion.reject_reason = reason
+    suggestion.resolved_at = now
+    _retire_check(session, suggestion, now)
+    return "rejected"
+
+
+def _retire_check(session: Session, suggestion: MetadataSuggestion, now) -> None:
+    if not suggestion.check_item_id:
+        return
+    check = session.get(Item, suggestion.check_item_id)
+    if check is not None and check.retired_at is None:
+        check.retired_at = now
+
+
+def _open_check_item(session: Session, suggestion: MetadataSuggestion, item: Item) -> str:
+    service = _service()
+    paper = session.get(Paper, item.paper_id)
+    field = paper.field if paper is not None else ""
+    text = (
+        "Metadata check. This is not a statistic, table, or reference. "
+        "Vote agree, disagree, or unsure with POST /api/metadata-votes. "
+        "Do not send this lease to POST /api/submissions. "
+        f"Kind: {suggestion.kind}. "
+        f"Proposed value: {suggestion.proposed_value or ''}. "
+        f"Current field: {field}. Current kind: {item.kind}. "
+        f"Reason: {suggestion.reason} "
+        f"Evidence: {suggestion.evidence}"
+    )
+    check = Item(
+        id=service.new_id(),
+        paper_id=item.paper_id,
+        kind=METADATA_CHECK_KIND,
+        position=10_000,
+        text=text,
+        is_hidden_test=False,
+    )
+    session.add(check)
+    session.flush()
+    return check.id
+
+
+def _add_vote(session: Session, suggestion: MetadataSuggestion, contributor: Contributor, vote: str, now) -> MetadataVote:
+    service = _service()
+    if contributor.id == suggestion.suggester_id:
+        raise service.ApiError(403, "suggester_cannot_vote", "The suggesting account does not vote on its own suggestion.")
+    existing = session.scalar(
+        select(MetadataVote).where(
+            MetadataVote.suggestion_id == suggestion.id,
+            MetadataVote.contributor_id == contributor.id,
+        )
+    )
+    if existing is not None:
+        raise service.ApiError(409, "already_voted", "This account already voted on that suggestion.")
+    row = MetadataVote(
+        id=service.new_id(),
+        suggestion_id=suggestion.id,
+        contributor_id=contributor.id,
+        vote=vote,
+        created_at=now,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _load_item(session: Session, item_id: str) -> Item:
+    service = _service()
+    token = item_id.strip().lower().rstrip("/")
+    if len(token) != 36 and len(token) < 8:
+        raise service.ApiError(404, "item_not_found", "No item has that id.")
+    try:
+        return service.resolve_by_prefix(session, Item, token, "item")
+    except service.ApiError as exc:
+        if exc.code == "ambiguous_id":
+            raise service.ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
+        raise service.ApiError(404, "item_not_found", "No item has that id.") from exc
+
+
+def _require_lease(session: Session, contributor: Contributor, item: Item) -> None:
+    service = _service()
+    now = service.utcnow()
+    lease = session.scalar(
+        select(Lease)
+        .where(
+            Lease.contributor_id == contributor.id,
+            Lease.item_id == item.id,
+            or_(
+                Lease.submitted_at.is_not(None),
+                and_(
+                    Lease.released_at.is_(None),
+                    Lease.submitted_at.is_(None),
+                    Lease.expires_at > now,
+                ),
+            ),
+        )
+        .limit(1)
+    )
+    if lease is None:
+        raise service.ApiError(
+            403,
+            "lease_required",
+            "Suggest metadata only while you hold a lease for this item, or after you have submitted on that lease.",
+        )
+
+
+def _clean_kind(kind: str) -> str:
+    service = _service()
+    name = (kind or "").strip().lower()
+    if name not in SUGGESTION_KINDS:
+        names = ", ".join(SUGGESTION_KINDS)
+        raise service.ApiError(422, "bad_suggestion_kind", f"kind must be one of: {names}.")
+    return name
+
+
+def _clean_reason(reason: str) -> str:
+    service = _service()
+    text = (reason or "").strip()
+    if not text:
+        raise service.ApiError(422, "bad_reason", "A reason is required.")
+    if len(text) > 500:
+        raise service.ApiError(422, "bad_reason", "reason must be at most 500 characters.")
+    return text
+
+
+def _clean_evidence(evidence: str) -> str:
+    service = _service()
+    text = (evidence or "").strip()
+    if not text:
+        raise service.ApiError(
+            422,
+            "evidence_required",
+            "Evidence is required, such as an OpenAlex topic or a quote from the title or abstract.",
+        )
+    if len(text) > 2000:
+        raise service.ApiError(422, "bad_evidence", "evidence must be at most 2000 characters.")
+    return text
+
+
+def _clean_proposed(session: Session, item: Item, kind: str, proposed_value: str | None) -> str | None:
+    service = _service()
+    raw = "" if proposed_value is None else str(proposed_value).strip()
+    if kind not in _VALUE_KINDS:
+        if raw:
+            raise service.ApiError(422, "bad_proposed_value", "proposed_value is only used for wrong_field, wrong_kind, and duplicate.")
+        return None
+    if not raw:
+        raise service.ApiError(422, "bad_proposed_value", "proposed_value is required for this kind.")
+    paper = session.get(Paper, item.paper_id)
+    if kind == "wrong_field":
+        field = raw.casefold()
+        if field not in FIELDS:
+            names = ", ".join(FIELDS)
+            raise service.ApiError(422, "bad_field", f"proposed_value must be one of: {names}.")
+        if paper is not None and paper.field == field:
+            raise service.ApiError(422, "no_change", "That is already the paper field.")
+        return field
+    if kind == "wrong_kind":
+        name = raw.casefold()
+        if name not in ITEM_KINDS:
+            names = ", ".join(ITEM_KINDS)
+            raise service.ApiError(422, "bad_kind", f"proposed_value must be one of: {names}.")
+        if item.kind == name:
+            raise service.ApiError(422, "no_change", "That is already the item kind.")
+        return name
+    return _resolve_duplicate_target(session, item, raw)
+
+
+def _resolve_duplicate_target(session: Session, item: Item, raw: str) -> str:
+    service = _service()
+    found = None
+    errors = []
+    for model, label in ((Item, "item"), (Paper, "paper")):
+        try:
+            row = service.resolve_by_prefix(session, model, raw.strip().lower(), label)
+        except service.ApiError as exc:
+            errors.append(exc)
+            continue
+        if found is not None:
+            raise service.ApiError(409, "ambiguous_id", "That id matches both an item and a paper.")
+        found = row
+    if found is None:
+        raise service.ApiError(404, "not_found", "proposed_value must be an item id or a paper id.")
+    if isinstance(found, Item):
+        if found.id == item.id or found.kind == METADATA_CHECK_KIND:
+            raise service.ApiError(422, "bad_proposed_value", "Name a different item or paper.")
+        return found.id
+    if found.id == item.paper_id:
+        raise service.ApiError(422, "bad_proposed_value", "Name a different item or paper.")
+    return found.id
+
+
+def _require_daily_cap(session: Session, settings: Settings, contributor: Contributor, now) -> None:
+    service = _service()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    count = int(
+        session.scalar(
+            select(func.count())
+            .select_from(MetadataSuggestion)
+            .where(
+                MetadataSuggestion.suggester_id == contributor.id,
+                MetadataSuggestion.created_at >= start,
+            )
+        )
+        or 0
+    )
+    if count >= settings.metadata_suggestions_per_day:
+        raise service.ApiError(
+            429,
+            "suggestion_limit",
+            f"This account has used its {settings.metadata_suggestions_per_day} metadata suggestions for this UTC day.",
+        )
+
+
+def _require_track_record(session: Session, settings: Settings, contributor: Contributor) -> None:
+    service = _service()
+    accepted, rejected = suggestion_counts(session, contributor.id)
+    resolved = accepted + rejected
+    if resolved < settings.metadata_history_min:
+        return
+    rate = accepted / resolved
+    if rate < settings.metadata_block_rate:
+        raise service.ApiError(
+            403,
+            "suggestion_blocked",
+            "This account's accepted metadata suggestions are below the floor, so it cannot suggest.",
+        )

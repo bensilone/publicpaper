@@ -62,6 +62,7 @@ from publicpapers.models import (
 from publicpapers.checks.references import norm_doi
 from publicpapers.resolver import WorkResolver
 from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
+from publicpapers.suggestions import METADATA_CHECK_KIND, suggester_blocked_item_ids, voted_check_item_ids
 from publicpapers.storage import Storage
 
 logger = logging.getLogger("publicpapers")
@@ -819,6 +820,10 @@ def _item_is_assignable(
     )
     if submitted is not None:
         return False
+    if item.id in suggester_blocked_item_ids(session, contributor.id):
+        return False
+    if item.kind == METADATA_CHECK_KIND and item.id in voted_check_item_ids(session, contributor.id):
+        return False
     released = session.scalar(
         select(Lease.id).where(
             Lease.contributor_id == contributor.id,
@@ -884,6 +889,8 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     so each kind that still has a row is equally likely.
     """
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
+    if METADATA_CHECK_KIND not in kinds:
+        kinds = [*kinds, METADATA_CHECK_KIND]
     found: dict[str, Item] = {}
     for kind in kinds:
         item = _probe_public_item(session, contributor, settings, now, kind)
@@ -1107,6 +1114,7 @@ def _mark_paper_results(session: Session, paper: Paper) -> None:
                 Item.paper_id == paper.id,
                 Item.is_hidden_test.is_(False),
                 Item.retired_at.is_(None),
+                Item.kind != METADATA_CHECK_KIND,
             )
         )
     )
@@ -1138,6 +1146,7 @@ def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
                 Item.paper_id == paper.id,
                 Item.is_hidden_test.is_(False),
                 Item.retired_at.is_(None),
+                Item.kind != METADATA_CHECK_KIND,
             )
         )
     )
@@ -1156,7 +1165,7 @@ def recompute_item(
     settings: Settings,
     now: datetime | None = None,
 ) -> None:
-    if item.is_hidden_test:
+    if item.is_hidden_test or item.kind == METADATA_CHECK_KIND:
         return
     now = now or utcnow()
     paper = session.get(Paper, item.paper_id)
@@ -1374,6 +1383,12 @@ def accept_submission(
     item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if item.kind == METADATA_CHECK_KIND:
+        raise ApiError(
+            422,
+            "not_a_metadata_check",
+            "This lease is a metadata check. Vote with POST /api/metadata-votes. It is not a submission.",
+        )
     allowed = labels_for_kind(item.kind)
     if bot_label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
@@ -2212,6 +2227,9 @@ def repair_item_texts(session: Session) -> list[str]:
             continue
         item.text = fixed
         changed.append(item.id)
+    flagged = list(session.scalars(select(Item).where(Item.needs_text_repair.is_(True))))
+    for item in flagged:
+        item.needs_text_repair = False
     logger.warning(
         "repaired_item_text count=%s ids=%s",
         len(changed),

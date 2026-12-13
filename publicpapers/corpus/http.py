@@ -41,6 +41,14 @@ class RateLimited(Exception):
         super().__init__(host)
 
 
+class DownloadFailed(Exception):
+    """A body could not be finished after resumed attempts."""
+
+
+class RangeIgnored(Exception):
+    """The server sent the whole object again instead of the missing bytes."""
+
+
 class Limiter:
     def __init__(self, per_second: float, *, pace: bool):
         self.min_interval = 0.0 if per_second <= 0 else 1.0 / per_second
@@ -104,6 +112,76 @@ class PoliteClient:
 
     def close(self) -> None:
         self.client.close()
+
+    @contextmanager
+    def open_resumable(self, url: str) -> Iterator["ResumableStream"]:
+        """Byte stream that continues with HTTP Range after a dropped body."""
+        stream = ResumableStream(self, url)
+        try:
+            yield stream
+        finally:
+            stream.close()
+
+    def connect_stream(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        accept_partial: bool = False,
+    ) -> "_LiveResponse":
+        """Open one response and return it. The caller closes it.
+
+        200 is always accepted. 206 is accepted only when `accept_partial` is set.
+        """
+        host = _host(url)
+        if not self._breaker.allow(host):
+            raise RateLimited(host)
+        limiter = self._limiter(url)
+        last: Exception | None = None
+        for attempt in range(3):
+            limiter.wait()
+            try:
+                manager = self.client.stream("GET", url, headers=headers)
+                response = manager.__enter__()
+            except httpx.HTTPError as exc:
+                last = exc
+                if attempt == 2:
+                    break
+                if self.pace:
+                    time.sleep(min(2**attempt, 1))
+                continue
+            ok = response.status_code == 200 or (accept_partial and response.status_code == 206)
+            closed = False
+            try:
+                if response.status_code == 429 or _budget_exhausted(response.headers):
+                    self._breaker.trip(host, _cooldown_seconds(response.headers))
+                    if response.status_code == 429:
+                        response.read()
+                        manager.__exit__(None, None, None)
+                        closed = True
+                        raise RateLimited(host)
+                if response.status_code in {500, 502, 503, 504}:
+                    response.read()
+                    manager.__exit__(None, None, None)
+                    closed = True
+                    last = UpstreamError(f"status_{response.status_code}")
+                    if attempt == 2:
+                        break
+                    if self.pace:
+                        time.sleep(1)
+                    continue
+                if not ok:
+                    response.read()
+                    manager.__exit__(None, None, None)
+                    closed = True
+                    raise UpstreamError(f"status_{response.status_code}")
+                reader = _ChunkReader(response.iter_bytes(64 * 1024))
+                return _LiveResponse(manager, response, reader)
+            except Exception:
+                if not closed:
+                    manager.__exit__(None, None, None)
+                raise
+        raise UpstreamError("retries_exhausted") from last
 
     @contextmanager
     def open_stream(self, url: str, *, params: dict | None = None) -> Iterator["_ChunkReader"]:
@@ -202,6 +280,129 @@ class PoliteClient:
             if host.endswith("." + known):
                 return limiter
         return self._default
+
+
+class _LiveResponse:
+    def __init__(self, manager, response: httpx.Response, reader: "_ChunkReader"):
+        self.status = response.status_code
+        self.headers = response.headers
+        self.reader = reader
+        self._manager = manager
+        self._closed = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._manager.__exit__(None, None, None)
+
+
+class ResumableStream:
+    """A file-like body. A dropped connection resumes with Range: bytes=N-.
+
+    The decompressor above this object keeps its own state, so the resumed
+    bytes must continue at the first byte it has not already consumed.
+    """
+
+    def __init__(self, client: PoliteClient, url: str, *, same_offset_limit: int = 5, max_resumes: int = 20):
+        self.client = client
+        self.url = url
+        self.same_offset_limit = same_offset_limit
+        self.max_resumes = max_resumes
+        self.offset = 0
+        self.total: int | None = None
+        self._live: _LiveResponse | None = None
+        self._resumes = 0
+        self._failures_here = 0
+        self._failure_offset = -1
+        self._open(first=True)
+
+    def read(self, n: int = -1) -> bytes:
+        if n == 0:
+            return b""
+        while True:
+            try:
+                data = self._live.reader.read(n) if self._live is not None else b""
+            except (httpx.TransportError, httpx.TimeoutException) as exc:
+                self._recover(exc)
+                continue
+            if data:
+                self.offset += len(data)
+                self._failures_here = 0
+                return data
+            if self.total is None or self.offset >= self.total:
+                return b""
+            self._recover(DownloadFailed(f"truncated at {self.offset}"))
+
+    def close(self) -> None:
+        if self._live is not None:
+            self._live.close()
+            self._live = None
+
+    def _recover(self, exc: Exception) -> None:
+        if self.offset != self._failure_offset:
+            self._failures_here = 0
+            self._failure_offset = self.offset
+        self._failures_here += 1
+        self._resumes += 1
+        self.close()
+        if self._failures_here >= self.same_offset_limit or self._resumes > self.max_resumes:
+            raise DownloadFailed(f"{_host(self.url)} at byte {self.offset}") from exc
+        print(
+            f"corpus download interrupted at byte {self.offset}; resuming { _host(self.url)}",
+            flush=True,
+        )
+        if self.client.pace:
+            time.sleep(min(2**self._failures_here, 30))
+        self._open(first=False)
+
+    def _open(self, *, first: bool) -> None:
+        headers = {"Accept-Encoding": "identity"}
+        if not first:
+            headers["Range"] = f"bytes={self.offset}-"
+        live = self.client.connect_stream(
+            self.url,
+            headers=headers,
+            accept_partial=not first,
+        )
+        try:
+            if live.status == 206:
+                start, _end, total = _parse_content_range(live.headers.get("Content-Range"))
+                if start != self.offset:
+                    raise RangeIgnored(self.url)
+                if total is not None:
+                    self.total = total
+            elif live.status == 200 and not first:
+                raise RangeIgnored(self.url)
+            elif live.status == 200 and first:
+                length = live.headers.get("Content-Length")
+                if length and length.isdigit():
+                    self.total = int(length)
+            else:
+                raise UpstreamError(f"status_{live.status}")
+        except Exception:
+            live.close()
+            raise
+        self._live = live
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int, int | None]:
+    if not value:
+        raise RangeIgnored("missing Content-Range")
+    text = value.strip()
+    # bytes START-END/TOTAL or bytes START-END/*
+    prefix, _, spec = text.partition(" ")
+    if prefix.lower() != "bytes" or "-" not in spec or "/" not in spec:
+        raise RangeIgnored(value)
+    start_text, _, rest = spec.partition("-")
+    end_text, _, total_text = rest.partition("/")
+    try:
+        start = int(start_text)
+        end = int(end_text)
+    except ValueError as exc:
+        raise RangeIgnored(value) from exc
+    total = None if total_text == "*" else int(total_text)
+    return start, end, total
 
 
 class _ChunkReader:

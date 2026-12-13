@@ -9,11 +9,14 @@ covers the allofplos corpus, at PLOS's published rate limit.
 from __future__ import annotations
 
 import json
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from datetime import date, timedelta
 
-from publicpapers.corpus.http import PoliteClient
+import httpx
+
+from publicpapers.corpus.http import DownloadFailed, PoliteClient, RangeIgnored, RateLimited
 from publicpapers.corpus.parse import (
     archives_from,
     draft_from_biorxiv,
@@ -48,6 +51,9 @@ _BATCH_BYTES = 8 * 1024 * 1024
 # At or above it, zero articles means the splitter missed the format: do not
 # mark the archive done.
 _NONTRIVIAL_ARCHIVE_BYTES = 64 * 1024
+# A dropped Europe PMC body is resumed in place. These are full restarts,
+# used when Range is ignored or the resumed body still will not finish.
+_ARCHIVE_ATTEMPTS = 3
 
 
 class ArchiveParseMiss(Exception):
@@ -100,9 +106,9 @@ def archive_may_finish(yielded: int, bytes_read: int) -> bool:
 def iter_limited_batches(members, *, start_index: int, batch_size: int, build):
     """Walk archive members. Yield (articles_consumed, drafts) every batch.
 
-    `start_index` is how many members a previous run already consumed. Gzip is
-    not seekable, so those members are parsed and dropped. The cursor is the
-    count consumed, which is where the next run resumes.
+    `start_index` is how many members a previous run already consumed. A full
+    restart of a gzip has to read those members again and drop them. The cursor
+    is the count consumed, which is where the next run resumes.
     """
     batch = DraftBatch(batch_size)
     seen = 0
@@ -179,12 +185,44 @@ class EuropePmcBackfill:
             yield from self._archive(name, index, known)
 
     def _archive(self, name: str, start_index: int, known: Known | None):
-        try:
-            with self.http.open_stream(OA_ARCHIVE + name) as raw:
-                yield from self._walk(name, raw, start_index, known)
-        except UpstreamError as exc:
-            print(f"corpus europepmc skipped archive {name} {exc}", flush=True)
-            yield f"{name}#done", []
+        """Download one gzip. A dropped body is resumed; repeated failure skips it."""
+        index = start_index
+        url = OA_ARCHIVE + name
+        for attempt in range(1, _ARCHIVE_ATTEMPTS + 1):
+            try:
+                with self.http.open_resumable(url) as raw:
+                    for cursor, batch in self._walk(name, raw, index, known):
+                        if not cursor.endswith("#done"):
+                            index = int(cursor.rsplit("#", 1)[-1])
+                        yield cursor, batch
+                        if cursor.endswith("#done"):
+                            return
+                return
+            except ArchiveParseMiss:
+                raise
+            except RateLimited:
+                raise
+            except (DownloadFailed, RangeIgnored, UpstreamError, httpx.TransportError, httpx.TimeoutException) as exc:
+                if isinstance(exc, UpstreamError) and str(exc).startswith("status_4"):
+                    print(f"corpus europepmc skipped archive {name} {exc}", flush=True)
+                    yield f"{name}#done", []
+                    return
+                print(
+                    f"WARNING corpus europepmc {name} download attempt "
+                    f"{attempt}/{_ARCHIVE_ATTEMPTS} failed at article {index}: "
+                    f"{exc.__class__.__name__}",
+                    flush=True,
+                )
+                if attempt == _ARCHIVE_ATTEMPTS:
+                    print(
+                        f"WARNING corpus europepmc giving up on {name} after "
+                        f"{_ARCHIVE_ATTEMPTS} attempts; moving to the next archive",
+                        flush=True,
+                    )
+                    yield f"{name}#done", []
+                    return
+                if getattr(self.http, "pace", True):
+                    time.sleep(min(2**attempt, 30))
 
     def _walk(self, name: str, raw, start_index: int, known: Known | None):
         counted = CountingReader(raw)

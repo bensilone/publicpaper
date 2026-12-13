@@ -516,7 +516,9 @@ def create_app(settings: Settings) -> FastAPI:
         release_stale_open_lease(session, contributor, settings)
         return preferences_public(session, contributor)
 
-    @app.get("/api/items/{item_id}")
+    @app.api_route("/api/items/{item_id}", methods=["GET"])
+    @app.api_route("/api/items/{item_id}", methods=["HEAD"], include_in_schema=False)
+    @app.api_route("/api/items/{item_id}/", methods=["GET", "HEAD"], include_in_schema=False)
     def api_item(
         item_id: str,
         contributor=Depends(require_contributor),

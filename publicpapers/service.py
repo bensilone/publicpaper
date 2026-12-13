@@ -902,12 +902,19 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
 def item_lookup(session: Session, item_id: str) -> dict:
     """Field and kind for one item. This does not create a lease.
 
-    Other accounts' submissions are not included. A confirmed label is
-    included only after the item is confirmed.
+    ``item_id`` may be the full id or a unique prefix of at least 8
+    characters. Other accounts' submissions are not included. A confirmed
+    label is included only after the item is confirmed.
     """
-    item = session.get(Item, item_id)
-    if item is None:
+    token = item_id.strip().lower().rstrip("/")
+    if len(token) != 36 and len(token) < 8:
         raise ApiError(404, "item_not_found", "No item has that id.")
+    try:
+        item = resolve_by_prefix(session, Item, token, "item")
+    except ApiError as exc:
+        if exc.code == "ambiguous_id":
+            raise ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
+        raise ApiError(404, "item_not_found", "No item has that id.") from exc
     paper = session.get(Paper, item.paper_id)
     body = {
         "item_id": item.id,

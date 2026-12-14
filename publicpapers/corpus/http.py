@@ -439,13 +439,26 @@ def _host(url: str) -> str:
     return (httpx.URL(url).host or "").lower()
 
 
+# OpenAlex sends x-ratelimit-onetime-remaining and x-ratelimit-prepaid-remaining-usd
+# as 0 on every successful keyed response. Only the primary remaining counters
+# mean the budget is actually spent.
+_REMAINING_HEADERS = frozenset(
+    {
+        "x-ratelimit-remaining",
+        "ratelimit-remaining",
+        "x-rate-limit-remaining",
+        "x-ratelimit-remaining-usd",
+    }
+)
+
+
 def _budget_exhausted(headers: httpx.Headers) -> bool:
-    """True when a remaining-credit header is present and already at zero."""
+    """True when a primary remaining-credit header is present and already at zero.
+
+    A 200 is still returned to the caller. The breaker only blocks later calls.
+    """
     for key, value in headers.items():
-        name = key.lower()
-        if "remaining" not in name:
-            continue
-        if not any(token in name for token in ("rate", "credit", "budget", "quota")):
+        if key.lower() not in _REMAINING_HEADERS:
             continue
         try:
             if float(value) <= 0:

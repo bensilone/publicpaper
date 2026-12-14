@@ -93,6 +93,59 @@ def test_remaining_header_opens_the_breaker(capsys):
     assert capsys.readouterr().out.count("WARNING corpus api.openalex.org") == 1
 
 
+_OPENALEX_OK = {
+    "x-ratelimit-limit": "10000",
+    "x-ratelimit-remaining": "9997",
+    "x-ratelimit-onetime-remaining": "0",
+    "x-ratelimit-prepaid-remaining-usd": "0",
+    "x-ratelimit-remaining-usd": "0.9997",
+    "x-ratelimit-reset": "84434",
+}
+
+
+def test_openalex_normal_headers_do_not_trip_the_breaker(capsys):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        assert "api_key" not in str(request.url)
+        if request.url.host == "api.crossref.org":
+            return httpx.Response(404)
+        return httpx.Response(200, headers=_OPENALEX_OK, json={"results": []})
+
+    http = _client(handler, pace=False)
+    enrich_drafts(http, [_draft("10.1000/first")], contact="agents@publicpapers.io")
+    enrich_drafts(http, [_draft("10.1000/second")], contact="agents@publicpapers.io")
+    # Each miss calls OpenAlex and then Crossref. The breaker stays open, so both do.
+    assert calls["n"] == 4
+    assert "WARNING corpus api.openalex.org" not in capsys.readouterr().out
+
+
+def test_remaining_usd_zero_trips_the_breaker(capsys):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if request.url.host == "api.crossref.org":
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            headers={
+                "x-ratelimit-remaining": "100",
+                "x-ratelimit-onetime-remaining": "0",
+                "x-ratelimit-remaining-usd": "0",
+                "x-ratelimit-reset": "30",
+            },
+            json={"results": []},
+        )
+
+    http = _client(handler, pace=False)
+    enrich_drafts(http, [_draft("10.1000/spent")], contact="agents@publicpapers.io")
+    enrich_drafts(http, [_draft("10.1000/after")], contact="agents@publicpapers.io")
+    assert calls["n"] == 2
+    assert capsys.readouterr().out.count("WARNING corpus api.openalex.org") == 1
+
+
 def test_api_key_is_sent_and_not_logged(monkeypatch, capsys):
     monkeypatch.setenv("OPENALEX_API_KEY", "super-secret-key")
     monkeypatch.setenv("OPENALEX_MAILTO", "ops@publicpapers.io")

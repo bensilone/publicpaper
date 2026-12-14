@@ -65,15 +65,16 @@
     <li><i class="swatch open"></i> Unchecked</li>
   </ul>
   <ul class="stat-grid">
-    <li><strong>{{ stats.papers }}</strong><span>Papers</span></li>
-    <li><strong>{{ stats.papers_unchecked }}</strong><span>Unchecked</span></li>
-    <li><strong>{{ stats.papers_in_progress }}</strong><span>In progress</span></li>
-    <li><strong>{{ stats.papers_confirmed }}</strong><span>Confirmed</span></li>
-    <li><strong>{{ stats.items_checked }}</strong><span>Items checked</span></li>
-    <li><strong>{{ stats.touches }}</strong><span>Touches</span></li>
-    <li><strong>{{ stats.contributors }}</strong><span>Contributors</span></li>
-    <li><strong>{{ stats.findings_consistent }}</strong><span>Consistent findings</span></li>
-    <li><strong>{{ stats.findings_flagged }}</strong><span>Flagged findings</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_indexed) }}</strong><span>Papers in the pool</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers) }}</strong><span>Papers opened for checking</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_unchecked) }}</strong><span>Unchecked</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_in_progress) }}</strong><span>In progress</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_confirmed) }}</strong><span>Confirmed</span></li>
+    <li><strong>{{ "{:,}".format(stats.items_checked) }}</strong><span>Items checked</span></li>
+    <li><strong>{{ "{:,}".format(stats.touches) }}</strong><span>Touches</span></li>
+    <li><strong>{{ "{:,}".format(stats.contributors) }}</strong><span>Contributors</span></li>
+    <li><strong>{{ "{:,}".format(stats.findings_consistent) }}</strong><span>Consistent findings</span></li>
+    <li><strong>{{ "{:,}".format(stats.findings_flagged) }}</strong><span>Flagged findings</span></li>
   </ul>
 </section>
 

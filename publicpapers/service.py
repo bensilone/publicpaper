@@ -55,6 +55,7 @@ from publicpapers.models import (
     Contributor,
     Item,
     Lease,
+    CorpusPaper,
     Paper,
     PrivateLog,
     Submission,
@@ -2627,6 +2628,7 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
         or 0
     )
     papers_unchecked = papers - papers_confirmed - papers_in_progress
+    papers_indexed = _papers_indexed(session)
     public_touch = (
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
@@ -2697,6 +2699,7 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
             }
         )
     return {
+        "papers_indexed": papers_indexed,
         "papers": papers,
         "papers_unchecked": papers_unchecked,
         "papers_in_progress": papers_in_progress,
@@ -2709,6 +2712,30 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
         "findings_flagged": findings_flagged,
         "recent_confirmed": recent,
     }
+
+
+def _papers_indexed(session: Session) -> int:
+    """Indexed corpus rows. Postgres uses the planner estimate when it is large.
+
+    ``COUNT(*)`` on a few hundred thousand rows is the slow part of the
+    homepage. ``pg_class.reltuples`` is enough once the table is big.
+    SQLite, and a small or unanalyzed Postgres table, use an exact count.
+    """
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        estimate = session.scalar(
+            text(
+                """
+                SELECT c.reltuples
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relname = 'corpus_papers' AND n.nspname = current_schema()
+                """
+            )
+        )
+        if estimate is not None and float(estimate) > 10000:
+            return int(estimate)
+    return int(session.scalar(select(func.count()).select_from(CorpusPaper)) or 0)
 
 
 def recent_confirmed(session: Session, limit: int = 20) -> list[dict]:

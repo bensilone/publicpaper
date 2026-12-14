@@ -133,3 +133,34 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
         assert secret not in page.text
     assert "fraud" not in page.text.casefold()
     assert "fraud" not in dumped.casefold()
+    assert body["papers_indexed"] == 0
+    assert "Papers in the pool" in page.text
+    assert "Papers opened for checking" in page.text
+
+
+def test_papers_indexed_counts_the_corpus_pool(client):
+    from publicpapers.models import CorpusPaper
+
+    session = client.app.state.Session()
+    try:
+        now = utcnow()
+        for index in range(1234):
+            session.add(
+                CorpusPaper(
+                    id=f"pool-{index}",
+                    doi=f"10.9/pool-{index}",
+                    title="Indexed",
+                    source_url=f"https://doi.org/10.9/pool-{index}",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        session.commit()
+    finally:
+        session.close()
+    body = client.get("/api/stats").json()
+    assert body["papers_indexed"] == 1234
+    page = client.get("/")
+    assert "Papers in the pool" in page.text
+    assert "1,234" in page.text
+    assert page.text.index("Papers in the pool") < page.text.index("Papers opened for checking")

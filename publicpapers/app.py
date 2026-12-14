@@ -407,6 +407,33 @@ def create_app(settings: Settings) -> FastAPI:
 
         return {"findings": public_findings(session)}
 
+    @app.get("/discoveries/{finding_id}", response_class=HTMLResponse)
+    def discovery_page(finding_id: str, request: Request, session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_finding
+
+        finding = public_finding(session, finding_id)
+        if finding is None:
+            return templates.TemplateResponse(
+                request,
+                "discovery.html",
+                {"missing": True, "finding": None},
+                status_code=404,
+            )
+        return templates.TemplateResponse(
+            request,
+            "discovery.html",
+            {"missing": False, "finding": finding},
+        )
+
+    @app.get("/api/discoveries/{finding_id}")
+    def api_discovery(finding_id: str, session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_finding
+
+        finding = public_finding(session, finding_id)
+        if finding is None:
+            raise ApiError(404, "not_published", "This finding is no longer published.")
+        return finding
+
     @app.get("/contributors/{name}", response_class=HTMLResponse)
     def contributor_page(name: str, request: Request, session: Session = Depends(db_session)):
         from publicpapers.models import Contributor
@@ -559,8 +586,26 @@ def create_app(settings: Settings) -> FastAPI:
         )
 
     @app.get("/api/me")
-    def api_me(contributor=Depends(require_contributor)):
-        return contributor_public(contributor)
+    def api_me(contributor=Depends(require_contributor), session: Session = Depends(db_session)):
+        from sqlalchemy import func, select
+
+        from publicpapers.discovery import DISCOVERY_KINDS
+        from publicpapers.models import Item, Submission
+
+        body = contributor_public(contributor)
+        body["discovery_contributions"] = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Submission)
+                .join(Item, Item.id == Submission.item_id)
+                .where(
+                    Submission.contributor_id == contributor.id,
+                    Item.kind.in_(DISCOVERY_KINDS),
+                )
+            )
+            or 0
+        )
+        return body
 
     @app.get("/api/me/preferences")
     def api_get_preferences(

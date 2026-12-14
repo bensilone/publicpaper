@@ -46,8 +46,12 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
         from publicpapers.ledger import backfill_confirmed_checks
 
         written = backfill_confirmed_checks(session)
+        from publicpapers.discovery import retire_reference_question_items
+
+        retired = retire_reference_question_items(session)
         session.commit()
         logger.info("confirmed_check backfill rows=%s", written)
+        logger.info("retired_reference_question_items count=%s", retired)
     finally:
         session.close()
 
@@ -140,6 +144,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
+    ensure_open_question_index(engine)
 
 
 _INDEXES = (
@@ -154,6 +159,8 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
+    "CREATE INDEX IF NOT EXISTS ix_contributions_contributor_role ON contributions (contributor_id, role)",
+    "CREATE INDEX IF NOT EXISTS ix_leads_proposer_status ON leads (proposer_id, status)",
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_contributions_credit
     ON contributions (contributor_id, role, target_type, target_id)
@@ -347,6 +354,76 @@ def _backfill_submission_touches(engine) -> None:
                 "WHERE touched_at IS NULL"
             )
         )
+
+
+# Distinct from the confirmed-check backfill lock and the passage-retire lock.
+_OPEN_QUESTION_INDEX_LOCK = 7432100222
+_OPEN_QUESTION_INDEX = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_open_question_extraction
+ON items (paper_id)
+WHERE kind = 'question_extraction' AND retired_at IS NULL
+"""
+
+
+def _create_open_question_index(session: Session) -> None:
+    session.execute(text(_OPEN_QUESTION_INDEX))
+
+
+def _open_question_index_lock(session: Session) -> bool:
+    """True when this boot may build the index. SQLite has no advisory lock."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(
+        session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"),
+            {"key": _OPEN_QUESTION_INDEX_LOCK},
+        )
+    )
+
+
+def _build_open_question_index(engine) -> bool:
+    """Dedupe and create the index while the lock is held. False when creation failed."""
+    session = make_session_factory(engine)()
+    try:
+        if not _open_question_index_lock(session):
+            return True
+        from publicpapers.discovery import dedupe_open_question_items
+
+        retired = dedupe_open_question_items(session)
+        session.flush()
+        try:
+            _create_open_question_index(session)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            logger.warning("uq_open_question_extraction deferred: %s", type(exc).__name__)
+            return False
+        logger.info("deduped_open_question_items count=%s", retired)
+        return True
+    except Exception as exc:
+        session.rollback()
+        logger.warning("uq_open_question_extraction deferred: %s", type(exc).__name__)
+        return False
+    finally:
+        session.close()
+
+
+def ensure_open_question_index(engine) -> None:
+    """One open question unit per paper. A failed build is logged and boot continues.
+
+    Dedupe and the unique index share one transaction and, on Postgres, one
+    advisory lock. If a duplicate lands before the index, dedupe runs again
+    and the index is tried once more. A second failure does not stop startup.
+    """
+    try:
+        if "items" not in set(inspect(engine).get_table_names()):
+            return
+        if _build_open_question_index(engine):
+            return
+        _build_open_question_index(engine)
+    except Exception as exc:
+        logger.warning("uq_open_question_extraction deferred: %s", type(exc).__name__)
 
 
 def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:

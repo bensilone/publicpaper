@@ -6,6 +6,7 @@
   {% if missing %}
   <p>No contributor has that login.</p>
   {% else %}
+  <p>{{ profile.discovery_contributions }} discovery contributions</p>
   <ul class="stat-grid">
     {% for role, count in profile.counts.items() %}
     <li><strong>{{ count }}</strong><span>{{ role.replace("_", " ") }}</span></li>

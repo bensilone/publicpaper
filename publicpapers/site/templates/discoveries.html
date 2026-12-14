@@ -9,7 +9,7 @@
 <ul class="paper-list">
   {% for finding in findings %}
   <li class="finding">
-    <h2>{{ finding.claim }}</h2>
+    <h2><a href="/discoveries/{{ finding.id }}">{{ finding.claim }}</a></h2>
     {% if finding.doi %}<p class="muted"><a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title or finding.doi }}</a></p>{% endif %}
     {% if finding.question %}<p>{{ finding.question }}</p>{% endif %}
     {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}

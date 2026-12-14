@@ -249,7 +249,10 @@ def sanitize_evidence(evidence: dict | None) -> dict:
     for key, value in evidence.items():
         if key not in _PUBLIC_EVIDENCE:
             continue
-        if isinstance(value, float):
+        # p values stay at full precision. Six-decimal rounding turned 1.2e-6 into 1e-6.
+        if key in {"p_recomputed", "p_interval"}:
+            public[key] = value
+        elif isinstance(value, float):
             public[key] = _public_float(value)
         elif isinstance(value, list) and value and isinstance(value[0], float):
             public[key] = [_public_float(item) for item in value]
@@ -427,7 +430,7 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
     return row, token
 
 
-ITEM_KINDS = ("statistic", "table", "reference", "code_consistency")
+ITEM_KINDS = ("statistic", "table", "reference", "code_consistency", "metadata_check")
 
 
 def _fold_name(value: object) -> str:
@@ -484,7 +487,8 @@ def set_preferences(
         raise ApiError(
             422,
             "bad_kind",
-            "kinds must list statistic, table, reference, or code_consistency. Send [] to accept every kind.",
+            "kinds must list statistic, table, reference, code_consistency, or metadata_check. "
+            "Send [] to accept every check kind.",
         )
     if not kinds:
         contributor.kinds = []
@@ -492,11 +496,21 @@ def set_preferences(
     chosen: list[str] = []
     for raw in kinds:
         kind = _fold_name(raw)
-        if kind not in ITEM_KINDS:
+        if kind == "metadata":
+            kind = "metadata_check"
+        if kind in {"question_extraction", "discovery", "reproduction"}:
+            raise ApiError(
+                422,
+                "not_selectable_kind",
+                "question_extraction, discovery, and reproduction are part of every assignment. "
+                "They are not a preference. About 30% of assignments are that work.",
+            )
+        if kind not in ITEM_KINDS and kind != "metadata_check":
             raise ApiError(
                 422,
                 "bad_kind",
-                "kinds must list statistic, table, reference, or code_consistency. Send [] to accept every kind.",
+                "kinds must list statistic, table, reference, code_consistency, or metadata_check. "
+                "Send [] to accept every check kind.",
             )
         if kind not in chosen:
             chosen.append(kind)
@@ -1032,12 +1046,20 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
     for paper in papers:
         if fields and ANY not in fields and paper.field not in fields:
             continue
-        passage = session.scalar(
-            select(Item.text).where(Item.paper_id == paper.id, Item.kind.in_(ITEM_KINDS)).limit(1)
+        parts = list(
+            session.execute(
+                select(Item.kind, Item.text).where(
+                    Item.paper_id == paper.id,
+                    Item.kind.in_(ITEM_KINDS),
+                )
+            ).all()
         )
+        from publicpapers.discovery import select_question_passage
+
+        passage = select_question_passage([(kind, text) for kind, text in parts])
         if not passage:
             continue
-        item = ensure_question_item(session, paper, passage[:1500])
+        item = ensure_question_item(session, paper, passage)
         if _item_is_assignable(session, item, contributor, settings, now):
             return item
     return None
@@ -1270,7 +1292,7 @@ def recompute_item(
             select(Contributor).where(Contributor.id.in_({row.contributor_id for row in submissions} or {""}))
         )
     }
-    decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now)
+    decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now, item)
     _store_decision(item, decision, now)
     private_log(
         session,
@@ -1374,6 +1396,7 @@ def recompute_papers(
                 zeroed,
                 settings,
                 now,
+                item,
             )
             _store_decision(item, decision, now)
             counted += 1
@@ -1399,6 +1422,7 @@ def _decision_for_submissions(
     zeroed: set[str],
     settings: Settings,
     now: datetime,
+    item: Item,
 ) -> Decision | None:
     touches: list[Touch] = []
     for submission in submissions:
@@ -1418,7 +1442,7 @@ def _decision_for_submissions(
             Touch(
                 contributor_id=contributor.id,
                 fingerprint=submission.fingerprint,
-                label=submission.server_label,
+                label=consensus_label(submission, item),
                 weight=weight,
                 quote=submission.quote,
                 evidence=sanitize_evidence(submission.server_evidence),
@@ -1668,6 +1692,8 @@ def accept_submission(
     item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if item.retired_at is not None:
+        raise ApiError(409, "item_retired", "This item is retired and does not accept a submission.")
     if item.kind == METADATA_CHECK_KIND:
         raise ApiError(
             422,
@@ -1691,6 +1717,12 @@ def accept_submission(
     try:
         evaluated = _evaluate_rows(session, resolver, item, quote, payloads)
         label, evidence, digest, extraction = _pack_rows(evaluated)
+        if item.kind == "question_extraction" and not (extraction.get("questions") or []) and bot_label != "not_applicable":
+            raise ApiError(
+                422,
+                "bad_label",
+                "An empty questions list must use label not_applicable.",
+            )
     except ExtractionError as exc:
         raise ApiError(422, exc.code, exc.message) from exc
     except (TypeError, ValueError) as exc:
@@ -1791,6 +1823,32 @@ def submission_for_contributor(session: Session, contributor: Contributor, submi
     return submission_outcome(session, submission)
 
 
+def effective_label(submission: Submission) -> str:
+    """The latest amended label, or the original when nothing was amended."""
+    history = submission.label_amendments or []
+    if history and isinstance(history[-1], dict) and history[-1].get("label"):
+        return str(history[-1]["label"])
+    return submission.bot_label
+
+
+def label_amendment_body(entry: dict) -> dict:
+    """One amendment. Key order is the same on POST and GET."""
+    return {
+        "label": entry.get("label"),
+        "at": entry.get("at"),
+        "source": entry.get("source"),
+    }
+
+
+def consensus_label(submission: Submission, item: Item) -> str:
+    """Discovery work stands by the amended label. A recomputed check uses the server label."""
+    from publicpapers.discovery import DISCOVERY_KINDS
+
+    if item.kind in DISCOVERY_KINDS:
+        return effective_label(submission)
+    return submission.server_label
+
+
 def submission_outcome(session: Session, submission: Submission) -> dict:
     evidence = sanitize_evidence(submission.server_evidence if isinstance(submission.server_evidence, dict) else None)
     check = evidence.get("check")
@@ -1829,7 +1887,8 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
         "voided": submission.voided_at is not None,
         "void_reason": submission.void_reason,
         "submitted_label": submission.bot_label,
-        "label_amendments": list(submission.label_amendments or []),
+        "effective_label": effective_label(submission),
+        "label_amendments": [label_amendment_body(entry) for entry in (submission.label_amendments or []) if isinstance(entry, dict)],
     }
 
 
@@ -1984,7 +2043,7 @@ def amend_submission_label(
     current = history[-1]["label"] if history else submission.bot_label
     if label == current:
         raise ApiError(409, "label_unchanged", "That label is already the latest one on this submission.")
-    entry = {"label": label, "at": utcnow().isoformat(), "source": source}
+    entry = label_amendment_body({"label": label, "at": utcnow().isoformat(), "source": source})
     history.append(entry)
     submission.label_amendments = history
     submission.touched_at = utcnow()
@@ -2011,6 +2070,10 @@ def amend_submission_label(
         source,
         submission.server_label,
     )
+    from publicpapers.discovery import DISCOVERY_KINDS, reapply_amended_discovery
+
+    if item.kind in DISCOVERY_KINDS:
+        reapply_amended_discovery(session, submission, item)
     return submission_outcome(session, submission)
 
 
@@ -2742,13 +2805,15 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
         Paper.public.is_(True),
         Paper.source != "calibration",
     )
+    from publicpapers.discovery import DISCOVERY_KINDS
+
     items_checked = int(
         session.scalar(
             select(func.count(func.distinct(Submission.item_id)))
             .select_from(Submission)
             .join(Item, Item.id == Submission.item_id)
             .join(Paper, Paper.id == Item.paper_id)
-            .where(*public_touch)
+            .where(*public_touch, Item.kind.not_in(DISCOVERY_KINDS))
         )
         or 0
     )
@@ -2926,10 +2991,25 @@ def _grimmer_line(evidence: dict) -> str:
     return _reason_line("GRIMMER", evidence)
 
 
+def _format_p_for_display(value: object) -> str:
+    """Scientific notation for a small p. A floor is display only."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number == 0.0:
+        return "0"
+    if abs(number) < 1e-16:
+        return "< 1e-16"
+    if abs(number) < 1e-3:
+        return f"{number:.3e}"
+    return f"{number:.6g}"
+
+
 def _pvalue_line(evidence: dict) -> str:
     parts: list[str] = []
     if evidence.get("p_recomputed") is not None:
-        parts.append(f"p = {evidence['p_recomputed']}")
+        parts.append(f"p = {_format_p_for_display(evidence['p_recomputed'])}")
     if evidence.get("statistic") is not None:
         test = evidence.get("test") or "statistic"
         parts.append(f"{test} = {evidence['statistic']}")

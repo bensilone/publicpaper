@@ -4,10 +4,17 @@ import httpx
 
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.metadata import openalex_batch
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from publicpapers.fields import field_from_stored_topic, reclassify_field
-from publicpapers.jobs.papers import _PR35_START, _fetch_openalex_for_reclassify, _print_field_changes, reclassify_stored
+from publicpapers.jobs.papers import (
+    _PR35_START,
+    _fetch_openalex_for_reclassify,
+    _print_field_changes,
+    _restore_decision,
+    diagnose_restore,
+    reclassify_stored,
+)
 from publicpapers.models import CorpusPaper, MetadataChange, Paper
 from publicpapers.service import new_id, utcnow
 
@@ -123,7 +130,7 @@ def test_pr35_window_restores_the_last_medicine_move(client, capsys):
         for old, new, when, target in (
             ("medicine", "social_science", inside, paper.id),
             ("medicine", "biology", later, paper.id),
-            ("medicine", "engineering", utcnow(), outside.id),
+            ("medicine", "engineering", datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc), outside.id),
         ):
             session.add(
                 MetadataChange(
@@ -151,6 +158,133 @@ def test_pr35_window_restores_the_last_medicine_move(client, capsys):
         _print_field_changes(moves)
         printed = capsys.readouterr().out
         assert "medicine summary: away 0 back 1" in printed
+    finally:
+        session.close()
+
+
+def test_unreliable_openalex_stamp_still_restores(client):
+    session = client.app.state.Session()
+    try:
+        guessed = _paper(
+            session,
+            doi="10.9/stamped-guess",
+            title="A methods note",
+            field="social_science",
+            field_source="openalex",
+        )
+        trusted = _paper(
+            session,
+            doi="10.9/stamped-topic",
+            title="A methods note",
+            field="social_science",
+            field_source="openalex",
+        )
+        session.flush()
+        when = datetime(2026, 12, 14, 5, 55, tzinfo=timezone.utc)
+        for paper, subject in (
+            (guessed, "Community Communication Workshop"),
+            (trusted, "Hearing Impairment and Communication"),
+        ):
+            session.add(
+                CorpusPaper(
+                    id=new_id(),
+                    doi=paper.doi,
+                    title=paper.title,
+                    year=2024,
+                    field="social_science",
+                    subject=subject,
+                    field_source="openalex",
+                    source="europepmc",
+                    source_url="https://example.test/" + paper.doi,
+                    paper_id=paper.id,
+                    sample_key=1,
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+            session.add(
+                MetadataChange(
+                    id=new_id(),
+                    item_id=None,
+                    paper_id=paper.id,
+                    suggestion_id=None,
+                    kind="wrong_field",
+                    old_value="medicine",
+                    new_value="social_science",
+                    suggester_login=None,
+                    confirmer_count=0,
+                    suggested_at=when,
+                    applied_at=when,
+                    source="reclassify",
+                )
+            )
+        session.commit()
+        assert reclassify_stored(session, {}) >= 1
+        session.commit()
+        session.expire_all()
+        # No exact topic: the stamp is ignored and medicine comes back.
+        assert session.get(Paper, guessed.id).field == "medicine"
+        assert session.get(Paper, guessed.id).field_source is None
+        # Exact topic: the lookup wins (psychology), not a forced return to medicine.
+        assert session.get(Paper, trusted.id).field == "psychology"
+        assert session.get(Paper, trusted.id).field_source == "openalex"
+    finally:
+        session.close()
+
+
+def test_diagnose_restore_groups_reasons(client, capsys):
+    session = client.app.state.Session()
+    try:
+        assert _restore_decision(None, [], "social_science") == "no_paper"
+        paper = _paper(
+            session,
+            doi="10.1136/bmjopen-2026-119994",
+            title="A community survey",
+            field="biology",
+            field_source="openalex",
+        )
+        session.flush()
+        when = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+        session.add(
+            CorpusPaper(
+                id=new_id(),
+                doi=paper.doi,
+                title=paper.title,
+                year=2024,
+                field="biology",
+                subject="Community Communication Workshop",
+                field_source="openalex",
+                source="europepmc",
+                source_url="https://example.test/bmj",
+                paper_id=paper.id,
+                sample_key=3,
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        session.add(
+            MetadataChange(
+                id=new_id(),
+                item_id=None,
+                paper_id=paper.id,
+                suggestion_id=None,
+                kind="wrong_field",
+                old_value="medicine",
+                new_value="social_science",
+                suggester_login=None,
+                confirmer_count=0,
+                suggested_at=when,
+                applied_at=when,
+                source="reclassify",
+            )
+        )
+        session.commit()
+        assert diagnose_restore(session) == 0
+        printed = capsys.readouterr().out
+        assert "current_field_differs 1" in printed
+        assert "10.1136/bmjopen-2026-119994" in printed
+        assert "history=social_science current=biology" in printed
+        assert "later on 2026-12-14 UTC: 1" in printed
     finally:
         session.close()
 

@@ -19,10 +19,13 @@ from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper, MetadataChange, Paper
 
 _OPENALEX_BATCH = 100
-# PR #35 pass 1, about 12:50–1:10 AM ET on 14 Dec 2026 (UTC-5).
-# Ten minutes of padding on each side, so 12:40–1:20 AM ET.
+# PR #35 pass 1 was about 05:50–06:00 UTC (12:50–1:00 AM ET). Later passes
+# the same morning are outside that slice. The restore covers the whole UTC day.
 _PR35_START = datetime(2026, 12, 14, 5, 40, tzinfo=timezone.utc)
 _PR35_END = datetime(2026, 12, 14, 6, 20, tzinfo=timezone.utc)
+_DEC14_START = datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
+_DEC14_END = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+_KEYWORD_TARGETS = ("social_science", "computer_science", "engineering")
 
 # Rows still in these fields may disagree with OpenAlex. A later pass refetches them.
 _REFRESH_FIELDS = ("math", "physics", "social_science", "other")
@@ -45,9 +48,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Most DOIs to ask OpenAlex for in this run. Default is the configured cap.",
     )
+    reclassify_parser.add_argument(
+        "--diagnose-restore",
+        action="store_true",
+        help="Count 14 Dec medicine reclassify rows by why they would not be restored. Writes nothing.",
+    )
     args = parser.parse_args(argv)
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
+    if args.diagnose_restore:
+        return diagnose_restore()
     return reclassify(dry_run=bool(args.dry_run), doi_cap=args.doi_cap)
 
 
@@ -230,6 +240,27 @@ def _has_identifier(row, paper=None) -> bool:
 _TOPIC_ATTRS = ("topic_field_id", "topic_subfield_id", "topic_field", "topic_subfield")
 
 
+def _authoritative_field(row, paper=None) -> str | None:
+    """Exact topic title, or stored ids when the row is not already stamped.
+
+    Ids saved from a work describe the primary topic only. A later topic may
+    have been the one that set the field, so those ids must not replace a
+    stamp. An exact topic display name still does.
+    """
+    from publicpapers.topics import field_for_topic_name
+
+    subject = getattr(row, "subject", None) or ""
+    named = field_for_topic_name(subject) if subject else None
+    if named:
+        return named
+    stamped = (row is not None and row.field_source == _OPENALEX_SOURCE) or (
+        paper is not None and paper.field_source == _OPENALEX_SOURCE
+    )
+    if stamped:
+        return None
+    return _stored_field(row) or _stored_field(paper)
+
+
 def _stored_field(row) -> str | None:
     if row is None:
         return None
@@ -364,9 +395,13 @@ def reclassify_stored(
         if locked:
             changed += _apply_override(row, paper, locked, moves, doi)
             continue
-        stored = _stored_field(row) or _stored_field(paper)
-        if stored and row.field_source != _OPENALEX_SOURCE and (paper is None or paper.field_source != _OPENALEX_SOURCE):
-            changed += _assign_openalex(session, row, paper, stored, moves, doi)
+        stored = _authoritative_field(row, paper)
+        if stored:
+            agreed = (row.field or "") == stored and row.field_source == _OPENALEX_SOURCE
+            if paper is not None:
+                agreed = agreed and (paper.field or "") == stored and paper.field_source == _OPENALEX_SOURCE
+            if not agreed:
+                changed += _assign_openalex(session, row, paper, stored, moves, doi)
             if doi:
                 openalex_dois.add(doi)
             continue
@@ -424,9 +459,10 @@ def reclassify_stored(
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
-        stored = _stored_field(paper)
-        if stored and paper.field_source != _OPENALEX_SOURCE:
-            changed += _assign_openalex(session, None, paper, stored, moves, doi)
+        stored = _authoritative_field(None, paper)
+        if stored:
+            if (paper.field or "") != stored or paper.field_source != _OPENALEX_SOURCE:
+                changed += _assign_openalex(session, None, paper, stored, moves, doi)
             continue
         if (
             paper.field_source == _OPENALEX_SOURCE
@@ -488,17 +524,8 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _revert_pr35_medicine_moves(session, moves) -> int:
-    """Restore medicine after the keyword pass on 14 Dec 2026, 12:40–1:20 AM ET.
-
-    The earlier restore missed most rows. It only looked at three destination
-    fields, and it ran after topic-title guesses had already changed the field
-    and stamped field_source. This uses the last reclassify row in that window
-    whose old value is medicine. A topic that has since been confirmed
-    (field_source openalex) is kept. The field is restored only when it is
-    still the value that window wrote.
-    """
-    latest: dict[str, tuple[datetime, str, str]] = {}
+def _day_reclassify_rows(session):
+    """Reclassify history on 14 Dec 2026 UTC, in id order."""
     last = ""
     while True:
         rows = list(
@@ -507,8 +534,8 @@ def _revert_pr35_medicine_moves(session, moves) -> int:
                 .where(
                     MetadataChange.id > last,
                     MetadataChange.source == "reclassify",
-                    MetadataChange.applied_at >= _PR35_START,
-                    MetadataChange.applied_at < _PR35_END,
+                    MetadataChange.applied_at >= _DEC14_START,
+                    MetadataChange.applied_at < _DEC14_END,
                 )
                 .order_by(MetadataChange.id)
                 .limit(200)
@@ -517,36 +544,156 @@ def _revert_pr35_medicine_moves(session, moves) -> int:
         if not rows:
             break
         last = rows[-1].id
-        for change in rows:
-            if not change.paper_id or change.applied_at is None:
-                continue
-            when = _as_utc(change.applied_at)
-            if when < _PR35_START or when >= _PR35_END:
-                continue
-            previous = latest.get(change.paper_id)
-            if previous is None or previous[0] <= when:
-                latest[change.paper_id] = (when, change.old_value or "", change.new_value or "")
+        copied = [
+            (
+                row.paper_id,
+                _as_utc(row.applied_at) if row.applied_at is not None else None,
+                row.old_value or "",
+                row.new_value or "",
+            )
+            for row in rows
+        ]
         session.expire_all()
+        yield from copied
+
+
+def _corpus_for_paper(session, paper_id: str) -> list:
+    return list(session.scalars(select(CorpusPaper).where(CorpusPaper.paper_id == paper_id)))
+
+
+def _subject_and_stamp(paper, corpus_rows) -> tuple[str, bool, str | None]:
+    """Subject text, whether any row is stamped, and the exact topic field if known."""
+    from publicpapers.topics import field_for_topic_name
+
+    subject = ""
+    for row in corpus_rows:
+        if row.subject:
+            subject = row.subject
+            break
+    mapped = field_for_topic_name(subject) if subject else None
+    stamped = paper.field_source == _OPENALEX_SOURCE or any(
+        row.field_source == _OPENALEX_SOURCE for row in corpus_rows
+    )
+    return subject, stamped, mapped
+
+
+def _restore_decision(paper, corpus_rows, new_value: str) -> str:
+    """Why a medicine->X history row is or is not put back.
+
+    An openalex stamp is trusted only when the stored subject is an exact
+    topic name. Otherwise the stamp came from a guess and the restore proceeds.
+    """
+    if paper is None:
+        return "no_paper"
+    if paper.field_override or any(row.field_override for row in corpus_rows):
+        return "field_override"
+    _subject, stamped, mapped = _subject_and_stamp(paper, corpus_rows)
+    if stamped and mapped:
+        return "trusted_topic"
+    if paper.field != new_value:
+        return "current_field_differs"
+    if stamped:
+        return "unreliable_stamp"
+    return "would_restore"
+
+
+def diagnose_restore(session=None) -> int:
+    """Print why 14 Dec medicine reclassify rows would not be restored. Writes nothing."""
+    own_session = session is None
+    if own_session:
+        settings = get_settings()
+        engine = make_engine(settings.database_url)
+        init_db(engine)
+        session = make_session_factory(engine)()
+    buckets: dict[str, list[str]] = {}
+    hours: Counter[str] = Counter()
+    pass1 = 0
+    try:
+        for paper_id, when, old_value, new_value in _day_reclassify_rows(session):
+            if old_value != "medicine" or new_value not in _KEYWORD_TARGETS:
+                continue
+            hour = when.strftime("%H") if when is not None else "??"
+            hours[hour] += 1
+            if when is not None and _PR35_START <= when < _PR35_END:
+                pass1 += 1
+            paper = session.get(Paper, paper_id) if paper_id else None
+            corpus_rows = _corpus_for_paper(session, paper_id) if paper_id else []
+            reason = "no_paper" if paper is None else _restore_decision(paper, corpus_rows, new_value)
+            subject, _stamped, mapped = ("", False, None)
+            doi = ""
+            current = ""
+            if paper is not None:
+                subject, _stamped, mapped = _subject_and_stamp(paper, corpus_rows)
+                doi = norm_doi(paper.doi or "")
+                current = paper.field or ""
+            detail = doi or (paper_id or "")
+            if reason == "trusted_topic":
+                detail = f"{detail} subject={subject!s} lookup={mapped or '-'} current={current}"
+            elif reason == "unreliable_stamp":
+                detail = f"{detail} subject={subject!s} lookup=- current={current}"
+            elif reason == "current_field_differs":
+                detail = f"{detail} history={new_value} current={current}"
+            buckets.setdefault(reason, []).append(detail)
+    finally:
+        if own_session:
+            session.close()
+    total = sum(len(items) for items in buckets.values())
+    print(f"medicine reclassify rows on 2026-12-14 UTC: {total}", flush=True)
+    print(f"pass1 window 05:40-06:20 UTC: {pass1}", flush=True)
+    print(f"later on 2026-12-14 UTC: {total - pass1}", flush=True)
+    if hours:
+        print("by hour UTC:", flush=True)
+        for hour, count in sorted(hours.items()):
+            print(f"  {hour} {count}", flush=True)
+    for reason in (
+        "would_restore",
+        "unreliable_stamp",
+        "trusted_topic",
+        "current_field_differs",
+        "no_paper",
+        "field_override",
+    ):
+        items = buckets.get(reason, [])
+        print(f"{reason} {len(items)}", flush=True)
+        for sample in items[:3]:
+            print(f"  {sample}", flush=True)
+    return 0
+
+
+def _revert_pr35_medicine_moves(session, moves) -> int:
+    """Restore medicine when the last 14 Dec reclassify move was medicine to X.
+
+    The 40-minute window missed later passes that same morning. An openalex
+    stamp is kept only when the stored subject is an exact topic name. A stamp
+    with no known topic is ignored and the field goes back to medicine when it
+    is still X.
+    """
+    latest: dict[str, tuple[datetime, str, str]] = {}
+    for paper_id, when, old_value, new_value in _day_reclassify_rows(session):
+        if not paper_id or when is None:
+            continue
+        previous = latest.get(paper_id)
+        if previous is None or previous[0] <= when:
+            latest[paper_id] = (when, old_value, new_value)
     changed = 0
     for paper_id, (_when, old_value, new_value) in latest.items():
         if old_value != "medicine" or not new_value or new_value == "medicine":
             continue
         paper = session.get(Paper, paper_id)
-        if paper is None or paper.field_override or paper.field_source == _OPENALEX_SOURCE:
-            continue
-        if paper.field != new_value:
+        corpus_rows = _corpus_for_paper(session, paper_id)
+        if _restore_decision(paper, corpus_rows, new_value) not in {"would_restore", "unreliable_stamp"}:
             continue
         old = paper.field or ""
         paper.field = "medicine"
+        paper.field_source = None
         note_reclassified_field(session, paper, old, "medicine")
         _remember(moves, norm_doi(paper.doi or ""), old, "medicine")
-        corpus = session.scalar(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id))
-        if (
-            corpus is not None
-            and not corpus.field_override
-            and corpus.field_source != _OPENALEX_SOURCE
-            and corpus.field == old
-        ):
-            corpus.field = "medicine"
+        for corpus in corpus_rows:
+            if corpus.field_override:
+                continue
+            if corpus.field == old or corpus.field_source == _OPENALEX_SOURCE:
+                if corpus.field == old:
+                    corpus.field = "medicine"
+                corpus.field_source = None
         changed += 1
     return changed

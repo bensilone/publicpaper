@@ -14,16 +14,34 @@ FIELDS = (
     "chemistry",
     "physics",
     "math",
+    "engineering",
+    "computer_science",
     "psychology",
     "social_science",
     "other",
 )
 
+FIELD_LABELS = {
+    "biology": "Biology",
+    "medicine": "Medicine",
+    "chemistry": "Chemistry",
+    "physics": "Physics",
+    "math": "Math",
+    "engineering": "Engineering",
+    "computer_science": "Computer Science",
+    "psychology": "Psychology",
+    "social_science": "Social science",
+    "other": "Other",
+}
+
 ANY = "any"
 
 # Life and health outrank math and physics when a title names both.
 _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bpsycholog|\banxiety\b"), "psychology"),
+    (re.compile(
+        r"\bpsycholog|\banxiety\b|\bdepression\b|\bpersonality\b|\bcognitive\b|"
+        r"\bbehavioral experiments?\b|\bbehavioural experiments?\b"
+    ), "psychology"),
     (re.compile(r"\bneuroscien|\bneuro\b|\bbiophys"), "biology"),
     (re.compile(r"\bimmun"), "biology"),
     (re.compile(r"\bgenom"), "biology"),
@@ -36,20 +54,32 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bradiolog|\bnuclear medicine\b|\bpositron|\bcomputed tomography\b|"
         r"\bmagnetic resonance\b|\bstandardized uptake\b|\bfmri\b|"
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
-        r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir"
+        r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b"
     ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
     (re.compile(
         r"\bsocial\b|\beducation\b|\btimss\b|\bpisa\b|\bstudents?\b|\bschools?\b|"
         r"\bcurriculum\b|\bteachers?\b|\bclassrooms?\b|\bachievement tests?\b"
     ), "social_science"),
+    (re.compile(
+        r"\bmachine learning\b|\bneural networks?\b|\bcnn\b|\bdeep learning\b|\bnlp\b|"
+        r"\bnatural language processing\b|\balgorithms?\b|\bsoftware\b|\bdataset benchmarks?\b"
+    ), "computer_science"),
+    (re.compile(
+        r"\bcircuits?\b|\bantennas?\b|\brfid\b|\bsensors?\b|\bmechanical\b|"
+        r"\bcivil engineering\b|\bstructural\b|\belectrical\b"
+    ), "engineering"),
 )
+# Medicine and education outrank psychology and computing. Neuroscience stays
+# biology. A clinical title that also says "depression" stays medicine.
 _FIELD_RANK = (
-    "psychology",
     "biology",
     "medicine",
-    "chemistry",
     "social_science",
+    "chemistry",
+    "psychology",
+    "computer_science",
+    "engineering",
     "physics",
     "math",
 )
@@ -69,6 +99,8 @@ _OPENALEX_FIELD = {
     "veterinary": "biology",
     "chemistry": "chemistry",
     "chemical engineering": "chemistry",
+    # Materials Science stays chemistry. It was already mapped there, and a
+    # materials paper is closer to chemistry than to engineering.
     "materials science": "chemistry",
     "physics and astronomy": "physics",
     "mathematics": "math",
@@ -78,11 +110,12 @@ _OPENALEX_FIELD = {
     "economics, econometrics and finance": "social_science",
     "business, management and accounting": "social_science",
     "arts and humanities": "other",
-    "computer science": "other",
-    "engineering": "other",
+    "computer science": "computer_science",
+    "engineering": "engineering",
+    # Energy had no closer field than "other". It is engineering.
+    "energy": "engineering",
     "earth and planetary sciences": "other",
     "environmental science": "other",
-    "energy": "other",
     "decision sciences": "other",
 }
 
@@ -97,6 +130,11 @@ def field_from_text(blob: str) -> str | None:
     if "biograph" in text:
         text = text.replace("biograph", " ")
     hits = {field for pattern, field in _TEXT_RULES if pattern.search(text)}
+    # fMRI and other imaging words are medicine, but they do not outrank
+    # psychology. Clinical care, patients, and hospital do.
+    if "psychology" in hits and "medicine" in hits:
+        if re.search(r"\bclinical\b|\bpatients?\b|\bhospital\b|\bsurger", text) is None:
+            hits.discard("medicine")
     for field in _FIELD_RANK:
         if field in hits:
             return field
@@ -142,9 +180,45 @@ def _label(block: object) -> str:
             return name
         # OpenAlex field 33 and subfield 3304 are Education, under Social Sciences.
         ident = str(block.get("id") or "").rstrip("/").casefold()
-        if ident.endswith("/fields/33") or ident.endswith("/subfields/3304"):
+        numbered = _bucket_from_openalex_id(ident)
+        if numbered == "social_science" and (
+            ident.endswith("/fields/33") or "/subfields/33" in ident
+        ):
             return "education"
+        if numbered == "computer_science":
+            return "computer science"
+        if numbered == "engineering":
+            return "engineering"
+        if numbered == "psychology":
+            return "psychology"
     return ""
+
+
+def _bucket_from_openalex_id(ident: str) -> str | None:
+    """Map OpenAlex field and subfield ids. Names still win when they are set."""
+    match = re.search(r"/(fields|subfields)/(\d+)$", ident)
+    if not match:
+        return None
+    kind, number = match.group(1), match.group(2)
+    if kind == "fields":
+        if number == "17":
+            return "computer_science"
+        if number in {"21", "22"}:
+            return "engineering"
+        if number == "32":
+            return "psychology"
+        if number == "33":
+            return "social_science"
+        return None
+    if number.startswith("17"):
+        return "computer_science"
+    if number.startswith("21") or number.startswith("22"):
+        return "engineering"
+    if number.startswith("32"):
+        return "psychology"
+    if number.startswith("33"):
+        return "social_science"
+    return None
 
 
 def _from_subfield(name: str) -> str | None:
@@ -184,8 +258,12 @@ def _from_subfield(name: str) -> str | None:
         return "medicine"
     if "statistic" in key or "theoretical computer science" in key:
         return "other"
+    if "chemical engineering" in key:
+        return "chemistry"
+    if re.search(r"\bengineering\b", key):
+        return "engineering"
     if re.search(r"computer science|software|information system|artificial intelligence", key):
-        return "other"
+        return "computer_science"
     if re.search(r"organic chemistry|inorganic chemistry|analytical chemistry|physical chemistry", key):
         return "chemistry"
     return None
@@ -212,7 +290,7 @@ def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
     sub = _from_subfield(subfield)
     dom = _from_domain(domain)
     parent = _OPENALEX_FIELD.get(field.strip().casefold())
-    if sub in {"medicine", "biology", "psychology", "social_science", "chemistry"}:
+    if sub in {"medicine", "biology", "psychology", "social_science", "chemistry", "computer_science", "engineering"}:
         return sub
     if dom in {"medicine", "biology", "social_science"} and parent in {None, "math", "physics", "other"}:
         return dom
@@ -237,7 +315,15 @@ def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
     return dom
 
 
-_CONCRETE = {"medicine", "biology", "psychology", "social_science", "chemistry"}
+_CONCRETE = {
+    "medicine",
+    "biology",
+    "psychology",
+    "social_science",
+    "chemistry",
+    "computer_science",
+    "engineering",
+}
 
 
 def _topic_key(topic: dict) -> tuple[str, str, str]:
@@ -261,18 +347,40 @@ def _iter_topics(work: dict) -> list[dict]:
 
 def _classify_topic(topic: dict) -> str | None:
     """One OpenAlex topic, from its domain, subfield, and its own label."""
+    sub_block = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+    field_block = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    # Bioinformatics and chemical engineering keep their existing fields even
+    # when the numeric id sits under Computer Science or Engineering.
+    named_sub = _from_subfield(_label(sub_block))
+    if named_sub in {"biology", "medicine", "chemistry"}:
+        return named_sub
     levels = _classify_levels(
-        field=_label(topic.get("field")),
-        subfield=_label(topic.get("subfield")),
+        field=_label(field_block),
+        subfield=_label(sub_block),
         domain=_label(topic.get("domain")),
     )
+    id_bucket = _bucket_from_openalex_id(str(sub_block.get("id") or "")) or _bucket_from_openalex_id(
+        str(field_block.get("id") or "")
+    )
+    if id_bucket in {"computer_science", "engineering", "psychology"} and levels in {
+        None,
+        "other",
+        "social_science",
+        "math",
+        "physics",
+    }:
+        return id_bucket
     display = str(topic.get("display_name") or "")
     # The topic label is an OpenAlex category, not the paper title.
     named = _from_subfield(display) or _from_domain(display)
     text_field = field_from_text(display)
-    if named in _CONCRETE and levels in {None, "math", "physics", "other"}:
+    # Topic-label words can correct a math or physics filing. Computing and
+    # engineering keywords apply to titles with no OpenAlex record, not here,
+    # or a method topic named "Algorithms" would hide a later biology topic.
+    _label_override = {"medicine", "biology", "psychology", "social_science", "chemistry"}
+    if named in _label_override and levels in {None, "math", "physics", "other"}:
         return named
-    if text_field in _CONCRETE and levels in {None, "math", "physics", "other"}:
+    if text_field in _label_override and levels in {None, "math", "physics", "other"}:
         return text_field
     if levels:
         return levels
@@ -317,9 +425,15 @@ def reclassify_field(current: str, *, title: str = "", journal: str = "", subjec
         return mapped
     # Subject stores the OpenAlex topic label. The subfield map applies to
     # that label only, not to words in the title.
-    if current in {"math", "physics"} and subject:
+    if subject:
         rescued = _from_subfield(subject) or _from_domain(subject)
-        if rescued and rescued not in {"math", "physics"}:
+        if current in {"math", "physics"} and rescued and rescued not in {"math", "physics"}:
+            return rescued
+        if current in {"social_science", "other"} and rescued in {
+            "computer_science",
+            "engineering",
+            "psychology",
+        }:
             return rescued
     text = blob.casefold()
     if current == "physics" and re.search(r"physical", text) and not re.search(r"\bphysics\b|\bphysical review\b", text):

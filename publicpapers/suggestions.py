@@ -129,6 +129,48 @@ def metadata_history(session: Session, item_id: str) -> dict:
     }
 
 
+def list_metadata_suggestions(session: Session, item_id: str) -> dict:
+    """Suggestions on one item. Logins only where history already publishes them."""
+    service = _service()
+    item = _load_item(session, item_id)
+    rows = list(
+        session.scalars(
+            select(MetadataSuggestion)
+            .where(MetadataSuggestion.item_id == item.id)
+            .order_by(MetadataSuggestion.created_at)
+        )
+    )
+    suggestion_ids = [row.id for row in rows]
+    counts: dict[str, dict[str, int]] = {}
+    if suggestion_ids:
+        grouped = session.execute(
+            select(MetadataVote.suggestion_id, MetadataVote.vote, func.count())
+            .where(MetadataVote.suggestion_id.in_(suggestion_ids))
+            .group_by(MetadataVote.suggestion_id, MetadataVote.vote)
+        ).all()
+        for suggestion_id, vote, count in grouped:
+            counts.setdefault(suggestion_id, {})[vote] = int(count)
+    body = []
+    for row in rows:
+        tally = counts.get(row.id, {})
+        entry = {
+            "suggestion_id": row.id,
+            "kind": row.kind,
+            "status": row.status,
+            "proposed_value": row.proposed_value,
+            "agree": tally.get("agree", 0),
+            "disagree": tally.get("disagree", 0),
+            "unsure": tally.get("unsure", 0),
+            "created_at": service.as_utc(row.created_at).isoformat(),
+            "closed_at": None if row.resolved_at is None else service.as_utc(row.resolved_at).isoformat(),
+        }
+        if row.status == "applied":
+            suggester = session.get(Contributor, row.suggester_id)
+            entry["suggester"] = None if suggester is None else suggester.github_login
+        body.append(entry)
+    return {"item_id": item.id, "suggestions": body}
+
+
 def _change_public(row: MetadataChange) -> dict:
     service = _service()
     source = row.source or ("reclassify" if row.suggestion_id is None else "consensus")

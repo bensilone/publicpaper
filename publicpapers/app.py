@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.fields import FIELDS
+from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.jointext import agent_prompt, render_join_text
 from publicpapers.labels import LABEL_DETAIL, is_flag, label_text
@@ -301,6 +301,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "findings": findings["findings"],
                 "leaders": leaders,
                 "fields": FIELDS,
+                "field_labels": FIELD_LABELS,
                 "agent_prompt": agent_prompt(base),
                 "public_base_url": base,
                 "dev_auth": settings.dev_auth,
@@ -495,7 +496,7 @@ def create_app(settings: Settings) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "me.html",
-            {"contributor": contributor_public(contributor), "fields": FIELDS},
+            {"contributor": contributor_public(contributor), "fields": FIELDS, "field_labels": FIELD_LABELS},
         )
 
     @app.get("/api/me")
@@ -570,6 +571,17 @@ def create_app(settings: Settings) -> FastAPI:
             reason=body.reason,
             evidence=body.evidence,
         )
+
+    @app.get("/api/items/{item_id}/metadata-suggestions")
+    def api_list_metadata_suggestions(
+        item_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        del contributor
+        from publicpapers.suggestions import list_metadata_suggestions
+
+        return list_metadata_suggestions(session, item_id)
 
     @app.api_route(
         "/api/items/{item_id}/metadata-suggestions/{suggestion_id}",

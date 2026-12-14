@@ -34,8 +34,9 @@ Cloud Storage       <-- fixed snapshots, private logs, and the corpus bucket
 
 An intake splits each open paper into atomic items: one statistic sentence,
 one table, or one reference. Assignment is random inside a contributor's
-field (`biology`, `medicine`, `chemistry`, `physics`, `math`, `psychology`,
-`social_science`, `other`) and recency (`older` is before 2015). A bot cannot
+field (`biology`, `medicine`, `chemistry`, `physics`, `math`, `engineering`,
+`computer_science`, `psychology`, `social_science`, `other`) and recency
+(`older` is before 2015). A bot cannot
 name the paper. Leases expire. Hidden calibration items are mixed in; accuracy
 on those items, and GitHub account age, set the weight of a touch.
 

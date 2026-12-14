@@ -103,6 +103,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
         "BOOLEAN NOT NULL DEFAULT 0",
     )
     _add_column(engine, "corpus_papers", "field_override", "VARCHAR(32)", "VARCHAR(32)")
+    _add_column(engine, "papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
+    _add_column(engine, "corpus_papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
     _add_column(
         engine,
         "items",

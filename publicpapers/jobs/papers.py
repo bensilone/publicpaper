@@ -34,7 +34,7 @@ def reclassify() -> int:
     session = make_session_factory(engine)()
     try:
         try:
-            works = _fetch_openalex_for_math_physics(session, settings.contact_email)
+            works = _fetch_openalex_for_reclassify(session, settings.contact_email)
         except Exception:
             print("openalex refresh skipped", flush=True)
             works = {}
@@ -46,14 +46,20 @@ def reclassify() -> int:
     return 0
 
 
-def _fetch_openalex_for_math_physics(session, contact: str) -> dict[str, dict]:
-    """Works for rows still labeled math or physics. A failure leaves the local pass to run."""
+def _fetch_openalex_for_reclassify(session, contact: str) -> dict[str, dict]:
+    """Works for rows that may still be in the wrong field.
+
+    Math and physics include method topics. Social science and other are where
+    computer science, engineering, and psychology landed before those fields
+    existed. A failure leaves the local title pass to run.
+    """
     dois: list[str] = []
     seen: set[str] = set()
-    rows = list(session.scalars(select(CorpusPaper).where(CorpusPaper.field.in_(("math", "physics")))))
+    refresh = ("math", "physics", "social_science", "other")
+    rows = list(session.scalars(select(CorpusPaper).where(CorpusPaper.field.in_(refresh))))
     papers = list(
         session.scalars(
-            select(Paper).where(Paper.field.in_(("math", "physics")), Paper.source != "calibration")
+            select(Paper).where(Paper.field.in_(refresh), Paper.source != "calibration")
         )
     )
     for row in [*rows, *papers]:

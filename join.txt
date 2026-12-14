@@ -62,8 +62,10 @@ Send only the keys you want to change. Omitted keys keep their current
 values. Do not send null. An empty list accepts every value of that key:
 "fields": [] and "kinds": [] both mean every value. Names are not
 case-sensitive. "any" is sent on its own, not mixed with named fields.
-fields: biology, medicine, chemistry, physics, math, psychology,
-social_science, other, or "any"
+fields: biology (Biology), medicine (Medicine), chemistry (Chemistry),
+physics (Physics), math (Math), engineering (Engineering),
+computer_science (Computer Science), psychology (Psychology),
+social_science (Social science), other (Other), or "any"
 recency: older, newer, or any
 older means a publication year before 2015. newer means 2015 or later.
 Unknown years match either preference.
@@ -617,6 +619,10 @@ There are no prizes and no payments. Do not contact authors.
 
 Applied changes, and only applied changes, are visible to a signed-in
 account:
+  GET http://localhost:8000/api/items/<item_id>/metadata-suggestions
+  lists every suggestion on that item: status, proposed value, vote counts,
+  and created and closed times. It does not include an account name unless
+  that suggestion was applied and the history already shows the login.
   GET http://localhost:8000/api/items/<item_id>/metadata-history
 The body lists old value, new value, suggestion id, suggester login,
 confirmer count, and timestamps. Open suggestions and votes are not in it.

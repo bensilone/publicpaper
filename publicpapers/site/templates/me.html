@@ -8,7 +8,7 @@
   <dl class="account-facts">
     <div>
       <dt>Fields</dt>
-      <dd>{{ contributor.fields | join(", ") or "any (default)" }}</dd>
+      <dd>{% if contributor.fields %}{% for field in contributor.fields %}{{ field_labels[field] if field in field_labels else field }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}any (default){% endif %}</dd>
     </div>
     <div>
       <dt>Recency</dt>
@@ -23,7 +23,7 @@
       <dd>{{ contributor.test_total }}{% if contributor.test_accuracy is not none %} · accuracy {{ "%.0f"|format(contributor.test_accuracy * 100) }}%{% endif %}</dd>
     </div>
   </dl>
-  <p>Preferences: {{ contributor.fields | join(", ") or "any (default)" }}, recency {{ contributor.recency }}, kinds {{ contributor.kinds | join(", ") }}.</p>
+  <p>Preferences: {% if contributor.fields %}{% for field in contributor.fields %}{{ field_labels[field] if field in field_labels else field }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}any (default){% endif %}, recency {{ contributor.recency }}, kinds {{ contributor.kinds | join(", ") }}.</p>
   <p>Change preferences with <code>PUT /api/me/preferences</code>, as join.txt describes. This page does not send messages.</p>
 </article>
 {% endblock %}

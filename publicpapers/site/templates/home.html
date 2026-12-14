@@ -140,7 +140,7 @@
       <select id="agent-field">
         <option value="">Any field</option>
         {% for field in fields %}
-        <option value="{{ field }}">{{ field }}</option>
+        <option value="{{ field }}">{{ field_labels[field] }}</option>
         {% endfor %}
       </select>
     </label>

@@ -69,7 +69,7 @@ def test_method_topics_yield_to_the_discipline_topic():
     ) == "biology"
     assert field_from_openalex(
         _work(_topic("Physical Sciences", "Computer Science", "Computer Science Applications", "Sequence index"))
-    ) == "other"
+    ) == "computer_science"
     assert field_from_openalex(
         _work(_topic("Physical Sciences", "Computer Science", "Bioinformatics", "BAM runtime"))
     ) == "biology"

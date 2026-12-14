@@ -25,7 +25,7 @@ from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
 from publicpapers.checks.runner import run_check
 from publicpapers.config import Settings
-from publicpapers.fields import ANY, FIELDS
+from publicpapers.fields import ANY, FIELD_LABELS, FIELDS
 from publicpapers.fingerprint import fingerprint
 from publicpapers.grounding import assert_grounded
 from publicpapers.intake.fetch import (
@@ -56,6 +56,7 @@ from publicpapers.models import (
     Item,
     Lease,
     CorpusPaper,
+    MetadataSuggestion,
     Paper,
     PrivateLog,
     Submission,
@@ -522,6 +523,7 @@ def fields_with_items(session: Session) -> list[str]:
 def preferences_public(session: Session, contributor: Contributor) -> dict:
     body = contributor_public(contributor)
     body["available_fields"] = fields_with_items(session)
+    body["field_labels"] = {field: FIELD_LABELS[field] for field in FIELDS}
     return body
 
 
@@ -797,7 +799,19 @@ def _assignment_filters(contributor: Contributor, settings: Settings, *, kind: s
     ]
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
-        filters.append(Paper.field.in_(fields))
+        if kind == METADATA_CHECK_KIND:
+            # A wrong_field check is about the proposed field. People who
+            # prefer that field must be able to see it, not only people who
+            # prefer the field the paper is leaving.
+            proposed = select(MetadataSuggestion.check_item_id).where(
+                MetadataSuggestion.status == "open",
+                MetadataSuggestion.kind == "wrong_field",
+                MetadataSuggestion.proposed_value.in_(fields),
+                MetadataSuggestion.check_item_id.is_not(None),
+            )
+            filters.append(or_(Paper.field.in_(fields), Item.id.in_(proposed)))
+        else:
+            filters.append(Paper.field.in_(fields))
     kinds = _stored_kinds(contributor)
     # A metadata check is not a statistic, table, or reference. A preference
     # for those kinds must not hide it, or one open check never surfaces

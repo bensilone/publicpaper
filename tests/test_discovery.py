@@ -793,7 +793,6 @@ def test_a_second_open_question_item_loses_to_the_unique_index(client, monkeypat
 def test_duplicate_open_question_items_keep_the_oldest(client):
     from sqlalchemy import inspect, text
 
-    from publicpapers.db import _ensure_indexes
     from publicpapers.discovery import dedupe_open_question_items
     from publicpapers.models import Contributor, Lease, Paper
 
@@ -841,7 +840,9 @@ def test_duplicate_open_question_items_keep_the_oldest(client):
         assert dedupe_open_question_items(session) == 0
     finally:
         session.close()
-    _ensure_indexes(engine)
+    from publicpapers.db import ensure_open_question_index
+
+    ensure_open_question_index(engine)
     names = {row["name"] for row in inspect(engine).get_indexes("items")}
     assert "uq_open_question_extraction" in names
 
@@ -879,8 +880,41 @@ def test_a_retired_item_rejects_a_submission(client):
     assert question.json()["error"] == "item_retired"
 
 
-def test_amending_a_reproduction_label_updates_publish_state(client):
+def test_question_index_failure_does_not_stop_boot(client, monkeypatch, caplog):
+    import logging
+
+    from publicpapers import db
+    from publicpapers.db import init_db
+
+    real = db._create_open_question_index
+    calls = {"n": 0}
+
+    def slip_once(session):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("duplicate slipped in")
+        real(session)
+
+    monkeypatch.setattr(db, "_create_open_question_index", slip_once)
+    caplog.set_level(logging.WARNING, logger="publicpapers")
+    init_db(client.app.state.engine)
+    assert calls["n"] == 2
+    assert "uq_open_question_extraction deferred: RuntimeError" in caplog.text
+
+    def keep_failing(session):
+        raise RuntimeError("still duplicate")
+
+    monkeypatch.setattr(db, "_create_open_question_index", keep_failing)
+    init_db(client.app.state.engine)
+    assert "uq_open_question_extraction deferred: RuntimeError" in caplog.text
+
+
+def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
+    import logging
+
     from sqlalchemy import func
+
+    caplog.set_level(logging.INFO, logger="publicpapers")
 
     item_id, _paper = _question_item(client, doi="10.9/amend-repro")
     for index in range(AGREE_TO_QUEUE):
@@ -940,7 +974,12 @@ def test_amending_a_reproduction_label_updates_publish_state(client):
         json={"label": "reproduced"},
     )
     assert published.status_code == 200, published.text
-    assert len(client.get("/api/discoveries").json()["findings"]) == 1
+    published_rows = client.get("/api/discoveries").json()["findings"]
+    assert len(published_rows) == 1
+    finding_id = published_rows[0]["id"]
+    shown = client.get(f"/discoveries/{finding_id}")
+    assert shown.status_code == 200
+    assert CLAIM in shown.text
     session = client.app.state.Session()
     try:
         credits = session.scalar(
@@ -955,6 +994,17 @@ def test_amending_a_reproduction_label_updates_publish_state(client):
     )
     assert withdrawn.status_code == 200, withdrawn.text
     assert client.get("/api/discoveries").json()["findings"] == []
+    assert f"lead_unpublished_after_amendment lead={finding_id}" in caplog.text
+    hidden = client.get(f"/discoveries/{finding_id}")
+    assert hidden.status_code == 404
+    assert "This finding is no longer published." in hidden.text
+    assert "fraud" not in hidden.text.casefold()
+    missing = client.get(f"/api/discoveries/{finding_id}")
+    assert missing.status_code == 404
+    assert missing.json()["message"] == "This finding is no longer published."
+    assert client.get("/discoveries").status_code == 200
+    assert CLAIM not in client.get("/discoveries").text
+    assert client.get("/findings").status_code == 200
     restored = client.post(
         f"/api/submissions/{parked.json()['submission_id']}/label",
         headers=auth("aq-last"),
@@ -962,6 +1012,7 @@ def test_amending_a_reproduction_label_updates_publish_state(client):
     )
     assert restored.status_code == 200, restored.text
     assert len(client.get("/api/discoveries").json()["findings"]) == 1
+    assert client.get(f"/discoveries/{finding_id}").status_code == 200
     session = client.app.state.Session()
     try:
         from publicpapers.discovery import sync_reproduction_state

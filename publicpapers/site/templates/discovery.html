@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Discovery · PublicPapers{% endblock %}
+{% block body %}
+<article class="record">
+  {% if missing %}
+  <h1>Discoveries</h1>
+  <p>This finding is no longer published.</p>
+  {% else %}
+  <h1>{{ finding.claim }}</h1>
+  {% if finding.doi %}<p class="muted"><a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title or finding.doi }}</a></p>{% endif %}
+  {% if finding.question %}<p>{{ finding.question }}</p>{% endif %}
+  {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+  {% if finding.how_to_check %}<p>{{ finding.how_to_check }}</p>{% endif %}
+  {% if finding.contributors %}
+  <ul>
+    {% for person in finding.contributors %}
+    <li><a href="/contributors/{{ person.login | urlencode }}">{{ person.login }}</a> · {{ person.role.replace("_", " ") }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+</article>
+{% endblock %}

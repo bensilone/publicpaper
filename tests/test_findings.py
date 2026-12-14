@@ -1,5 +1,6 @@
 """Confirmed findings and the leaderboard stay free of open work."""
 
+import re
 from datetime import timedelta
 
 from publicpapers.models import Contributor, Item, Lease, Paper, Submission
@@ -171,16 +172,19 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
     finally:
         session.close()
 
-    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE, QUIET_LOGIN, "secret-model-b9", "9.99")
+    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE, QUIET_LOGIN, "secret-model-b9")
     page = client.get("/")
     findings = client.get("/findings")
     recent = client.get("/api/findings/recent")
     assert page.status_code == 200
     assert findings.status_code == 200
     assert recent.status_code == 200
+    # A timestamp such as 09.998287 contains the digits 9.99. Match the mean as its own value.
+    assert re.search(r"\b9\.99\b", "2026-12-14T23:43:09.998287+00:00") is None
     for body in (page.text, findings.text, recent.text):
         for secret in secrets:
             assert secret not in body
+        assert re.search(r"\b9\.99\b", body) is None
     assert PUBLIC_TITLE in page.text
     assert PUBLIC_QUOTE in page.text
     assert "Flagged for review" in page.text

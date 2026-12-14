@@ -407,6 +407,33 @@ def create_app(settings: Settings) -> FastAPI:
 
         return {"findings": public_findings(session)}
 
+    @app.get("/discoveries/{finding_id}", response_class=HTMLResponse)
+    def discovery_page(finding_id: str, request: Request, session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_finding
+
+        finding = public_finding(session, finding_id)
+        if finding is None:
+            return templates.TemplateResponse(
+                request,
+                "discovery.html",
+                {"missing": True, "finding": None},
+                status_code=404,
+            )
+        return templates.TemplateResponse(
+            request,
+            "discovery.html",
+            {"missing": False, "finding": finding},
+        )
+
+    @app.get("/api/discoveries/{finding_id}")
+    def api_discovery(finding_id: str, session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_finding
+
+        finding = public_finding(session, finding_id)
+        if finding is None:
+            raise ApiError(404, "not_published", "This finding is no longer published.")
+        return finding
+
     @app.get("/contributors/{name}", response_class=HTMLResponse)
     def contributor_page(name: str, request: Request, session: Session = Depends(db_session)):
         from publicpapers.models import Contributor

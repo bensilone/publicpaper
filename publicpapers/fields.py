@@ -39,7 +39,10 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir"
     ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
-    (re.compile(r"\bsocial\b"), "social_science"),
+    (re.compile(
+        r"\bsocial\b|\beducation\b|\btimss\b|\bpisa\b|\bstudents?\b|\bschools?\b|"
+        r"\bcurriculum\b|\bteachers?\b|\bclassrooms?\b|\bachievement tests?\b"
+    ), "social_science"),
 )
 _FIELD_RANK = (
     "psychology",
@@ -71,6 +74,7 @@ _OPENALEX_FIELD = {
     "mathematics": "math",
     "psychology": "psychology",
     "social sciences": "social_science",
+    "education": "social_science",
     "economics, econometrics and finance": "social_science",
     "business, management and accounting": "social_science",
     "arts and humanities": "other",
@@ -133,7 +137,13 @@ _PURE_PHYSICS_SUBFIELDS = {
 
 def _label(block: object) -> str:
     if isinstance(block, dict):
-        return str(block.get("display_name") or "").strip().casefold()
+        name = str(block.get("display_name") or "").strip().casefold()
+        if name:
+            return name
+        # OpenAlex field 33 and subfield 3304 are Education, under Social Sciences.
+        ident = str(block.get("id") or "").rstrip("/").casefold()
+        if ident.endswith("/fields/33") or ident.endswith("/subfields/3304"):
+            return "education"
     return ""
 
 
@@ -148,6 +158,10 @@ def _from_subfield(name: str) -> str | None:
         return "physics"
     if re.search(r"psycholog|psychosocial", key):
         return "psychology"
+    # Education is its own OpenAlex field. A topic name that mentions
+    # mathematics, such as mathematics education, is still education.
+    if re.search(r"\beducation\b", key):
+        return "social_science"
     if re.search(
         r"sociolog|anthropolog|archaeolog|archeolog|demograph|political science|"
         r"geography|urban studies|communication|leisure|social work|"

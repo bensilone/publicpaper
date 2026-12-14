@@ -115,7 +115,12 @@ def metadata_history(session: Session, item_id: str) -> dict:
         raise service.ApiError(404, "item_not_found", "No item has that id.") from exc
     rows = session.scalars(
         select(MetadataChange)
-        .where(MetadataChange.item_id == item.id)
+        .where(
+            or_(
+                MetadataChange.item_id == item.id,
+                and_(MetadataChange.item_id.is_(None), MetadataChange.paper_id == item.paper_id),
+            )
+        )
         .order_by(MetadataChange.applied_at)
     )
     return {
@@ -126,16 +131,98 @@ def metadata_history(session: Session, item_id: str) -> dict:
 
 def _change_public(row: MetadataChange) -> dict:
     service = _service()
-    return {
-        "suggestion_id": row.suggestion_id,
+    source = row.source or ("reclassify" if row.suggestion_id is None else "consensus")
+    body = {
+        "source": source,
         "kind": row.kind,
         "old_value": row.old_value,
         "new_value": row.new_value,
         "suggester": row.suggester_login,
         "confirmers": row.confirmer_count,
-        "suggested_at": service.as_utc(row.suggested_at).isoformat(),
         "applied_at": service.as_utc(row.applied_at).isoformat(),
     }
+    if row.suggestion_id:
+        body["suggestion_id"] = row.suggestion_id
+        body["suggested_at"] = service.as_utc(row.suggested_at).isoformat()
+    return body
+
+
+def note_reclassified_field(session: Session, paper: Paper, old: str, new: str) -> None:
+    """Record one automated field move and close a matching open suggestion.
+
+    A no-op (old == new) writes nothing. A consensus override is not passed here.
+    """
+    if paper is None or old == new:
+        return
+    service = _service()
+    now = service.utcnow()
+    session.add(
+        MetadataChange(
+            id=service.new_id(),
+            item_id=None,
+            paper_id=paper.id,
+            suggestion_id=None,
+            kind="wrong_field",
+            old_value=old,
+            new_value=new,
+            suggester_login=None,
+            confirmer_count=0,
+            suggested_at=now,
+            applied_at=now,
+            source="reclassify",
+        )
+    )
+    _close_open_field_suggestions(session, paper.id, new, now)
+
+
+def close_satisfied_field_suggestions(session: Session) -> int:
+    """Close open wrong_field suggestions whose proposed value is already the paper field.
+
+    A previous reclassify may have moved the field before this check existed.
+    A second call closes nothing.
+    """
+    service = _service()
+    now = service.utcnow()
+    rows = list(
+        session.scalars(
+            select(MetadataSuggestion).where(
+                MetadataSuggestion.kind == "wrong_field",
+                MetadataSuggestion.status == "open",
+            )
+        )
+    )
+    closed = 0
+    for row in rows:
+        # The session does not autoflush. A suggestion closed earlier in this
+        # run is still "open" in the database, but the loaded object is not.
+        if row.status != "open":
+            continue
+        paper = session.get(Paper, row.paper_id)
+        if paper is None or paper.field != (row.proposed_value or ""):
+            continue
+        _mark_reclassified(session, row, now)
+        closed += 1
+    return closed
+
+
+def _close_open_field_suggestions(session: Session, paper_id: str, new: str, now) -> None:
+    rows = session.scalars(
+        select(MetadataSuggestion).where(
+            MetadataSuggestion.paper_id == paper_id,
+            MetadataSuggestion.kind == "wrong_field",
+            MetadataSuggestion.status == "open",
+            MetadataSuggestion.proposed_value == new,
+        )
+    )
+    for row in rows:
+        _mark_reclassified(session, row, now)
+
+
+def _mark_reclassified(session: Session, row: MetadataSuggestion, now) -> None:
+    row.status = "reclassified"
+    row.resolved_at = now
+    row.reject_reason = "reclassify"
+    _retire_check(session, row, now)
 
 
 def suggest_metadata(
@@ -468,6 +555,7 @@ def _apply(session: Session, suggestion: MetadataSuggestion, confirmers: int, no
             confirmer_count=confirmers,
             suggested_at=suggestion.created_at,
             applied_at=now,
+            source="consensus",
         )
     )
     _retire_check(session, suggestion, now)

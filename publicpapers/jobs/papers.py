@@ -12,6 +12,7 @@ from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.metadata import _openalex, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import field_from_openalex, reclassify_field
+from publicpapers.suggestions import close_satisfied_field_suggestions, note_reclassified_field
 from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper, Paper
 
@@ -112,7 +113,9 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict]) -> int:
         if row_changed:
             row.field = new
         if paper_changed:
+            old = paper.field
             paper.field = new
+            note_reclassified_field(session, paper, old, new)
         changed += 1
     for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
         if paper.id in seen:
@@ -128,7 +131,9 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict]) -> int:
         new = field_from_openalex(work)
         if not new or new == paper.field:
             continue
+        old = paper.field
         paper.field = new
+        note_reclassified_field(session, paper, old, new)
         changed += 1
     return changed
 
@@ -168,7 +173,9 @@ def reclassify_stored(session, works_by_doi: dict[str, dict] | None = None) -> i
         if row_changed:
             row.field = new
         if paper_changed:
+            old = paper.field
             paper.field = new
+            note_reclassified_field(session, paper, old, new)
         changed += 1
     for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
         if paper.id in linked:
@@ -181,6 +188,9 @@ def reclassify_stored(session, works_by_doi: dict[str, dict] | None = None) -> i
         new = reclassify_field(paper.field or "", title=paper.title or "")
         if new == paper.field:
             continue
+        old = paper.field
         paper.field = new
+        note_reclassified_field(session, paper, old, new)
         changed += 1
+    changed += close_satisfied_field_suggestions(session)
     return changed

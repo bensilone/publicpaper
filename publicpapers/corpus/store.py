@@ -105,6 +105,10 @@ def accept_draft(
         sample_key=_sample_key(),
         era=era_for_year(draft.year, settings.recency_cutoff_year),
         openalex_id=draft.openalex_id,
+        topic_field_id=draft.topic_field_id,
+        topic_subfield_id=draft.topic_subfield_id,
+        topic_field=draft.topic_field,
+        topic_subfield=draft.topic_subfield,
         retracted=draft.retracted,
         enrichment_pending=bool(draft.enrichment_pending),
         content_hash=content_hash,
@@ -162,6 +166,11 @@ def merge_ids(session: Session, row: CorpusPaper, draft: CorpusDraft) -> None:
             if draft.openalex_id and not row.openalex_id:
                 row.openalex_id = draft.openalex_id
                 changed = True
+            for attr in ("topic_field_id", "topic_subfield_id", "topic_field", "topic_subfield"):
+                incoming = getattr(draft, attr)
+                if incoming and not getattr(row, attr):
+                    setattr(row, attr, incoming)
+                    changed = True
             if draft.retracted and not row.retracted:
                 row.retracted = True
                 row.status = "retracted"

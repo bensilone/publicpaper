@@ -36,7 +36,7 @@ def test_reclassify_of_a_clinical_title_is_idempotent(client):
     try:
         paper = Paper(
             id=new_id(),
-            doi="10.9/petct",
+            doi=None,
             title="PET/CT patients",
             authors=[],
             year=2020,

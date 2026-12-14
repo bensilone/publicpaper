@@ -56,7 +56,7 @@ def test_reclassify_moves_a_clinical_title_once(client):
     try:
         paper = Paper(
             id=new_id(),
-            doi="10.9/clinical-math",
+            doi=None,
             title="Clinical status before surgery",
             authors=[],
             year=2020,

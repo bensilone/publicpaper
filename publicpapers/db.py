@@ -105,6 +105,11 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "corpus_papers", "field_override", "VARCHAR(32)", "VARCHAR(32)")
     _add_column(engine, "papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
     _add_column(engine, "corpus_papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
+    for table in ("papers", "corpus_papers"):
+        _add_column(engine, table, "topic_field_id", "VARCHAR(8)", "VARCHAR(8)")
+        _add_column(engine, table, "topic_subfield_id", "VARCHAR(8)", "VARCHAR(8)")
+        _add_column(engine, table, "topic_field", "VARCHAR(80)", "VARCHAR(80)")
+        _add_column(engine, table, "topic_subfield", "VARCHAR(160)", "VARCHAR(160)")
     _add_column(
         engine,
         "items",

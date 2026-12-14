@@ -91,6 +91,7 @@ def materialize_row(
             )
             if row.field:
                 paper.field = row.field
+            _copy_topic(paper, row)
             row.status = "parsed"
             row.paper_id = paper.id
             row.updated_at = _now()
@@ -139,8 +140,18 @@ def _existing_paper(session: Session, row: CorpusPaper) -> Paper | None:
     return None
 
 
+def _copy_topic(paper: Paper, row: CorpusPaper) -> None:
+    for attr in ("topic_field_id", "topic_subfield_id", "topic_field", "topic_subfield"):
+        incoming = getattr(row, attr, None)
+        if incoming and not getattr(paper, attr, None):
+            setattr(paper, attr, incoming)
+    if row.field_source and not paper.field_source:
+        paper.field_source = row.field_source
+
+
 def _link(session: Session, row: CorpusPaper, paper: Paper | None, *, error: str | None) -> None:
     if paper is not None:
+        _copy_topic(paper, row)
         row.status = "parsed"
         row.paper_id = paper.id
         row.error = None

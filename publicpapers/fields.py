@@ -55,7 +55,9 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bmagnetic resonance\b|\bstandardized uptake\b|\bfmri\b|"
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
         r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b|"
-        r"\bhypertension\b|\bparkinson|\bretinopath|\bdiabet"
+        r"\bhypertension\b|\bparkinson|\bretinopath|\bdiabet|"
+        r"\bquality of life\b|\bhealth[- ]care\b|\bhealthcare\b|"
+        r"\badolescents?\b|\bcohort\b|\bcommunity\b"
     ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
     (re.compile(
@@ -123,7 +125,9 @@ _OPENALEX_FIELD = {
 
 _CLINICAL = re.compile(
     r"\bclinical\b|\bpatients?\b|\bhospital\b|\bsurger|\bhypertension\b|"
-    r"\bparkinson|\bretinopath|\bdiabet|\bdiagnos"
+    r"\bparkinson|\bretinopath|\bdiabet|\bdiagnos|"
+    r"\bquality of life\b|\bhealth[- ]care\b|\bhealthcare\b|"
+    r"\badolescents?\b|\bcohort\b|\bcommunity\b"
 )
 _SCHOOL = re.compile(
     r"\bstudents?\b|\bschools?\b|\btimss\b|\bpisa\b|\bcurriculum\b|"
@@ -209,31 +213,46 @@ def _label(block: object) -> str:
     return ""
 
 
+# OpenAlex field ids. Subfield ids use the same two-digit prefix (1702 is field 17).
+_FIELD_ID_BUCKET = {
+    "11": "biology",
+    "12": "other",
+    "13": "biology",
+    "14": "social_science",
+    "15": "chemistry",
+    "16": "chemistry",
+    "17": "computer_science",
+    "18": "other",
+    "19": "other",
+    "20": "social_science",
+    "21": "engineering",
+    "22": "engineering",
+    "23": "other",
+    "24": "biology",
+    "25": "chemistry",
+    "26": "math",
+    "27": "medicine",
+    "28": "biology",
+    "29": "medicine",
+    "30": "medicine",
+    "31": "physics",
+    "32": "psychology",
+    "33": "social_science",
+    "34": "biology",
+    "35": "medicine",
+    "36": "medicine",
+}
+
+
 def _bucket_from_openalex_id(ident: str) -> str | None:
     """Map OpenAlex field and subfield ids. Names still win when they are set."""
     match = re.search(r"/(fields|subfields)/(\d+)$", ident)
     if not match:
         return None
     kind, number = match.group(1), match.group(2)
-    if kind == "fields":
-        if number == "17":
-            return "computer_science"
-        if number in {"21", "22"}:
-            return "engineering"
-        if number == "32":
-            return "psychology"
-        if number == "33":
-            return "social_science"
-        return None
-    if number.startswith("17"):
-        return "computer_science"
-    if number.startswith("21") or number.startswith("22"):
-        return "engineering"
-    if number.startswith("32"):
-        return "psychology"
-    if number.startswith("33"):
-        return "social_science"
-    return None
+    if kind == "subfields" and len(number) >= 4:
+        number = number[:2]
+    return _FIELD_ID_BUCKET.get(number)
 
 
 def _from_subfield(name: str) -> str | None:
@@ -400,6 +419,82 @@ def _classify_topic(topic: dict) -> str | None:
     if levels:
         return levels
     return named or text_field
+
+
+def _id_digits(value: object) -> str:
+    text = str(value or "")
+    match = re.search(r"(\d+)$", text.strip())
+    return match.group(1) if match else ""
+
+
+def topic_ids_from_work(work: dict | None) -> dict[str, str | None]:
+    """Field and subfield ids and names from the primary topic. Empty when absent."""
+    empty = {
+        "topic_field_id": None,
+        "topic_subfield_id": None,
+        "topic_field": None,
+        "topic_subfield": None,
+    }
+    if not isinstance(work, dict):
+        return empty
+    topic = work.get("primary_topic")
+    if not isinstance(topic, dict):
+        listed = work.get("topics") or []
+        topic = listed[0] if listed and isinstance(listed[0], dict) else None
+    if not isinstance(topic, dict):
+        return empty
+    field = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+    field_id = _id_digits(field.get("id"))
+    sub_id = _id_digits(sub.get("id"))
+    field_name = str(field.get("display_name") or "").strip()[:80]
+    sub_name = str(sub.get("display_name") or "").strip()[:160]
+    return {
+        "topic_field_id": field_id or None,
+        "topic_subfield_id": sub_id or None,
+        "topic_field": field_name or None,
+        "topic_subfield": sub_name or None,
+    }
+
+
+def field_from_stored_topic(
+    *,
+    field_id: str = "",
+    subfield_id: str = "",
+    field_name: str = "",
+    subfield_name: str = "",
+    subject: str = "",
+) -> str | None:
+    """Field from ids and names already stored on the row. No network call.
+
+    A subject string counts only when it is itself an OpenAlex field or
+    subfield name. A topic display name that does not name a discipline
+    does not guess.
+    """
+    if field_id or subfield_id or field_name or subfield_name:
+        work = {
+            "primary_topic": {
+                "display_name": subfield_name or field_name or subject or "",
+                "field": {
+                    "id": f"https://openalex.org/fields/{field_id}" if field_id else "",
+                    "display_name": field_name,
+                },
+                "subfield": {
+                    "id": f"https://openalex.org/subfields/{subfield_id}" if subfield_id else "",
+                    "display_name": subfield_name,
+                },
+            }
+        }
+        mapped = field_from_openalex(work)
+        if mapped:
+            return mapped
+    label = subject.strip()
+    if not label:
+        return None
+    named = _OPENALEX_FIELD.get(label.casefold())
+    if named:
+        return named
+    return _from_subfield(label)
 
 
 def field_from_openalex(work: dict | None) -> str | None:

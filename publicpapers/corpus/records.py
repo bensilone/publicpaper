@@ -29,6 +29,10 @@ class CorpusDraft:
     n_refs: int = 0
     retracted: bool = False
     openalex_id: str | None = None
+    topic_field_id: str | None = None
+    topic_subfield_id: str | None = None
+    topic_field: str | None = None
+    topic_subfield: str | None = None
     enrichment_pending: bool = False
 
     @property

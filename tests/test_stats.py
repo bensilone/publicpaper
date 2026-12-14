@@ -134,8 +134,9 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "fraud" not in page.text.casefold()
     assert "fraud" not in dumped.casefold()
     assert body["papers_indexed"] == 0
-    assert "Papers in the pool" in page.text
-    assert "Papers opened for checking" in page.text
+    assert "Advancing research, together." in page.text
+    assert "Studies in the pool" in page.text
+    assert "Open for work" in page.text
 
 
 def test_papers_indexed_counts_the_corpus_pool(client):
@@ -161,6 +162,6 @@ def test_papers_indexed_counts_the_corpus_pool(client):
     body = client.get("/api/stats").json()
     assert body["papers_indexed"] == 1234
     page = client.get("/")
-    assert "Papers in the pool" in page.text
+    assert "Studies in the pool" in page.text
     assert "1,234" in page.text
-    assert page.text.index("Papers in the pool") < page.text.index("Papers opened for checking")
+    assert page.text.index("Studies in the pool") < page.text.index("Open for work")

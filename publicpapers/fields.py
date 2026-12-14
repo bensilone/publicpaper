@@ -54,7 +54,8 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bradiolog|\bnuclear medicine\b|\bpositron|\bcomputed tomography\b|"
         r"\bmagnetic resonance\b|\bstandardized uptake\b|\bfmri\b|"
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
-        r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b"
+        r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b|"
+        r"\bhypertension\b|\bparkinson|\bretinopath|\bdiabet"
     ), "medicine"),
     (re.compile(r"\bchem"), "chemistry"),
     (re.compile(
@@ -120,6 +121,16 @@ _OPENALEX_FIELD = {
 }
 
 
+_CLINICAL = re.compile(
+    r"\bclinical\b|\bpatients?\b|\bhospital\b|\bsurger|\bhypertension\b|"
+    r"\bparkinson|\bretinopath|\bdiabet|\bdiagnos"
+)
+_SCHOOL = re.compile(
+    r"\bstudents?\b|\bschools?\b|\btimss\b|\bpisa\b|\bcurriculum\b|"
+    r"\bteachers?\b|\bclassrooms?\b|\bachievement tests?\b"
+)
+
+
 def field_from_text(blob: str) -> str | None:
     """Life, health, and social wording. Title words never assign math or physics.
 
@@ -131,10 +142,14 @@ def field_from_text(blob: str) -> str | None:
         text = text.replace("biograph", " ")
     hits = {field for pattern, field in _TEXT_RULES if pattern.search(text)}
     # fMRI and other imaging words are medicine, but they do not outrank
-    # psychology. Clinical care, patients, and hospital do.
+    # psychology. Disease, diagnosis, patients, and hospital do.
     if "psychology" in hits and "medicine" in hits:
-        if re.search(r"\bclinical\b|\bpatients?\b|\bhospital\b|\bsurger", text) is None:
+        if _CLINICAL.search(text) is None:
             hits.discard("medicine")
+    # "Educational psychology" is psychology. School, students, and tests are not.
+    if "psychology" in hits and "social_science" in hits:
+        if re.search(r"psycholog", text) and _SCHOOL.search(text) is None:
+            hits.discard("social_science")
     for field in _FIELD_RANK:
         if field in hits:
             return field
@@ -415,11 +430,14 @@ def field_from_openalex(work: dict | None) -> str | None:
 def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:
     """Field for a stored paper from the text we still have.
 
-    A second call returns the same field. Text that does not name a discipline
-    leaves the stored field, except a physics or math label that came from
-    the words "physical" or "mathematical" and nothing stronger.
+    A second call returns the same field. Title and subject are the text.
+    The journal is ignored: venue names such as Sensors and Education are not
+    the paper's field. Text that does not name a discipline leaves the stored
+    field, except a physics or math label that came from the words "physical"
+    or "mathematical" and nothing stronger.
     """
-    blob = " ".join(part for part in (subject, title, journal) if part)
+    del journal
+    blob = " ".join(part for part in (subject, title) if part)
     mapped = field_from_text(blob)
     if mapped:
         return mapped

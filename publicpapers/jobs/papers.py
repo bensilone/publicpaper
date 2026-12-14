@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from publicpapers.checks.references import norm_doi
 from publicpapers.config import get_settings
@@ -26,14 +26,19 @@ _OPENALEX_SOURCE = "openalex"
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Maintain stored papers")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("reclassify")
+    reclassify_parser = sub.add_parser("reclassify")
+    reclassify_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the field transitions without writing them.",
+    )
     args = parser.parse_args(argv)
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
-    return reclassify()
+    return reclassify(dry_run=bool(args.dry_run))
 
 
-def reclassify() -> int:
+def reclassify(*, dry_run: bool = False) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -46,7 +51,10 @@ def reclassify() -> int:
             works = {}
         moves: list[tuple[str, str, str]] = []
         changed = reclassify_stored(session, works, moves)
-        session.commit()
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
     finally:
         session.close()
     print(f"changed {changed} fields", flush=True)
@@ -54,20 +62,39 @@ def reclassify() -> int:
     return 0
 
 
-def _fetch_openalex_for_reclassify(session, contact: str) -> dict[str, dict]:
-    """Works for rows that may still be in the wrong field.
+def _needs_openalex(row) -> bool:
+    """True when this pass should load the live topic for the row.
 
-    Math and physics include method topics. Social science and other are where
-    computer science, engineering, and psychology landed before those fields
-    existed. A failure leaves the local title pass to run.
+    The refresh fields are the buckets a topic often corrects. Any other row
+    that already has an OpenAlex id, and has not been locked to that topic,
+    is loaded once so title keywords cannot replace the topic first.
+    """
+    if (row.field or "") in _REFRESH_FIELDS:
+        return True
+    return bool(row.openalex_id) and row.field_source != _OPENALEX_SOURCE
+
+
+def _openalex_clause(model):
+    return or_(
+        model.field.in_(_REFRESH_FIELDS),
+        and_(
+            model.openalex_id.is_not(None),
+            or_(model.field_source.is_(None), model.field_source != _OPENALEX_SOURCE),
+        ),
+    )
+
+
+def _fetch_openalex_for_reclassify(session, contact: str) -> dict[str, dict]:
+    """Works for rows whose topic may still disagree with the stored field.
+
+    A failure leaves rows that already have an OpenAlex id untouched by keywords.
     """
     dois: list[str] = []
     seen: set[str] = set()
-    refresh = _REFRESH_FIELDS
-    rows = list(session.scalars(select(CorpusPaper).where(CorpusPaper.field.in_(refresh))))
+    rows = list(session.scalars(select(CorpusPaper).where(_openalex_clause(CorpusPaper))))
     papers = list(
         session.scalars(
-            select(Paper).where(Paper.field.in_(refresh), Paper.source != "calibration")
+            select(Paper).where(_openalex_clause(Paper), Paper.source != "calibration")
         )
     )
     for row in [*rows, *papers]:
@@ -111,6 +138,25 @@ def _print_field_changes(moves: list[tuple[str, str, str]]) -> None:
     for (old, new), count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         sample = " ".join(grouped[(old, new)])
         print(f"  {old} -> {new} {count} {sample}".rstrip(), flush=True)
+
+
+def _has_openalex_id(row) -> bool:
+    return row is not None and bool(row.openalex_id)
+
+
+def _stamped_field(row, paper) -> str | None:
+    """Field already assigned from an OpenAlex topic, if either row says so."""
+    if row is not None and row.field_source == _OPENALEX_SOURCE:
+        return row.field or ""
+    if paper is not None and paper.field_source == _OPENALEX_SOURCE:
+        return paper.field or ""
+    return None
+
+
+def _known_openalex(row, paper) -> bool:
+    if _stamped_field(row, paper) is not None:
+        return True
+    return _has_openalex_id(row) or _has_openalex_id(paper)
 
 
 def _mark_openalex(row) -> None:
@@ -218,7 +264,7 @@ def reclassify_stored(
     """
     changed = apply_topic_fields(session, works_by_doi or {}, moves)
     linked: set[str] = set()
-    openalex_by_doi: dict[str, str] = {}
+    openalex_dois: set[str] = set()
     for row in session.scalars(select(CorpusPaper)):
         doi = norm_doi(row.doi or "")
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
@@ -228,12 +274,17 @@ def reclassify_stored(
         if locked:
             changed += _apply_override(row, paper, locked, moves, doi)
             continue
-        if row.field_source == _OPENALEX_SOURCE or (paper is not None and paper.field_source == _OPENALEX_SOURCE):
-            target = row.field if row.field_source == _OPENALEX_SOURCE else paper.field
+        if _known_openalex(row, paper):
+            # Title and journal keywords must not replace an OpenAlex topic.
+            # A row that only has an OpenAlex id keeps its field until a live
+            # topic in this pass assigns one. That assignment already ran.
+            target = _stamped_field(row, paper)
+            if doi:
+                openalex_dois.add(doi)
+            if target is None:
+                continue
             _mark_openalex(row)
             _mark_openalex(paper)
-            if doi:
-                openalex_by_doi[doi] = target
             moved = False
             if row.field != target:
                 old = row.field or ""
@@ -252,7 +303,6 @@ def reclassify_stored(
         new = reclassify_field(
             row.field or "",
             title=row.title or "",
-            journal=row.journal or "",
             subject=row.subject or "",
         )
         old_row = row.field or ""
@@ -277,16 +327,7 @@ def reclassify_stored(
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
-        if paper.field_source == _OPENALEX_SOURCE or doi in openalex_by_doi:
-            target = paper.field if paper.field_source == _OPENALEX_SOURCE else openalex_by_doi[doi]
-            old = paper.field or ""
-            _mark_openalex(paper)
-            if old == target:
-                continue
-            paper.field = target
-            note_reclassified_field(session, paper, old, target)
-            _remember(moves, doi, old, target)
-            changed += 1
+        if paper.field_source == _OPENALEX_SOURCE or paper.openalex_id or doi in openalex_dois:
             continue
         new = reclassify_field(paper.field or "", title=paper.title or "")
         if new == paper.field:

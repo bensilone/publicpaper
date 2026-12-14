@@ -57,6 +57,78 @@ def unit_text(kind: str, body: str) -> str:
     )
 
 
+_FRONT = re.compile(
+    r"\b(references|bibliography|acknowledg|funding|author information|author contributions|"
+    r"competing interests|conflict of interest|disclosure)\b",
+    re.I,
+)
+_CITE = re.compile(r"\b(et al\.?|doi[:\s]|vol\.|pp\.|pmid)\b|\(\d{4}[a-z]?\)", re.I)
+_FIGURE = re.compile(r"^\s*(figure|fig\.|table)\s+\d+\b", re.I)
+_PREFER = re.compile(r"\b(results|discussion|limitations|future work|conclusions?)\b", re.I)
+_MIN_PASSAGE = 400
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text or "") if part.strip()]
+
+
+def _citation_sentence(sentence: str) -> bool:
+    if _CITE.search(sentence):
+        return True
+    if re.match(r"^[A-Z][A-Za-z'’-]+,\s+[A-Z]", sentence) and re.search(r"\b(19|20)\d{2}\b", sentence):
+        return True
+    return False
+
+
+def passage_is_unusable(text: str) -> bool:
+    """A bibliography entry, front matter, or a fragment too short to question."""
+    prose = " ".join((text or "").split())
+    if len(prose) < _MIN_PASSAGE:
+        return True
+    head = prose[:120]
+    if _FRONT.search(head) or _FIGURE.match(prose):
+        return True
+    sentences = _sentences(prose)
+    return not any(len(sentence) >= 40 and not _citation_sentence(sentence) for sentence in sentences)
+
+
+def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
+    """Prose from results, discussion, limitations, future work, or conclusions.
+
+    References, bibliography, acknowledgements, funding, author notes, and
+    figure-only fragments are left out.
+    """
+    preferred: list[str] = []
+    other: list[str] = []
+    for kind, text in parts:
+        blob = " ".join((text or "").split())
+        if not blob or kind == "reference" or _FRONT.search(blob[:160]) or _FIGURE.match(blob):
+            continue
+        bucket = preferred if _PREFER.search(blob) else other
+        for sentence in _sentences(blob):
+            if len(sentence) < 40 or _citation_sentence(sentence):
+                continue
+            bucket.append(sentence)
+    chosen = preferred or other
+    if not chosen:
+        return None
+    passage = ""
+    for sentence in chosen:
+        passage = f"{passage} {sentence}".strip()
+        if len(passage) >= _MIN_PASSAGE:
+            break
+    if passage_is_unusable(passage):
+        return None
+    return passage
+
+
+def passage_from_item(text: str) -> str:
+    marker = "Passage:"
+    if marker in (text or ""):
+        return text.split(marker, 1)[1].strip()
+    return ""
+
+
 def question_item_text(passage: str) -> str:
     return unit_text(
         "question_extraction",
@@ -100,6 +172,38 @@ def reproduction_item_text(lead: Lead, question: OpenQuestion) -> str:
 def _field_line(text: str, name: str) -> str:
     match = re.search(rf"^{re.escape(name)}: (.+)$", text or "", re.M)
     return match.group(1).strip() if match else ""
+
+
+def retire_reference_question_items(session: Session) -> int:
+    """Retire open question units whose passage is a reference entry. A second run changes nothing."""
+    rows = list(
+        session.scalars(
+            select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))
+        )
+    )
+    retired = 0
+    now = _now()
+    for item in rows:
+        if not passage_is_unusable(passage_from_item(item.text)):
+            continue
+        item.retired_at = now
+        retired += 1
+        session.flush()
+        paper = session.get(Paper, item.paper_id)
+        if paper is None:
+            continue
+        parts = list(
+            session.execute(
+                select(Item.kind, Item.text).where(
+                    Item.paper_id == paper.id,
+                    Item.kind.in_(("statistic", "table", "reference", "code_consistency")),
+                )
+            ).all()
+        )
+        passage = select_question_passage([(kind, text) for kind, text in parts])
+        if passage:
+            ensure_question_item(session, paper, passage)
+    return retired
 
 
 def ensure_question_item(session: Session, paper: Paper, passage: str) -> Item:
@@ -186,11 +290,9 @@ def _ensure_reproduction_item(session: Session, lead: Lead, question: OpenQuesti
 
 def normalize_discovery(kind: str, extraction: dict) -> dict:
     if kind == "question_extraction":
-        questions = extraction.get("questions")
-        if questions is None:
-            questions = []
-        if not isinstance(questions, list) or len(questions) > 3:
+        if "questions" not in extraction or not isinstance(extraction.get("questions"), list) or len(extraction.get("questions")) > 3:
             raise ExtractionError("bad_questions", "questions must be a list of at most 3.")
+        questions = extraction["questions"]
         cleaned = []
         for row in questions:
             if not isinstance(row, dict):
@@ -443,15 +545,17 @@ def _apply_reproduction(session: Session, item: Item, contributor: Contributor, 
             target_id=lead.id,
             summary="Did not reproduce a lead",
         )
-    labels = list(
-        session.scalars(
-            select(Submission.server_label).where(
+    from publicpapers.service import effective_label
+
+    labels = [
+        effective_label(row)
+        for row in session.scalars(
+            select(Submission).where(
                 Submission.item_id == item.id,
                 Submission.voided_at.is_(None),
             )
         )
-    )
-    # The submission being applied is already stored.
+    ]
     failed = labels.count("failed_to_reproduce")
     reproduced = labels.count("reproduced")
     if failed >= FAIL_TO_RETIRE:
@@ -479,15 +583,18 @@ def _publish(session: Session, lead: Lead, item: Item) -> None:
     lead.status = "public"
     lead.public_at = _now()
     item.retired_at = _now()
-    reproducers = list(
-        session.scalars(
+    from publicpapers.service import effective_label
+
+    reproducers = [
+        row
+        for row in session.scalars(
             select(Submission).where(
                 Submission.item_id == item.id,
                 Submission.voided_at.is_(None),
-                Submission.server_label == "reproduced",
             )
         )
-    )
+        if effective_label(row) == "reproduced"
+    ]
     for submission in reproducers:
         append_contribution(
             session,

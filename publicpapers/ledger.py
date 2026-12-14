@@ -250,10 +250,25 @@ def public_profile(session: Session, contributor_id: str) -> dict:
     checks = []
     seen_findings: set[str] = set()
     seen_checks: set[str] = set()
+    lead_ids = [row.target_id for row in public if row.target_type in {"lead", "finding"}]
+    check_ids = [row.target_id for row in public if row.target_type == "check"]
+    leads = {
+        row.id: row
+        for row in session.scalars(select(Lead).where(Lead.id.in_(lead_ids or ["none"])))
+    }
+    items = {
+        row.id: row
+        for row in session.scalars(select(Item).where(Item.id.in_(check_ids or ["none"])))
+    }
+    paper_ids = {item.paper_id for item in items.values()}
+    papers = {
+        row.id: row
+        for row in session.scalars(select(Paper).where(Paper.id.in_(paper_ids or ["none"])))
+    }
     for row in public:
         counts[row.role] = counts.get(row.role, 0) + 1
         if row.target_type in {"lead", "finding"} and row.target_id not in seen_findings:
-            lead = session.get(Lead, row.target_id)
+            lead = leads.get(row.target_id)
             if lead is not None and lead.status == "public":
                 seen_findings.add(row.target_id)
                 findings.append(
@@ -264,8 +279,8 @@ def public_profile(session: Session, contributor_id: str) -> dict:
                     }
                 )
         if row.target_type == "check" and row.target_id not in seen_checks:
-            item = session.get(Item, row.target_id)
-            paper = session.get(Paper, item.paper_id) if item is not None else None
+            item = items.get(row.target_id)
+            paper = papers.get(item.paper_id) if item is not None else None
             if item is not None and paper is not None and paper.doi:
                 seen_checks.add(row.target_id)
                 checks.append(
@@ -276,4 +291,16 @@ def public_profile(session: Session, contributor_id: str) -> dict:
                         "label": item.confirmed_label,
                     }
                 )
-    return {"counts": counts, "findings": findings, "checks": checks}
+    discovery_roles = {
+        "raised_question",
+        "proposed_lead",
+        "reproduced",
+        "extended",
+        "challenged",
+    }
+    return {
+        "counts": counts,
+        "findings": findings,
+        "checks": checks,
+        "discovery_contributions": sum(counts[role] for role in discovery_roles),
+    }

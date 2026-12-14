@@ -46,8 +46,12 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
         from publicpapers.ledger import backfill_confirmed_checks
 
         written = backfill_confirmed_checks(session)
+        from publicpapers.discovery import retire_reference_question_items
+
+        retired = retire_reference_question_items(session)
         session.commit()
         logger.info("confirmed_check backfill rows=%s", written)
+        logger.info("retired_reference_question_items count=%s", retired)
     finally:
         session.close()
 
@@ -154,6 +158,8 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
+    "CREATE INDEX IF NOT EXISTS ix_contributions_contributor_role ON contributions (contributor_id, role)",
+    "CREATE INDEX IF NOT EXISTS ix_leads_proposer_status ON leads (proposer_id, status)",
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_contributions_credit
     ON contributions (contributor_id, role, target_type, target_id)

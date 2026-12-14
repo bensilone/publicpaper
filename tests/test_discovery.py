@@ -528,6 +528,176 @@ def test_backfill_is_idempotent_and_logged(client, caplog):
     assert "confirmed_check backfill rows=0" in caplog.text
 
 
+def test_question_list_must_be_explicit_and_an_empty_list_needs_not_applicable(client):
+    item_id, _paper = _question_item(client, doi="10.9/empty-q")
+    make_user(client, "empty-q")
+    missing = lease_and_submit(
+        client,
+        "empty-q",
+        item_id,
+        {"check": "question_extraction"},
+        PASSAGE,
+        label="not_applicable",
+    )
+    assert missing.status_code == 422
+    assert missing.json()["error"] == "bad_questions"
+    labeled = lease_and_submit(
+        client,
+        "empty-q",
+        item_id,
+        {"check": "question_extraction", "questions": []},
+        PASSAGE,
+        label="consistent",
+    )
+    assert labeled.status_code == 422
+    assert labeled.json()["error"] == "bad_label"
+    assert "not_applicable" in labeled.json()["message"]
+    accepted = lease_and_submit(
+        client,
+        "empty-q",
+        item_id,
+        {"check": "question_extraction", "questions": []},
+        PASSAGE,
+        label="not_applicable",
+    )
+    assert accepted.status_code == 200, accepted.text
+    body = accepted.json()
+    assert body["submitted_label"] == "not_applicable"
+    assert body["effective_label"] == "not_applicable"
+    amended = client.post(
+        f"/api/submissions/{body['submission_id']}/label",
+        headers=auth("empty-q"),
+        json={"label": "consistent"},
+    )
+    assert amended.status_code == 200, amended.text
+    posted = amended.json()
+    assert posted["submitted_label"] == "not_applicable"
+    assert posted["effective_label"] == "consistent"
+    assert list(posted["label_amendments"][0]) == ["label", "at", "source"]
+    fetched = client.get(f"/api/submissions/{body['submission_id']}", headers=auth("empty-q"))
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["label_amendments"] == posted["label_amendments"]
+    assert fetched.json()["effective_label"] == "consistent"
+    assert fetched.json()["submitted_label"] == "not_applicable"
+
+
+def test_discovery_kinds_are_not_a_preference_and_the_share_is_about_thirty_percent(client):
+    import random
+
+    make_user(client, "share-user")
+    refused = client.put(
+        "/api/me/preferences",
+        headers=auth("share-user"),
+        json={"kinds": ["statistic", "discovery"]},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"] == "not_selectable_kind"
+    add_paper(client, doi="10.9/share", field="biology", texts=[("statistic", PASSAGE)])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Paper
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/share"))
+        prose = "Results. " + ("The treated group improved after adjustment for age. " * 12)
+        ensure_question_item(session, paper, prose)
+        session.commit()
+    finally:
+        session.close()
+    client.app.state.settings.discovery_rate = 0.30
+    client.app.state.settings.corpus_open_rate = 0
+    client.app.state.settings.test_item_rate = 0
+    random.seed(12345)
+    discovery = 0
+    pulls = 400
+    for index in range(pulls):
+        name = f"share{index}"
+        make_user(client, name)
+        response = client.post("/api/assignments", headers=auth(name), json={})
+        assert response.status_code == 200, response.text
+        if response.json()["item"]["kind"] in {"question_extraction", "discovery", "reproduction"}:
+            discovery += 1
+        client.post(
+            f"/api/assignments/{response.json()['lease_id']}/release",
+            headers=auth(name),
+            json={},
+        )
+    share = discovery / pulls
+    assert 0.22 <= share <= 0.38, share
+
+
+def test_question_passages_skip_references_and_old_ones_are_retired(client, caplog):
+    import logging
+
+    from publicpapers.discovery import retire_reference_question_items, select_question_passage
+    from publicpapers.models import Paper
+
+    references = (
+        "References Smith J, et al. A cited paper. Nature. 2020;12:1-8. doi:10.1000/cited. "
+        "Jones A, et al. Another cited paper. Science. 2019;8:20-30."
+    )
+    results = "Results. " + (
+        "The treated group improved on the primary measure after adjustment for age and site. " * 8
+    )
+    chosen = select_question_passage([("reference", references), ("statistic", results)])
+    assert chosen is not None
+    assert "doi:" not in chosen.casefold()
+    assert "improved" in chosen
+    assert len(chosen) >= 400
+    add_paper(
+        client,
+        doi="10.9/passages",
+        field="biology",
+        texts=[("reference", references), ("statistic", results)],
+    )
+    session = client.app.state.Session()
+    try:
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/passages"))
+        bad = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=20,
+            text="Passage: " + references,
+            is_hidden_test=False,
+        )
+        session.add(bad)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        assert retire_reference_question_items(session) == 1
+        session.commit()
+        assert retire_reference_question_items(session) == 0
+        stored = session.get(Item, bad.id)
+        assert stored.retired_at is not None
+        replacement = session.scalar(
+            select(Item).where(Item.paper_id == paper.id, Item.kind == "question_extraction", Item.retired_at.is_(None))
+        )
+        assert replacement is not None
+        assert "improved" in replacement.text
+    finally:
+        session.close()
+
+
+def test_discovery_work_is_not_an_items_checked_count(client):
+    item_id, _paper = _question_item(client, doi="10.9/not-checked")
+    make_user(client, "counter")
+    before = client.get("/api/stats").json()["items_checked"]
+    assert (
+        lease_and_submit(
+            client,
+            "counter",
+            item_id,
+            {"check": "question_extraction", "questions": []},
+            PASSAGE,
+            label="not_applicable",
+        ).status_code
+        == 200
+    )
+    after = client.get("/api/stats").json()["items_checked"]
+    assert after == before
+    me = client.get("/api/me", headers=auth("counter")).json()
+    assert me["discovery_contributions"] == 1
+
+
 def test_new_pages_do_not_use_forbidden_words():
     banned = ("fraud", "prize", "payment", "reward")
     roots = [

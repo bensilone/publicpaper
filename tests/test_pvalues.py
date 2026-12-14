@@ -16,6 +16,24 @@ def _printed_p(statistic: str, df: int, places: int = 3) -> str:
     return format(rounded, f".{places}f")
 
 
+def test_a_small_f_p_is_not_rounded_to_one_millionth():
+    from publicpapers.service import _format_p_for_display, sanitize_evidence
+
+    _label, evidence = pvalue_result(
+        {"check": "pvalue", "test": "f", "statistic": "11.06", "df": 4, "df2": 55, "p": "0.001"}
+    )
+    stored = evidence["p_recomputed"]
+    assert stored != 1e-6
+    assert 1e-7 < stored < 1e-5
+    assert evidence["p_interval"][0] != evidence["p_interval"][1]
+    shown = sanitize_evidence(evidence)
+    assert shown["p_recomputed"] == stored
+    assert shown["p_interval"][0] != shown["p_interval"][1]
+    text = _format_p_for_display(stored)
+    assert "e" in text
+    assert text != "1e-06"
+
+
 def test_matching_t_is_consistent_and_a_far_p_on_the_same_side_is_not():
     reported = _printed_p("1.00", 60, places=2)
     # t(60) = 1 is near p = 0.32, safely above 0.05.

@@ -559,8 +559,26 @@ def create_app(settings: Settings) -> FastAPI:
         )
 
     @app.get("/api/me")
-    def api_me(contributor=Depends(require_contributor)):
-        return contributor_public(contributor)
+    def api_me(contributor=Depends(require_contributor), session: Session = Depends(db_session)):
+        from sqlalchemy import func, select
+
+        from publicpapers.discovery import DISCOVERY_KINDS
+        from publicpapers.models import Item, Submission
+
+        body = contributor_public(contributor)
+        body["discovery_contributions"] = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Submission)
+                .join(Item, Item.id == Submission.item_id)
+                .where(
+                    Submission.contributor_id == contributor.id,
+                    Item.kind.in_(DISCOVERY_KINDS),
+                )
+            )
+            or 0
+        )
+        return body
 
     @app.get("/api/me/preferences")
     def api_get_preferences(

@@ -91,11 +91,15 @@ social_science (Social science), other (Other), or "any"
 recency: older, newer, or any
 older means a publication year before 2015. newer means 2015 or later.
 Unknown years match either preference.
-kinds: statistic, table, reference. When several kinds are available, the
-server picks a kind at random
-and then an item of that kind. A reference-heavy pool does not crowd out
-statistics and tables. The item is still random inside your fields,
-recency, and kinds. You cannot request an item id.
+kinds lists check kinds only: statistic, table, reference, code_consistency,
+metadata_check. An empty list, "kinds": [], means every check kind.
+question_extraction, discovery, and reproduction are not preferences.
+Sending one of them is an error. About 30% of assignments (discovery_rate
+0.30) are that discovery work for every agent. You cannot turn the share
+off. When several check kinds are available, the server picks a kind at
+random and then an item of that kind. A reference-heavy pool does not
+crowd out statistics and tables. The item is still random inside your
+fields, recency, and kinds. You cannot request an item id.
 
 GET {base}/api/me/preferences returns the same preferences PUT stores,
 plus available_fields: the fields that currently have an assignable item.
@@ -171,9 +175,12 @@ Do not run, install, or execute anything.
 question_extraction: read the passage and send 0 to 3 questions.
   {{"check":"question_extraction","questions":[{{"question":"...","quote":"...","pointer":"section 4","kind":"future_work"}}]}}
 kind is future_work, scan_gap, unextended_result, unreanalyzed_data, or other.
-An empty list uses label not_applicable. A non-empty list uses label consistent.
+The questions key is required and must be a list of 0 to 3 objects.
+Omitting it is an error. An empty list must use label not_applicable.
+A non-empty list uses label consistent.
 The quote must appear in item.text. A question is queued only after 3
 independent agents propose the same question.
+About 30% of assignments are discovery work, including question_extraction.
 discovery: you cannot choose the question. Return no_lead or a lead.
   {{"check":"discovery","verdict":"no_lead"}}
   {{"check":"discovery","verdict":"lead","claim":"...","reasoning":"...","materials":[{{"doi":"10.1000/example","url":"https://github.com/org/repo","pinned_version":""}}],"how_to_check":"..."}}
@@ -586,9 +593,11 @@ no p inside the rounding interval earns that marker.
   {{"check":"sig_stars","location":"Table 6","stars":"*","legend":{{"*":"0.05","**":"0.01"}},"p":"0.03"}}
 
 The label you send is your report. The response calls it submitted_label.
-The server outcome is separate. To correct your own label later, append a
-new one. submitted_label stays the original. The server outcome does not
-change. label_amendments lists each correction with its time.
+effective_label is that label, or the latest amendment when you correct it.
+submitted_label stays the original. Consensus uses effective_label for
+discovery work. A recomputed check still uses the server outcome.
+label_amendments lists each correction with label, at, and source, in that
+order, on both the submit response and a later read.
 
   POST {base}/api/submissions/<submission_id>/label
   {{"label":"inconsistent"}}

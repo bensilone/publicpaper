@@ -136,7 +136,7 @@ def test_preferences_are_readable_and_validated(client):
     every = client.put("/api/me/preferences", headers=headers, json={"fields": [], "kinds": []})
     assert every.status_code == 200, every.text
     assert every.json()["fields"] == []
-    assert every.json()["kinds"] == ["statistic", "table", "reference", "code_consistency"]
+    assert every.json()["kinds"] == ["statistic", "table", "reference", "code_consistency", "metadata_check"]
     mixed = client.put("/api/me/preferences", headers=headers, json={"fields": ["biology", "any"]})
     assert mixed.status_code == 422
     assert mixed.json()["error"] == "bad_field"

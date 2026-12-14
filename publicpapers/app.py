@@ -387,6 +387,10 @@ def create_app(settings: Settings) -> FastAPI:
             {"rows": leaderboard_rows(session, since=since), "window": name},
         )
 
+    @app.get("/how-it-works", response_class=HTMLResponse)
+    def how_it_works(request: Request):
+        return templates.TemplateResponse(request, "how.html", {})
+
     @app.get("/lookup", response_class=HTMLResponse)
     def lookup(request: Request, doi: str = "", session: Session = Depends(db_session)):
         if not doi.strip():

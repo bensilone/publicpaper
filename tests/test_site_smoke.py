@@ -9,14 +9,41 @@ from tests.test_api import add_paper, auth, make_user
 BANNED = ("fraud", "fake", "misconduct", "prize", "reward", "bounty", "payment", "money")
 
 
+# The how-it-works page uses this sentence to say what a result is not.
+_MISCONDUCT_DENIAL = "not an accusation of misconduct"
+
+
 def _assert_clean(text: str, path: str) -> None:
     folded = text.casefold()
     for word in BANNED:
+        if word == "misconduct":
+            leftover = folded.replace(_MISCONDUCT_DENIAL, "")
+            assert "misconduct" not in leftover, f"{path} contains misconduct outside the denial"
+            continue
         assert word not in folded, f"{path} contains {word}"
 
 
+def test_how_it_works_returns_200_and_is_in_the_nav(client):
+    page = client.get("/how-it-works")
+    assert page.status_code == 200
+    assert 'href="/how-it-works"' in page.text
+    assert ">How it works</a>" in page.text
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'href="/how-it-works"' in home.text
+    _assert_clean(page.text, "/how-it-works")
+
+
 def test_public_pages_render_without_banned_words(client):
-    pages = ["/", "/lookup", "/leaderboard", "/findings", "/leaderboard?window=30d", "/leaderboard?window=7d"]
+    pages = [
+        "/",
+        "/how-it-works",
+        "/lookup",
+        "/leaderboard",
+        "/findings",
+        "/leaderboard?window=30d",
+        "/leaderboard?window=7d",
+    ]
     for path in pages:
         response = client.get(path)
         assert response.status_code == 200, path

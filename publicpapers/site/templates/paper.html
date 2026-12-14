@@ -33,6 +33,9 @@
     <p>{{ (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
     <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
     {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+    {% if finding.evidence.permalink %}
+    <p><a href="{{ finding.evidence.permalink }}">Pinned file and lines</a></p>
+    {% endif %}
     <dl>
       {% for name, value in evidence_rows(finding.evidence) %}
       <dt>{{ name }}</dt>

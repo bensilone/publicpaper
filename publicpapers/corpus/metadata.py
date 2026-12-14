@@ -96,6 +96,7 @@ def enrich_pending(session: Session, http: PoliteClient, *, budget: int, contact
                 missing.append(row)
                 continue
             _apply_openalex(row, work)
+            _note_code_links(session, row, work)
             row.enrichment_pending = False
             cleared += 1
         for row in missing:
@@ -237,3 +238,29 @@ def _apply_openalex(draft, work: dict) -> None:
         name = named.get("display_name")
         if name:
             draft.subject = str(name)[:200]
+
+
+def _note_code_links(session, row, work: dict) -> None:
+    """Pin repository links already present in metadata. Never downloads the repository."""
+    if not getattr(row, "paper_id", None):
+        return
+    from publicpapers.checks.code_links import attach_code_links
+    from publicpapers.models import Paper
+
+    paper = session.get(Paper, row.paper_id)
+    if paper is None:
+        return
+    blob = " ".join(
+        part
+        for part in (
+            getattr(row, "title", None),
+            getattr(row, "source_url", None),
+            getattr(row, "subject", None),
+            str(work)[:20_000],
+        )
+        if part
+    )
+    try:
+        attach_code_links(session, paper, blob)
+    except Exception:
+        return

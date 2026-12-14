@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -114,6 +115,26 @@ class Item(Base):
     needs_text_repair: Mapped[bool] = mapped_column(Boolean, default=False)
     # The other item or paper id, after a duplicate suggestion is applied.
     duplicate_of: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class CodeLink(Base):
+    """A public code or data repository linked from a paper.
+
+    The row stores the URL and, when the public API answered, the version
+    pinned at detection time. It does not store repository contents.
+    """
+
+    __tablename__ = "code_links"
+    __table_args__ = (UniqueConstraint("paper_id", "url", name="uq_code_links_paper_url"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    host: Mapped[str] = mapped_column(String(32))
+    url: Mapped[str] = mapped_column(Text)
+    pinned_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="unresolved")
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class Lease(Base):

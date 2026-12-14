@@ -48,6 +48,7 @@ def ingest_xml(
         existing = session.scalar(select(Paper).where(Paper.doi == doi))
     if existing is not None:
         if existing.content_hash == digest:
+            _record_code_links(session, existing, xml)
             return existing
         raise VersionFixed()
     topic = topic_ids_from_work(openalex if isinstance(openalex, dict) else None)
@@ -98,4 +99,15 @@ def ingest_xml(
             )
         )
     session.flush()
+    _record_code_links(session, paper, xml)
     return paper
+
+
+def _record_code_links(session: Session, paper: Paper, xml: bytes) -> None:
+    """Best-effort. A metadata host that does not answer leaves the link unresolved."""
+    from publicpapers.checks.code_links import attach_code_links
+
+    try:
+        attach_code_links(session, paper, xml.decode("utf-8", "replace")[:1_000_000])
+    except Exception:
+        return

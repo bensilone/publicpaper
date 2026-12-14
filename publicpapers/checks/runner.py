@@ -25,6 +25,7 @@ _CHECKS = {
     "regression_row",
     "ratio_ci",
     "sig_stars",
+    "code_consistency",
     "not_applicable",
     "none",
 }
@@ -41,6 +42,8 @@ def infer_check(extraction: dict, item_kind: str | None = None) -> str:
     if isinstance(named, str) and named.strip().lower() in _CHECKS:
         kind = named.strip().lower()
         return "not_applicable" if kind == "none" else kind
+    if item_kind == "code_consistency":
+        return "code_consistency"
     if item_kind == "reference" or extraction.get("doi") or extraction.get("title"):
         return "reference"
     if extraction.get("test") or extraction.get("statistic") or extraction.get("p"):
@@ -58,6 +61,7 @@ def run_check(
     item_kind: str | None = None,
     work: ResolvedWork | None = None,
     quote: str | None = None,
+    item_text: str | None = None,
 ) -> tuple[str, dict]:
     if not isinstance(extraction, dict):
         raise ExtractionError("incomplete", _INCOMPLETE)
@@ -89,4 +93,8 @@ def run_check(
         return ratio_result(extraction, quote=quote)
     if kind == "sig_stars":
         return stars_result(extraction)
+    if kind == "code_consistency":
+        from publicpapers.checks.code_links import evaluate_code_claim
+
+        return evaluate_code_claim(extraction, item_text or "")
     return NOT_APPLICABLE, {"check": kind, "reason": "not_integer_data"}

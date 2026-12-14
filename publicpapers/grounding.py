@@ -195,7 +195,7 @@ def assert_grounded(
             "The extraction must be a JSON object. See the shapes in join.txt.",
         )
     kind = infer_check(extraction, item_kind)
-    if kind == "not_applicable":
+    if kind in {"not_applicable", "code_consistency"}:
         return
     if kind == "reference":
         _require_in_quote(extraction.get("title"), quote, "title")

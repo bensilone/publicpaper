@@ -138,6 +138,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
+    "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     # Assignment probes one indexed slice. Equalities lead, sample_key is the
     # range, so LIMIT 1 does not sort the field. Era is a residual filter.
     """

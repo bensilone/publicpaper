@@ -329,7 +329,7 @@ def test_kind_preference_and_balanced_assignment(client, monkeypatch):
         json={"fields": ["biology"], "recency": "any"},
     )
     me = client.get("/api/me", headers=auth("mixer")).json()
-    assert me["kinds"] == ["statistic", "table", "reference"]
+    assert me["kinds"] == ["statistic", "table", "reference", "code_consistency"]
     page = client.get("/me", headers=auth("mixer"))
     assert page.status_code == 200
     assert "statistic, table, reference" in page.text

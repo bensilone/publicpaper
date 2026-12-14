@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # Reclassify asks OpenAlex only for rows that do not already store a topic.
     # One list request carries up to 100 DOIs and costs one credit. Stop while
     # credits remain so corpus enrichment can still run the same day.
+    # Optional. Sent only to api.github.com when pinning a repository.
+    # GITHUB_TOKEN is also read when this is empty. The token is not required.
+    github_token: str = ""
     reclassify_doi_cap: int = 2000
     openalex_remaining_floor: int = 1000
 

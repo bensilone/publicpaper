@@ -391,6 +391,61 @@ def create_app(settings: Settings) -> FastAPI:
     def how_it_works(request: Request):
         return templates.TemplateResponse(request, "how.html", {})
 
+    @app.get("/discoveries", response_class=HTMLResponse)
+    def discoveries_page(request: Request, session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_findings
+
+        return templates.TemplateResponse(
+            request,
+            "discoveries.html",
+            {"findings": public_findings(session)},
+        )
+
+    @app.get("/api/discoveries")
+    def api_discoveries(session: Session = Depends(db_session)):
+        from publicpapers.discovery import public_findings
+
+        return {"findings": public_findings(session)}
+
+    @app.get("/contributors/{name}", response_class=HTMLResponse)
+    def contributor_page(name: str, request: Request, session: Session = Depends(db_session)):
+        from publicpapers.models import Contributor
+        from publicpapers.ledger import public_profile
+        from sqlalchemy import select
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        if person is None:
+            return templates.TemplateResponse(
+                request,
+                "contributor.html",
+                {"missing": True, "login": name, "profile": None},
+                status_code=404,
+            )
+        return templates.TemplateResponse(
+            request,
+            "contributor.html",
+            {"missing": False, "login": name, "profile": public_profile(session, person.id)},
+        )
+
+    @app.get("/api/contributors/{name}")
+    def api_contributor(name: str, session: Session = Depends(db_session)):
+        from publicpapers.models import Contributor
+        from publicpapers.ledger import public_profile
+        from sqlalchemy import select
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        if person is None:
+            raise ApiError(404, "not_found", "No contributor has that login.")
+        body = public_profile(session, person.id)
+        body["login"] = person.github_login
+        return body
+
+    @app.get("/api/me/leads")
+    def api_my_leads(contributor=Depends(require_contributor), session: Session = Depends(db_session)):
+        from publicpapers.discovery import own_leads
+
+        return {"leads": own_leads(session, contributor.id)}
+
     @app.get("/lookup", response_class=HTMLResponse)
     def lookup(request: Request, doi: str = "", session: Session = Depends(db_session)):
         if not doi.strip():

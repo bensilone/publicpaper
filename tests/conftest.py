@@ -43,6 +43,7 @@ def client(tmp_path: Path):
         new_account_days=30,
         calibration_tests=3,
         test_item_rate=0,
+        discovery_rate=0,
         recency_cutoff_year=2015,
         stats_cache_seconds=0,
         github_client_id="",

@@ -37,6 +37,14 @@ def make_session_factory(engine) -> sessionmaker[Session]:
 def init_db(engine, *, corpus_indexes: bool = True) -> None:
     Base.metadata.create_all(engine)
     upgrade_schema(engine, corpus_indexes=corpus_indexes)
+    session = make_session_factory(engine)()
+    try:
+        from publicpapers.ledger import backfill_confirmed_checks
+
+        backfill_confirmed_checks(session)
+        session.commit()
+    finally:
+        session.close()
 
 
 def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
@@ -125,6 +133,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
     _backfill_submission_touches(engine)
+    _widen_item_kind(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
 
 
@@ -139,6 +148,9 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
+    "CREATE INDEX IF NOT EXISTS ix_open_questions_paper ON open_questions (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_leads_question ON leads (question_id)",
     # Assignment probes one indexed slice. Equalities lead, sample_key is the
     # range, so LIMIT 1 does not sort the field. Era is a residual filter.
     """
@@ -286,6 +298,29 @@ def _nullable_metadata_change_columns(engine) -> None:
             ).first()
             if row is not None and row[0] == "NO":
                 conn.execute(text(f'ALTER TABLE metadata_changes ALTER COLUMN "{column}" DROP NOT NULL'))
+
+
+def _widen_item_kind(engine) -> None:
+    """question_extraction does not fit the original 16-character kind column."""
+    if engine.dialect.name != "postgresql":
+        return
+    if "items" not in set(inspect(engine).get_table_names()):
+        return
+    row = None
+    with engine.begin() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT character_maximum_length
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'items'
+                  AND column_name = 'kind'
+                """
+            )
+        ).first()
+        if row is not None and row[0] is not None and int(row[0]) < 32:
+            conn.execute(text("ALTER TABLE items ALTER COLUMN kind TYPE VARCHAR(32)"))
 
 
 def _backfill_submission_touches(engine) -> None:

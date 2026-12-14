@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}{{ login }} · PublicPapers{% endblock %}
+{% block body %}
+<article class="record">
+  <h1>{{ login }}</h1>
+  {% if missing %}
+  <p>No contributor has that login.</p>
+  {% else %}
+  <ul class="stat-grid">
+    {% for role, count in profile.counts.items() %}
+    <li><strong>{{ count }}</strong><span>{{ role.replace("_", " ") }}</span></li>
+    {% endfor %}
+  </ul>
+  <h2>Confirmed checks</h2>
+  {% if profile.checks %}
+  <ul>
+    {% for row in profile.checks %}
+    <li><a href="/lookup?doi={{ row.doi | urlencode }}">{{ row.doi }}</a> · {{ row.kind }} · {{ row.label }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No confirmed checks yet.</p>
+  {% endif %}
+  <h2>Public findings</h2>
+  {% if profile.findings %}
+  <ul>
+    {% for row in profile.findings %}
+    <li><a href="/discoveries">{{ row.claim }}</a> · {{ row.role.replace("_", " ") }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No public findings yet.</p>
+  {% endif %}
+  {% endif %}
+</article>
+{% endblock %}

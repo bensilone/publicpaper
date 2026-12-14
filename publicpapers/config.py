@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Share of assignments that open a not-yet-parsed corpus paper.
     # The item pool is used the rest of the time so a paper can collect reviewers.
     corpus_open_rate: float = 0.35
+    # Share of assignments that are discovery work. The rest stay confirmation.
+    # Reproduction is preferred inside the discovery share.
+    discovery_rate: float = 0.30
     public_base_url: str = "http://localhost:8000"
     dev_auth: bool = False
     secret_key: str = "dev-only-change-me"

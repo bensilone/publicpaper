@@ -989,6 +989,52 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
     }
 
 
+def _choose_discovery_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item | None:
+    """Reproduction first, then a lead, then a question. Random inside the account's fields."""
+    from publicpapers.discovery import ensure_question_item, reproduction_blocked
+
+    fields = [field for field in (contributor.fields or []) if field in FIELDS or field == ANY]
+    for kind in ("reproduction", "discovery", "question_extraction"):
+        filters = [
+            Paper.public.is_(True),
+            Item.kind == kind,
+            Item.retired_at.is_(None),
+            Item.confirmed_at.is_(None),
+            Item.is_hidden_test.is_(False),
+        ]
+        if fields and ANY not in fields:
+            filters.append(Paper.field.in_(fields))
+        if contributor.recency == "older":
+            filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
+        elif contributor.recency == "newer":
+            filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+        rows = list(session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters).limit(40)))
+        random.shuffle(rows)
+        for item in rows:
+            if kind == "reproduction" and reproduction_blocked(session, item, contributor):
+                continue
+            if _item_is_assignable(session, item, contributor, settings, now):
+                return item
+    papers = list(
+        session.scalars(
+            select(Paper).where(Paper.public.is_(True), Paper.source != "calibration").limit(40)
+        )
+    )
+    random.shuffle(papers)
+    for paper in papers:
+        if fields and ANY not in fields and paper.field not in fields:
+            continue
+        passage = session.scalar(
+            select(Item.text).where(Item.paper_id == paper.id, Item.kind.in_(ITEM_KINDS)).limit(1)
+        )
+        if not passage:
+            continue
+        item = ensure_question_item(session, paper, passage[:1500])
+        if _item_is_assignable(session, item, contributor, settings, now):
+            return item
+    return None
+
+
 def assign_item(
     session: Session,
     contributor: Contributor,
@@ -1009,6 +1055,10 @@ def assign_item(
         choice = _pick_balanced(hidden)
     elif hidden and random.random() < settings.test_item_rate:
         choice = _pick_balanced(hidden)
+    if choice is None and settings.discovery_rate > 0 and random.random() < settings.discovery_rate:
+        discovered = _choose_discovery_item(session, contributor, settings, now)
+        if discovered is not None:
+            choice = discovered
     if choice is None:
         choice = _assign_public_item(session, contributor, settings, now)
     lease = Lease(
@@ -1147,7 +1197,7 @@ def _mark_paper_results(session: Session, paper: Paper) -> None:
                 Item.paper_id == paper.id,
                 Item.is_hidden_test.is_(False),
                 Item.retired_at.is_(None),
-                Item.kind != METADATA_CHECK_KIND,
+                Item.kind.not_in(("metadata_check", "question_extraction", "discovery", "reproduction")),
             )
         )
     )
@@ -1179,7 +1229,7 @@ def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
                 Item.paper_id == paper.id,
                 Item.is_hidden_test.is_(False),
                 Item.retired_at.is_(None),
-                Item.kind != METADATA_CHECK_KIND,
+                Item.kind.not_in(("metadata_check", "question_extraction", "discovery", "reproduction")),
             )
         )
     )
@@ -1308,7 +1358,7 @@ def recompute_papers(
             now,
         )
         for item in paper_items:
-            if item.kind == METADATA_CHECK_KIND:
+            if item.kind in {"metadata_check", "question_extraction", "discovery", "reproduction"}:
                 continue
             decision = _decision_for_submissions(
                 submissions_by_item.get(item.id, []),
@@ -1322,7 +1372,8 @@ def recompute_papers(
         visible = [
             item
             for item in paper_items
-            if item.retired_at is None and item.kind != METADATA_CHECK_KIND
+            if item.retired_at is None
+            and item.kind not in {"metadata_check", "question_extraction", "discovery", "reproduction"}
         ]
         visible_ids = {item.id for item in visible}
         _sync_paper_confirmation(
@@ -1615,6 +1666,16 @@ def accept_submission(
             "not_a_metadata_check",
             "This lease is a metadata check. Vote with POST /api/metadata-votes. It is not a submission.",
         )
+    from publicpapers.discovery import DISCOVERY_KINDS, reproduction_blocked
+
+    if item.kind == "reproduction":
+        blocked = reproduction_blocked(session, item, contributor)
+        if blocked:
+            raise ApiError(
+                422,
+                "not_a_reproducer",
+                "This account cannot reproduce this lead.",
+            )
     allowed = labels_for_kind(item.kind)
     if bot_label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
@@ -1674,6 +1735,12 @@ def accept_submission(
             "hidden_test": item.is_hidden_test,
         },
     )
+    if item.kind in DISCOVERY_KINDS:
+        from publicpapers.discovery import apply_discovery_submission
+
+        apply_discovery_submission(session, item, contributor, extraction)
+        invalidate_public_stats()
+        return submission
     if item.is_hidden_test:
         matched = _score_hidden(contributor, item, extraction)
         contributor.test_total += 1

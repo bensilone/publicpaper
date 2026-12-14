@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -138,9 +139,24 @@ class CodeLink(Base):
 
 
 class Contribution(Base):
-    """Append-only credit. A correction is a new row, never an edit."""
+    """Append-only credit. A correction is a new row, never an edit.
+
+    Automatic credits (corrects_id empty) are unique per account, role, and target.
+    """
 
     __tablename__ = "contributions"
+    __table_args__ = (
+        Index(
+            "uq_contributions_credit",
+            "contributor_id",
+            "role",
+            "target_type",
+            "target_id",
+            unique=True,
+            sqlite_where=text("corrects_id IS NULL"),
+            postgresql_where=text("corrects_id IS NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)

@@ -253,9 +253,11 @@ def test_proposer_cannot_reproduce_and_thresholds_publish_or_retire(client):
     assert len(public) == 1
     assert public[0]["claim"] == CLAIM
     assert "disprove" not in public[0]["claim"]
-    logins = {row["login"] for row in public[0]["contributors"]}
-    assert "author" in logins
-    assert "rep-last" in logins
+    credits = {(row["login"], row["role"]) for row in public[0]["contributors"]}
+    assert ("author", "proposed_lead") in credits
+    assert ("rep-last", "reproduced") in credits
+    for index in range(AGREE_TO_QUEUE):
+        assert (f"src{index}", "raised_question") in credits
     profile = client.get("/api/contributors/author").json()
     assert profile["counts"]["proposed_lead"] == 1
     assert profile["findings"]
@@ -359,6 +361,171 @@ def test_assignment_mix_prefers_reproduction_inside_discovery(client, monkeypatc
     second = client.post("/api/assignments", headers=auth("mix-confirm"), json={})
     assert second.status_code == 200, second.text
     assert second.json()["item"]["kind"] == "statistic"
+
+
+def test_opened_paper_does_not_hand_out_discovery_kinds(client):
+    from publicpapers.models import Paper
+    from publicpapers.service import _choose_item_on_paper, assign_item
+
+    add_paper(client, doi="10.9/open-mix", field="biology", texts=[("statistic", PASSAGE)])
+    make_user(client, "opener")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/open-mix"))
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "opener"))
+        question = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=9,
+            text="Passage: " + PASSAGE,
+            is_hidden_test=False,
+        )
+        reproduction = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="reproduction",
+            position=10,
+            text="Lead-Id: not-a-lead\n" + PASSAGE,
+            is_hidden_test=False,
+        )
+        session.add_all([question, reproduction])
+        session.commit()
+        settings = client.app.state.settings
+        settings.discovery_rate = 0
+        settings.corpus_open_rate = 0
+        chosen = _choose_item_on_paper(session, paper, person, settings, utcnow())
+        assert chosen is not None
+        assert chosen.kind == "statistic"
+        _lease, assigned = assign_item(session, person, settings)
+        assert assigned.kind == "statistic"
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_assignment_skips_proposer_and_repeat_reproducer(client):
+    from publicpapers.discovery import reproduction_blocked
+    from publicpapers.models import Contributor
+    from publicpapers.service import _choose_discovery_item, assign_item
+
+    item_id, _paper = _question_item(client, doi="10.9/assign-filter")
+    for index in range(AGREE_TO_QUEUE):
+        assert _propose(client, f"af{index}", item_id).status_code == 200
+    session = client.app.state.Session()
+    try:
+        discovery_id = session.scalar(select(Item.id).where(Item.kind == "discovery"))
+    finally:
+        session.close()
+    make_user(client, "lead-owner")
+    assert (
+        lease_and_submit(
+            client,
+            "lead-owner",
+            discovery_id,
+            {
+                "check": "discovery",
+                "verdict": "lead",
+                "claim": CLAIM,
+                "reasoning": "From the passage.",
+                "materials": [],
+                "how_to_check": "Read the passage.",
+            },
+            PASSAGE,
+            label="lead",
+        ).status_code
+        == 200
+    )
+    settings = client.app.state.settings
+    settings.discovery_rate = 1
+    settings.corpus_open_rate = 0
+    session = client.app.state.Session()
+    try:
+        owner = session.scalar(select(Contributor).where(Contributor.github_login == "lead-owner"))
+        reproduction = session.scalar(select(Item).where(Item.kind == "reproduction"))
+        _lease, assigned = assign_item(session, owner, settings)
+        session.commit()
+        assert assigned.id != reproduction.id
+        assert reproduction_blocked(session, reproduction, owner) == "proposer"
+        stranger = Contributor(
+            id=new_id(),
+            github_id="stranger-gh",
+            github_login="stranger",
+            github_created_at=utcnow(),
+            created_at=utcnow(),
+            fields=[],
+            kinds=[],
+            recency="any",
+        )
+        session.add(stranger)
+        session.flush()
+        stranger.github_id = owner.github_id
+        assert reproduction_blocked(session, reproduction, stranger) == "proposer"
+        session.rollback()
+    finally:
+        session.close()
+    make_user(client, "once")
+    body = {
+        "check": "reproduction",
+        "verdict": "reproduced",
+        "explanation": "The count matches the passage.",
+    }
+    session = client.app.state.Session()
+    try:
+        reproduction_id = session.scalar(select(Item.id).where(Item.kind == "reproduction"))
+    finally:
+        session.close()
+    assert lease_and_submit(client, "once", reproduction_id, body, CLAIM, label="reproduced").status_code == 200
+    session = client.app.state.Session()
+    try:
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "once"))
+        reproduction = session.get(Item, reproduction_id)
+        found = _choose_discovery_item(session, person, settings, utcnow())
+        assert found is None or found.id != reproduction.id
+        assert reproduction_blocked(session, reproduction, person) == "already_reproduced"
+    finally:
+        session.close()
+
+
+def test_backfill_is_idempotent_and_logged(client, caplog):
+    import logging
+
+    from publicpapers.db import init_db, make_engine
+    from publicpapers.ledger import backfill_confirmed_checks
+
+    item_id = add_paper(client, doi="10.9/credit-once", field="biology", texts=[("statistic", PASSAGE)])[0]
+    make_user(client, "credited")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "credited"))
+        item = session.get(Item, item_id)
+        item.confirmed_at = utcnow()
+        item.confirmed_label = "consistent"
+        item.confirmed_contributor_ids = [person.id]
+        session.commit()
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            held = bind.engine.connect()
+            trans = held.begin()
+            assert held.execute(text("SELECT pg_try_advisory_xact_lock(7432100143)")).scalar()
+            assert backfill_confirmed_checks(session) == 0
+            trans.rollback()
+            held.close()
+        assert backfill_confirmed_checks(session) == 1
+        session.commit()
+        assert backfill_confirmed_checks(session) == 0
+    finally:
+        session.close()
+    caplog.set_level(logging.INFO, logger="publicpapers")
+    engine = make_engine("sqlite+pysqlite:///:memory:")
+    init_db(engine)
+    assert "confirmed_check backfill rows=0" in caplog.text
 
 
 def test_new_pages_do_not_use_forbidden_words():

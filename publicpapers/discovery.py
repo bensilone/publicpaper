@@ -509,19 +509,7 @@ def public_findings(session: Session) -> list[dict]:
 def _public_finding(session: Session, lead: Lead) -> dict:
     question = session.get(OpenQuestion, lead.question_id)
     paper = session.get(Paper, lead.paper_id)
-    credits = []
-    from publicpapers.models import Contribution
-
-    rows = session.scalars(
-        select(Contribution).where(Contribution.target_id == lead.id).order_by(Contribution.seq)
-    )
-    for row in rows:
-        if row.role == "failed_to_reproduce":
-            continue
-        person = session.get(Contributor, row.contributor_id)
-        if person is None:
-            continue
-        credits.append({"login": person.github_login, "role": row.role})
+    credits = _finding_credits(session, lead, question)
     return {
         "id": lead.id,
         "claim": lead.claim,
@@ -535,6 +523,43 @@ def _public_finding(session: Session, lead: Lead) -> dict:
         "title": None if paper is None else paper.title,
         "contributors": credits,
     }
+
+
+def _finding_credits(session: Session, lead: Lead, question: OpenQuestion | None) -> list[dict]:
+    """Question raisers, the proposer, reproducers, and public extenders and challengers."""
+    from publicpapers.models import Contribution
+
+    child_ids = set(
+        session.scalars(
+            select(Lead.id).where(Lead.parent_id == lead.id, Lead.status == "public")
+        )
+    )
+    target_ids = {lead.id, *child_ids}
+    if question is not None:
+        target_ids.add(question.id)
+    rows = session.scalars(
+        select(Contribution).where(Contribution.target_id.in_(target_ids)).order_by(Contribution.seq)
+    )
+    credits = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        if row.role == "failed_to_reproduce":
+            continue
+        if row.role == "raised_question" and (question is None or row.target_id != question.id):
+            continue
+        if row.target_id in child_ids and row.role not in {"extended", "challenged"}:
+            continue
+        if row.target_id == lead.id and row.role == "raised_question":
+            continue
+        person = session.get(Contributor, row.contributor_id)
+        if person is None:
+            continue
+        key = (person.github_login, row.role)
+        if key in seen:
+            continue
+        seen.add(key)
+        credits.append({"login": person.github_login, "role": row.role})
+    return credits
 
 
 def own_leads(session: Session, contributor_id: str) -> list[dict]:

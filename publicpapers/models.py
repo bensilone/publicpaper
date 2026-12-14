@@ -291,7 +291,9 @@ class MetadataChange(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     item_id: Mapped[str | None] = mapped_column(ForeignKey("items.id"), nullable=True, index=True)
-    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+    # Set when the move is on a corpus row, including one with no opened paper.
+    corpus_id: Mapped[str | None] = mapped_column(ForeignKey("corpus_papers.id"), nullable=True, index=True)
     suggestion_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     kind: Mapped[str] = mapped_column(String(32))
     old_value: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -1,6 +1,7 @@
 """A cut-short OpenAlex refresh must not relabel rows that have a DOI."""
 
 import httpx
+from sqlalchemy import select
 
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.metadata import openalex_batch
@@ -285,6 +286,98 @@ def test_diagnose_restore_groups_reasons(client, capsys):
         assert "10.1136/bmjopen-2026-119994" in printed
         assert "history=social_science current=biology" in printed
         assert "later on 2026-12-14 UTC: 1" in printed
+    finally:
+        session.close()
+
+
+def test_topic_id_overrides_a_keyword_field_and_records_corpus_history(client):
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/corpus-only",
+            title="A methods note",
+            year=2020,
+            field="social_science",
+            field_source="openalex",
+            topic_field_id="32",
+            subject="Not used when the id is stored",
+            source="europepmc",
+            source_url="https://example.test/corpus-only",
+            sample_key=4,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        assert reclassify_stored(session, {}) == 1
+        session.commit()
+        session.expire_all()
+        assert session.get(CorpusPaper, row.id).field == "psychology"
+        change = session.scalar(select(MetadataChange).where(MetadataChange.corpus_id == row.id))
+        assert change is not None
+        assert change.paper_id is None
+        assert change.old_value == "social_science"
+        assert change.new_value == "psychology"
+        assert change.source == "reclassify"
+    finally:
+        session.close()
+
+
+def test_keyword_corpus_row_is_marked_for_fetch(client, capsys):
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/needs-topic",
+            title="A methods note",
+            year=2020,
+            field="engineering",
+            subject="Community Communication Workshop",
+            source="europepmc",
+            source_url="https://example.test/needs-topic",
+            sample_key=5,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        assert reclassify_stored(session, {}) == 0
+        session.commit()
+        session.expire_all()
+        stored = session.get(CorpusPaper, row.id)
+        assert stored.field == "engineering"
+        assert stored.field_source == "needs_topic"
+        assert diagnose_restore(session) == 0
+        printed = capsys.readouterr().out
+        assert "needs_fetch 1" in printed
+        assert "10.9/needs-topic" in printed
+    finally:
+        session.close()
+
+
+def test_medrxiv_intake_field_can_be_replayed(client):
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/medrxiv-note",
+            title="A note",
+            year=2020,
+            field="engineering",
+            subject="Custom Category",
+            source="medrxiv",
+            source_url="https://example.test/medrxiv-note",
+            sample_key=6,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        assert reclassify_stored(session, {}) == 1
+        session.commit()
+        session.expire_all()
+        assert session.get(CorpusPaper, row.id).field == "medicine"
     finally:
         session.close()
 

@@ -103,6 +103,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
         "BOOLEAN NOT NULL DEFAULT 0",
     )
     _add_column(engine, "corpus_papers", "field_override", "VARCHAR(32)", "VARCHAR(32)")
+    _add_column(engine, "metadata_changes", "corpus_id", "VARCHAR(36)", "VARCHAR(36)")
     _add_column(engine, "papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
     _add_column(engine, "corpus_papers", "field_source", "VARCHAR(16)", "VARCHAR(16)")
     for table in ("papers", "corpus_papers"):
@@ -269,7 +270,7 @@ def _nullable_metadata_change_columns(engine) -> None:
     if "metadata_changes" not in set(inspect(engine).get_table_names()):
         return
     with engine.begin() as conn:
-        for column in ("suggestion_id", "item_id", "suggester_login"):
+        for column in ("suggestion_id", "item_id", "suggester_login", "paper_id"):
             row = conn.execute(
                 text(
                     """

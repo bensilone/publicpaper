@@ -76,6 +76,8 @@ class Paper(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Set when contributors agree the field was wrong. Reclassify leaves it.
     field_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "openalex" once a topic assigned this field. Title keywords do not replace it.
+    field_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A retraction flag only. It is not a finding and it is not a verdict.
     retracted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
@@ -215,6 +217,8 @@ class CorpusPaper(Base):
     openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
     field_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "openalex" once a topic assigned this field. Title keywords do not replace it.
+    field_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     enrichment_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     content_hash: Mapped[str | None] = mapped_column(String(80), nullable=True)
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)

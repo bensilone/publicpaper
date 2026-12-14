@@ -42,6 +42,8 @@ def infer_check(extraction: dict, item_kind: str | None = None) -> str:
     if isinstance(named, str) and named.strip().lower() in _CHECKS:
         kind = named.strip().lower()
         return "not_applicable" if kind == "none" else kind
+    if item_kind in {"question_extraction", "discovery", "reproduction"}:
+        return item_kind
     if item_kind == "code_consistency":
         return "code_consistency"
     if item_kind == "reference" or extraction.get("doi") or extraction.get("title"):
@@ -97,4 +99,8 @@ def run_check(
         from publicpapers.checks.code_links import evaluate_code_claim
 
         return evaluate_code_claim(extraction, item_text or "")
+    if kind in {"question_extraction", "discovery", "reproduction"}:
+        from publicpapers.discovery import evaluate_discovery
+
+        return evaluate_discovery(kind, extraction)
     return NOT_APPLICABLE, {"check": kind, "reason": "not_integer_data"}

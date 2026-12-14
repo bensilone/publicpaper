@@ -1,0 +1,251 @@
+"""Append-only contribution ledger.
+
+Rows form a hash chain. A correction is a new row that names the original.
+Nothing in this module updates or deletes a contribution.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper
+
+GENESIS = "0" * 64
+ROLES = (
+    "raised_question",
+    "proposed_lead",
+    "reproduced",
+    "failed_to_reproduce",
+    "extended",
+    "challenged",
+    "confirmed_check",
+)
+PUBLIC_ROLES_WHEN_TARGET_PUBLIC = frozenset(ROLES) - {"failed_to_reproduce"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _new_id() -> str:
+    import uuid
+
+    return str(uuid.uuid4())
+
+
+def _stamp(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def chain_payload(row: Contribution) -> dict:
+    created = row.created_at
+    stamp = _stamp(created) if isinstance(created, datetime) else str(created)
+    return {
+        "id": row.id,
+        "contributor_id": row.contributor_id,
+        "role": row.role,
+        "target_type": row.target_type,
+        "target_id": row.target_id,
+        "summary": row.summary,
+        "corrects_id": row.corrects_id or "",
+        "seq": row.seq,
+        "created_at": stamp,
+        "prev_hash": row.prev_hash,
+    }
+
+
+def row_hash(row: Contribution) -> str:
+    blob = json.dumps(chain_payload(row), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def verify_chain(session: Session) -> bool:
+    """True when every row matches its hash and the previous row's hash."""
+    rows = list(session.scalars(select(Contribution).order_by(Contribution.seq)))
+    previous = GENESIS
+    for index, row in enumerate(rows, start=1):
+        if row.seq != index or row.prev_hash != previous or row.row_hash != row_hash(row):
+            return False
+        previous = row.row_hash
+    return True
+
+
+def append_contribution(
+    session: Session,
+    *,
+    contributor_id: str,
+    role: str,
+    target_type: str,
+    target_id: str,
+    summary: str,
+    corrects_id: str | None = None,
+) -> Contribution:
+    """Insert one credit. Callers cannot rewrite an earlier row through this function."""
+    if role not in ROLES:
+        raise ValueError("unknown contribution role")
+    last = session.scalar(select(Contribution).order_by(Contribution.seq.desc()).limit(1))
+    seq = 1 if last is None else last.seq + 1
+    prev = GENESIS if last is None else last.row_hash
+    row = Contribution(
+        id=_new_id(),
+        contributor_id=contributor_id,
+        role=role,
+        target_type=target_type,
+        target_id=target_id,
+        summary=" ".join(summary.split())[:500],
+        corrects_id=corrects_id,
+        seq=seq,
+        prev_hash=prev,
+        row_hash="",
+        created_at=_now().replace(microsecond=0),
+    )
+    row.row_hash = row_hash(row)
+    session.add(row)
+    session.flush()
+    return row
+
+
+def append_correction(
+    session: Session,
+    original_id: str,
+    *,
+    contributor_id: str,
+    role: str,
+    target_type: str,
+    target_id: str,
+    summary: str,
+) -> Contribution:
+    """Record a correction as a new row. The original stays as it was written."""
+    original = session.get(Contribution, original_id)
+    if original is None:
+        raise ValueError("original contribution is missing")
+    return append_contribution(
+        session,
+        contributor_id=contributor_id,
+        role=role,
+        target_type=target_type,
+        target_id=target_id,
+        summary=summary,
+        corrects_id=original.id,
+    )
+
+
+def _already(session: Session, contributor_id: str, role: str, target_id: str) -> bool:
+    found = session.scalar(
+        select(Contribution.id).where(
+            Contribution.contributor_id == contributor_id,
+            Contribution.role == role,
+            Contribution.target_id == target_id,
+            Contribution.corrects_id.is_(None),
+        )
+    )
+    return found is not None
+
+
+def backfill_confirmed_checks(session: Session) -> int:
+    """Credit contributors on checks that already reached consensus. A second run adds nothing."""
+    items = session.scalars(
+        select(Item).where(
+            Item.confirmed_at.is_not(None),
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_label.is_not(None),
+        )
+    )
+    added = 0
+    for item in items:
+        for contributor_id in item.confirmed_contributor_ids or []:
+            if not isinstance(contributor_id, str) or _already(session, contributor_id, "confirmed_check", item.id):
+                continue
+            append_contribution(
+                session,
+                contributor_id=contributor_id,
+                role="confirmed_check",
+                target_type="check",
+                target_id=item.id,
+                summary=f"Confirmed check {item.kind}",
+            )
+            added += 1
+    return added
+
+
+def _question_public(session: Session, question_id: str) -> bool:
+    question = session.get(OpenQuestion, question_id)
+    return question is not None and question.status == "accepted"
+
+
+def _lead_public(session: Session, lead_id: str) -> bool:
+    lead = session.get(Lead, lead_id)
+    return lead is not None and lead.status == "public"
+
+
+def _check_public(session: Session, item_id: str) -> bool:
+    item = session.get(Item, item_id)
+    if item is None or item.confirmed_at is None or item.is_hidden_test:
+        return False
+    paper = session.get(Paper, item.paper_id)
+    return paper is not None and paper.public
+
+
+def contribution_is_public(session: Session, row: Contribution) -> bool:
+    """Private leads, and failed reproductions, stay out of profiles and counts."""
+    if row.role == "failed_to_reproduce":
+        return False
+    if row.role not in PUBLIC_ROLES_WHEN_TARGET_PUBLIC:
+        return False
+    if row.target_type == "check":
+        return _check_public(session, row.target_id)
+    if row.target_type == "open_question":
+        return _question_public(session, row.target_id)
+    if row.target_type in {"lead", "finding"}:
+        return _lead_public(session, row.target_id)
+    return False
+
+
+def public_profile(session: Session, contributor_id: str) -> dict:
+    rows = list(
+        session.scalars(
+            select(Contribution)
+            .where(Contribution.contributor_id == contributor_id)
+            .order_by(Contribution.seq)
+        )
+    )
+    public = [row for row in rows if contribution_is_public(session, row)]
+    counts = {role: 0 for role in ROLES}
+    findings = []
+    checks = []
+    seen_findings: set[str] = set()
+    seen_checks: set[str] = set()
+    for row in public:
+        counts[row.role] = counts.get(row.role, 0) + 1
+        if row.target_type in {"lead", "finding"} and row.target_id not in seen_findings:
+            lead = session.get(Lead, row.target_id)
+            if lead is not None and lead.status == "public":
+                seen_findings.add(row.target_id)
+                findings.append(
+                    {
+                        "id": lead.id,
+                        "claim": lead.claim,
+                        "role": row.role,
+                    }
+                )
+        if row.target_type == "check" and row.target_id not in seen_checks:
+            item = session.get(Item, row.target_id)
+            paper = session.get(Paper, item.paper_id) if item is not None else None
+            if item is not None and paper is not None and paper.doi:
+                seen_checks.add(row.target_id)
+                checks.append(
+                    {
+                        "item_id": item.id,
+                        "doi": paper.doi,
+                        "kind": item.kind,
+                        "label": item.confirmed_label,
+                    }
+                )
+    return {"counts": counts, "findings": findings, "checks": checks}

@@ -72,6 +72,14 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
         payload = canonical_rng(extraction)
     elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
         payload = _canonical_recompute(kind, extraction)
+    elif kind in {"question_extraction", "discovery", "reproduction"}:
+        payload = {"check": kind}
+        if kind == "question_extraction":
+            payload["questions"] = extraction.get("questions") or []
+        else:
+            payload["verdict"] = str(extraction.get("verdict") or "")
+            if extraction.get("claim"):
+                payload["claim"] = str(extraction.get("claim"))
     elif kind == "code_consistency":
         payload = {
             "check": "code_consistency",

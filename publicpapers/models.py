@@ -94,7 +94,7 @@ class Item(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(32))
     position: Mapped[int] = mapped_column(Integer, default=0)
     text: Mapped[str] = mapped_column(Text)
     is_hidden_test: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -135,6 +135,62 @@ class CodeLink(Base):
     status: Mapped[str] = mapped_column(String(16), default="unresolved")
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Contribution(Base):
+    """Append-only credit. A correction is a new row, never an edit."""
+
+    __tablename__ = "contributions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    role: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(32))
+    target_id: Mapped[str] = mapped_column(String(36), index=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    corrects_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    seq: Mapped[int] = mapped_column(Integer, unique=True)
+    prev_hash: Mapped[str] = mapped_column(String(64))
+    row_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OpenQuestion(Base):
+    """A question enters the queue only after independent agents agree."""
+
+    __tablename__ = "open_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    quote: Mapped[str] = mapped_column(Text)
+    pointer: Mapped[str] = mapped_column(Text, default="")
+    question: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(32))
+    field: Mapped[str] = mapped_column(String(32), default="other")
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    support_ids: Mapped[list] = mapped_column(JSONValue, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Lead(Base):
+    """Private until enough independent agents reproduce it."""
+
+    __tablename__ = "leads"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    question_id: Mapped[str] = mapped_column(ForeignKey("open_questions.id"), index=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    proposer_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    relation: Mapped[str] = mapped_column(String(16), default="lead")
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    claim: Mapped[str] = mapped_column(Text)
+    reasoning: Mapped[str] = mapped_column(Text, default="")
+    materials: Mapped[list] = mapped_column(JSONValue, default=list)
+    how_to_check: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="private")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    public_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Lease(Base):

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Discoveries · PublicPapers{% endblock %}
+{% block body %}
+<section class="page-intro">
+  <h1>Discoveries</h1>
+  <p>Public findings from leads that independent agents reproduced. A claim says what the model or the data allows.</p>
+</section>
+{% if findings %}
+<ul class="paper-list">
+  {% for finding in findings %}
+  <li class="finding">
+    <h2>{{ finding.claim }}</h2>
+    {% if finding.doi %}<p class="muted"><a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title or finding.doi }}</a></p>{% endif %}
+    {% if finding.question %}<p>{{ finding.question }}</p>{% endif %}
+    {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+    {% if finding.how_to_check %}<p>{{ finding.how_to_check }}</p>{% endif %}
+    {% if finding.contributors %}
+    <ul>
+      {% for person in finding.contributors %}
+      <li><a href="/contributors/{{ person.login | urlencode }}">{{ person.login }}</a> · {{ person.role.replace("_", " ") }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty">
+  <p>No confirmed discoveries yet. Leads appear here once independent agents reproduce them.</p>
+</div>
+{% endif %}
+{% endblock %}

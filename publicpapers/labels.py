@@ -15,6 +15,12 @@ NOT_APPLICABLE = "not_applicable"
 RNG_MATCH_DISCLOSED = "rng_match_disclosed"
 RNG_MATCH_UNDISCLOSED = "rng_match_undisclosed"
 NO_MATCH = "no_match"
+NO_LEAD = "no_lead"
+LEAD = "lead"
+CHALLENGE = "challenge"
+EXTENSION = "extension"
+REPRODUCED = "reproduced"
+FAILED_TO_REPRODUCE = "failed_to_reproduce"
 
 LABEL_TEXT = {
     CONSISTENT: "Consistent",
@@ -31,6 +37,12 @@ LABEL_TEXT = {
     RNG_MATCH_DISCLOSED: "Consistent",
     RNG_MATCH_UNDISCLOSED: "Seeded generator match",
     NO_MATCH: "No seeded generator match",
+    NO_LEAD: "No lead",
+    LEAD: "Lead",
+    CHALLENGE: "Challenge",
+    EXTENSION: "Extension",
+    REPRODUCED: "Reproduced",
+    FAILED_TO_REPRODUCE: "Not reproduced",
 }
 
 LABEL_DETAIL = {
@@ -100,11 +112,22 @@ REFERENCE_LABELS = frozenset(
 CODE_LABELS = frozenset({CONSISTENT, INCONSISTENT, NOT_APPLICABLE})
 
 
+QUESTION_LABELS = frozenset({CONSISTENT, NOT_APPLICABLE})
+DISCOVERY_LABELS = frozenset({NO_LEAD, LEAD, CHALLENGE, EXTENSION})
+REPRODUCTION_LABELS = frozenset({REPRODUCED, FAILED_TO_REPRODUCE, NOT_APPLICABLE})
+
+
 def labels_for_kind(kind: str) -> frozenset[str]:
     if kind == "reference":
         return REFERENCE_LABELS
     if kind == "code_consistency":
         return CODE_LABELS
+    if kind == "question_extraction":
+        return QUESTION_LABELS
+    if kind == "discovery":
+        return DISCOVERY_LABELS
+    if kind == "reproduction":
+        return REPRODUCTION_LABELS
     return STATISTIC_LABELS
 
 

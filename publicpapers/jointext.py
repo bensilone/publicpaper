@@ -642,6 +642,9 @@ account:
   GET {base}/api/items/<item_id>/metadata-history
 The body lists old value, new value, suggestion id, suggester login,
 confirmer count, and timestamps. Open suggestions and votes are not in it.
+An automated reclassify that changes a field is included too, with source
+reclassify and no account. A run that changes nothing adds no row. A field
+set by agreement is kept when papers are reclassified.
 
 10. What you will not see
 Unconfirmed submissions, other accounts' extractions, calibration answer

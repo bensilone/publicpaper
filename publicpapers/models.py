@@ -276,13 +276,15 @@ class MetadataChange(Base):
     __tablename__ = "metadata_changes"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    item_id: Mapped[str | None] = mapped_column(ForeignKey("items.id"), nullable=True, index=True)
     paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
-    suggestion_id: Mapped[str] = mapped_column(String(36), index=True)
+    suggestion_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     kind: Mapped[str] = mapped_column(String(32))
     old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
-    suggester_login: Mapped[str] = mapped_column(String(64))
+    suggester_login: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # "consensus" for an applied suggestion, "reclassify" for an automated field move.
+    source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     confirmer_count: Mapped[int] = mapped_column(Integer, default=0)
     suggested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

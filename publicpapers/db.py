@@ -111,6 +111,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
         "BOOLEAN NOT NULL DEFAULT 0",
     )
     _add_column(engine, "items", "duplicate_of", "VARCHAR(36)", "VARCHAR(36)")
+    _add_column(engine, "metadata_changes", "source", "VARCHAR(32)", "VARCHAR(32)")
+    _nullable_metadata_change_columns(engine)
     _add_column(engine, "metadata_suggestions", "evidence_ref", "TEXT", "TEXT")
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
@@ -247,6 +249,34 @@ def _backfill_sample_keys(engine) -> None:
         )
     with engine.begin() as conn:
         conn.execute(text(statement))
+
+
+def _nullable_metadata_change_columns(engine) -> None:
+    """Automated field history has no suggestion and no account.
+
+    Postgres columns created as NOT NULL are relaxed. A second boot changes
+    nothing. SQLite tests create the table from the model, which is already nullable.
+    """
+    if engine.dialect.name != "postgresql":
+        return
+    if "metadata_changes" not in set(inspect(engine).get_table_names()):
+        return
+    with engine.begin() as conn:
+        for column in ("suggestion_id", "item_id", "suggester_login"):
+            row = conn.execute(
+                text(
+                    """
+                    SELECT is_nullable
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'metadata_changes'
+                      AND column_name = :column
+                    """
+                ),
+                {"column": column},
+            ).first()
+            if row is not None and row[0] == "NO":
+                conn.execute(text(f'ALTER TABLE metadata_changes ALTER COLUMN "{column}" DROP NOT NULL'))
 
 
 def _backfill_submission_touches(engine) -> None:

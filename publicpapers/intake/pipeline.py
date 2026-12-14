@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from publicpapers.fields import field_from_openalex, field_from_text
+from publicpapers.fields import field_from_openalex, field_from_text, topic_ids_from_work
 from publicpapers.intake.fetch import NotOpenAccess
 from publicpapers.intake.jats import parse_jats
 from publicpapers.models import Item, Paper
@@ -50,6 +50,7 @@ def ingest_xml(
         if existing.content_hash == digest:
             return existing
         raise VersionFixed()
+    topic = topic_ids_from_work(openalex if isinstance(openalex, dict) else None)
     field = field_from_openalex(openalex) or field_from_text(" ".join(parsed.subjects)) or "medicine"
     year = parsed.year
     if year is None and openalex and openalex.get("publication_year"):
@@ -71,6 +72,10 @@ def ingest_xml(
         content_hash=digest,
         storage_key="",
         openalex_id=(openalex or {}).get("id") if isinstance(openalex, dict) else None,
+        topic_field_id=topic["topic_field_id"],
+        topic_subfield_id=topic["topic_subfield_id"],
+        topic_field=topic["topic_field"],
+        topic_subfield=topic["topic_subfield"],
         byte_size=len(xml),
         created_at=datetime.now(timezone.utc),
     )

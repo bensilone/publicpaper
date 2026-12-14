@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     metadata_history_min: int = 4
     metadata_weight_rate: float = 0.5
     metadata_block_rate: float = 0.25
+    # Reclassify asks OpenAlex only for rows that do not already store a topic.
+    # One list request carries up to 100 DOIs and costs one credit. Stop while
+    # credits remain so corpus enrichment can still run the same day.
+    reclassify_doi_cap: int = 2000
+    openalex_remaining_floor: int = 1000
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

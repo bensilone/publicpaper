@@ -135,13 +135,13 @@ def test_openalex_rows_survive_three_partial_refreshes(client):
         )
         text_ml = _paper(
             session,
-            doi="10.9/text-ml",
+            doi=None,
             field="social_science",
             title="Deep learning and natural language processing",
         )
         text_hyper = _paper(
             session,
-            doi="10.9/text-hyper",
+            doi=None,
             field="computer_science",
             title="TyG-BMI AUC for hypertension using a neural network",
         )
@@ -249,24 +249,26 @@ def test_openalex_rows_survive_three_partial_refreshes(client):
         session.close()
 
 
-def test_needs_openalex_covers_an_unlocked_topic():
+def test_needs_openalex_skips_a_stored_topic():
     class Row:
-        def __init__(self, field, openalex_id, field_source):
-            self.field = field
-            self.openalex_id = openalex_id
+        def __init__(self, doi, field_source, topic_field_id, field_override=None):
+            self.doi = doi
             self.field_source = field_source
+            self.topic_field_id = topic_field_id
+            self.field_override = field_override
 
-    assert _needs_openalex(Row("medicine", "https://openalex.org/W1", None))
-    assert not _needs_openalex(Row("medicine", "https://openalex.org/W1", "openalex"))
-    assert _needs_openalex(Row("social_science", "https://openalex.org/W1", "openalex"))
-    assert not _needs_openalex(Row("medicine", None, None))
+    assert _needs_openalex(Row("10.1/a", None, None))
+    assert not _needs_openalex(Row("10.1/a", "openalex", None))
+    assert not _needs_openalex(Row("10.1/a", None, "27"))
+    assert not _needs_openalex(Row(None, None, None))
 
 
 def test_dry_run_flag(monkeypatch):
     seen = {}
 
-    def fake(*, dry_run=False):
+    def fake(*, dry_run=False, doi_cap=None):
         seen["dry_run"] = dry_run
+        seen["doi_cap"] = doi_cap
         return 0
 
     monkeypatch.setattr("publicpapers.jobs.papers.reclassify", fake)

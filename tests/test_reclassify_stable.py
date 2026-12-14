@@ -85,13 +85,13 @@ def test_reclassify_second_pass_changes_nothing(client, capsys):
         )
         text_cs = _paper(
             session,
-            doi="10.9/text-cs",
+            doi=None,
             field="social_science",
             title="Deep learning and natural language processing",
         )
         text_edu = _paper(
             session,
-            doi="10.9/text-edu",
+            doi=None,
             field="math",
             title="TIMSS mathematics achievement of students in school",
         )

@@ -5,17 +5,22 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 
 from publicpapers.checks.references import norm_doi
 from publicpapers.config import get_settings
 from publicpapers.corpus.http import PoliteClient, RateLimited
-from publicpapers.corpus.metadata import _openalex, openalex_credentials
+from publicpapers.corpus.metadata import openalex_batch, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.fields import field_from_openalex, reclassify_field
+from publicpapers.fields import field_from_openalex, field_from_stored_topic, reclassify_field, topic_ids_from_work
 from publicpapers.suggestions import close_satisfied_field_suggestions, note_reclassified_field
 from publicpapers.intake.fetch import UpstreamError
-from publicpapers.models import CorpusPaper, Paper
+from publicpapers.models import CorpusPaper, MetadataChange, Paper
+
+_OPENALEX_BATCH = 100
+# Keyword moves off medicine while a topic fetch was cut short. A later topic
+# can still replace these. Biology to medicine is left as it was.
+_REVERT_NEW = ("social_science", "computer_science", "engineering")
 
 # Rows still in these fields may disagree with OpenAlex. A later pass refetches them.
 _REFRESH_FIELDS = ("math", "physics", "social_science", "other")
@@ -32,20 +37,32 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print the field transitions without writing them.",
     )
+    reclassify_parser.add_argument(
+        "--doi-cap",
+        type=int,
+        default=None,
+        help="Most DOIs to ask OpenAlex for in this run. Default is the configured cap.",
+    )
     args = parser.parse_args(argv)
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
-    return reclassify(dry_run=bool(args.dry_run))
+    return reclassify(dry_run=bool(args.dry_run), doi_cap=args.doi_cap)
 
 
-def reclassify(*, dry_run: bool = False) -> int:
+def reclassify(*, dry_run: bool = False, doi_cap: int | None = None) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
     session = make_session_factory(engine)()
+    cap = settings.reclassify_doi_cap if doi_cap is None else doi_cap
     try:
         try:
-            works = _fetch_openalex_for_reclassify(session, settings.contact_email)
+            works = _fetch_openalex_for_reclassify(
+                session,
+                settings.contact_email,
+                cap=max(0, cap),
+                floor=settings.openalex_remaining_floor,
+            )
         except Exception:
             print("openalex refresh skipped", flush=True)
             works = {}
@@ -63,56 +80,80 @@ def reclassify(*, dry_run: bool = False) -> int:
 
 
 def _needs_openalex(row) -> bool:
-    """True when this pass should load the live topic for the row.
+    """True when a live topic is still worth a request.
 
-    The refresh fields are the buckets a topic often corrects. Any other row
-    that already has an OpenAlex id, and has not been locked to that topic,
-    is loaded once so title keywords cannot replace the topic first.
+    Stored topic ids and an already recorded OpenAlex field are not fetched.
     """
-    if (row.field or "") in _REFRESH_FIELDS:
-        return True
-    return bool(row.openalex_id) and row.field_source != _OPENALEX_SOURCE
+    if row.field_source == _OPENALEX_SOURCE or row.field_override or row.topic_field_id:
+        return False
+    return bool(row.doi)
 
 
-def _openalex_clause(model):
-    return or_(
-        model.field.in_(_REFRESH_FIELDS),
-        and_(
-            model.openalex_id.is_not(None),
-            or_(model.field_source.is_(None), model.field_source != _OPENALEX_SOURCE),
-        ),
-    )
-
-
-def _fetch_openalex_for_reclassify(session, contact: str) -> dict[str, dict]:
-    """Works for rows whose topic may still disagree with the stored field.
-
-    A failure leaves rows that already have an OpenAlex id untouched by keywords.
-    """
+def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
+    """DOIs that still need a live topic. Rows that already store one are skipped."""
+    if cap < 1:
+        return []
     dois: list[str] = []
+    last_id = ""
+    while len(dois) < cap:
+        batch = session.execute(
+            select(model.id, model.doi)
+            .where(
+                model.id > last_id,
+                model.doi.is_not(None),
+                model.topic_field_id.is_(None),
+                model.field_source.is_(None),
+                model.field_override.is_(None),
+            )
+            .order_by(model.id)
+            .limit(min(200, cap - len(dois)))
+        ).all()
+        if not batch:
+            break
+        last_id = batch[-1][0]
+        for _row_id, raw in batch:
+            doi = norm_doi(raw or "")
+            if doi and doi not in seen:
+                seen.add(doi)
+                dois.append(doi)
+                if len(dois) >= cap:
+                    break
+    return dois
+
+
+def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: int) -> dict[str, dict]:
+    """At most `cap` DOIs, in list batches of 100. Stop while credits remain.
+
+    A row that already stores a topic field id is not asked again.
+    """
     seen: set[str] = set()
-    rows = list(session.scalars(select(CorpusPaper).where(_openalex_clause(CorpusPaper))))
-    papers = list(
-        session.scalars(
-            select(Paper).where(_openalex_clause(Paper), Paper.source != "calibration")
-        )
-    )
-    for row in [*rows, *papers]:
-        doi = norm_doi(row.doi or "")
-        if doi and doi not in seen:
-            seen.add(doi)
-            dois.append(doi)
+    dois = _rows_missing_topic(session, CorpusPaper, cap, seen)
+    if len(dois) < cap:
+        dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
     if not dois:
         return {}
+    print(f"openalex refresh dois={len(dois)} cap={cap}", flush=True)
     mailto, api_key = openalex_credentials(contact)
     http = PoliteClient(contact)
     found: dict[str, dict] = {}
+    remaining: float | None = None
     try:
-        for start in range(0, len(dois), 25):
+        for start in range(0, len(dois), _OPENALEX_BATCH):
+            if remaining is not None and remaining <= floor:
+                print("openalex refresh stopped: remaining credits at floor", flush=True)
+                break
+            if not http.breaker_allow("api.openalex.org"):
+                print("openalex refresh stopped early", flush=True)
+                break
+            chunk = dois[start : start + _OPENALEX_BATCH]
             try:
-                found.update(_openalex(http, dois[start : start + 25], mailto, api_key))
+                works, remaining = openalex_batch(http, chunk, mailto, api_key)
             except (RateLimited, UpstreamError, ValueError):
                 print("openalex refresh stopped early", flush=True)
+                break
+            found.update(works)
+            if remaining is not None and remaining <= floor:
+                print("openalex refresh stopped: remaining credits at floor", flush=True)
                 break
     finally:
         http.client.close()
@@ -164,6 +205,45 @@ def _mark_openalex(row) -> None:
         row.field_source = _OPENALEX_SOURCE
 
 
+def _store_topic(row, work: dict) -> None:
+    if row is None:
+        return
+    for key, value in topic_ids_from_work(work).items():
+        if value and not getattr(row, key, None):
+            setattr(row, key, value)
+
+
+def _has_identifier(row, paper=None) -> bool:
+    """A DOI or an OpenAlex id means keywords must not guess the field."""
+    for item in (row, paper):
+        if item is None:
+            continue
+        if item.doi or item.openalex_id:
+            return True
+    return False
+
+
+_TOPIC_ATTRS = ("topic_field_id", "topic_subfield_id", "topic_field", "topic_subfield")
+
+
+def _stored_field(row) -> str | None:
+    if row is None:
+        return None
+    subject = getattr(row, "subject", None) or ""
+    if not any(getattr(row, attr, None) for attr in _TOPIC_ATTRS) and not subject:
+        return None
+    # Subject alone is used only when it is a field or subfield name.
+    # Topic display names that do not name a discipline return None.
+    # Papers do not store that label; only the corpus row does.
+    return field_from_stored_topic(
+        field_id=row.topic_field_id or "",
+        subfield_id=row.topic_subfield_id or "",
+        field_name=row.topic_field or "",
+        subfield_name=row.topic_subfield or "",
+        subject="" if any(getattr(row, attr, None) for attr in _TOPIC_ATTRS) else subject,
+    )
+
+
 def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple[str, str, str]] | None = None) -> int:
     """Set fields from OpenAlex works. The same works a second time change nothing.
 
@@ -175,7 +255,8 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         return 0
     changed = 0
     seen: set[str] = set()
-    for row in session.scalars(select(CorpusPaper)):
+    for batch in _each_batch(session, CorpusPaper):
+      for row in batch:
         doi = norm_doi(row.doi or "")
         work = wanted.get(doi)
         if work is None:
@@ -192,6 +273,8 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
             continue
         old_row = row.field or ""
         old_paper = None if paper is None else (paper.field or "")
+        _store_topic(row, work)
+        _store_topic(paper, work)
         _mark_openalex(row)
         _mark_openalex(paper)
         row_changed = new != old_row
@@ -207,8 +290,9 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
         changed += 1
-    for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
-        if paper.id in seen:
+    for batch in _each_batch(session, Paper):
+      for paper in batch:
+        if paper.source == "calibration" or paper.id in seen:
             continue
         doi = norm_doi(paper.doi or "")
         work = wanted.get(doi)
@@ -221,6 +305,7 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         if not new:
             continue
         old = paper.field or ""
+        _store_topic(paper, work)
         _mark_openalex(paper)
         if new == old:
             continue
@@ -265,7 +350,8 @@ def reclassify_stored(
     changed = apply_topic_fields(session, works_by_doi or {}, moves)
     linked: set[str] = set()
     openalex_dois: set[str] = set()
-    for row in session.scalars(select(CorpusPaper)):
+    for batch in _each_batch(session, CorpusPaper):
+      for row in batch:
         doi = norm_doi(row.doi or "")
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if row.paper_id:
@@ -274,7 +360,13 @@ def reclassify_stored(
         if locked:
             changed += _apply_override(row, paper, locked, moves, doi)
             continue
-        if _known_openalex(row, paper):
+        stored = _stored_field(row) or _stored_field(paper)
+        if stored and row.field_source != _OPENALEX_SOURCE and (paper is None or paper.field_source != _OPENALEX_SOURCE):
+            changed += _assign_openalex(session, row, paper, stored, moves, doi)
+            if doi:
+                openalex_dois.add(doi)
+            continue
+        if _known_openalex(row, paper) or _has_identifier(row, paper):
             # Title and journal keywords must not replace an OpenAlex topic.
             # A row that only has an OpenAlex id keeps its field until a live
             # topic in this pass assigns one. That assignment already ran.
@@ -320,14 +412,24 @@ def reclassify_stored(
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
         changed += 1
-    for paper in session.scalars(select(Paper).where(Paper.source != "calibration")):
-        if paper.id in linked:
+    for batch in _each_batch(session, Paper):
+      for paper in batch:
+        if paper.source == "calibration" or paper.id in linked:
             continue
         doi = norm_doi(paper.doi or "")
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
-        if paper.field_source == _OPENALEX_SOURCE or paper.openalex_id or doi in openalex_dois:
+        stored = _stored_field(paper)
+        if stored and paper.field_source != _OPENALEX_SOURCE:
+            changed += _assign_openalex(session, None, paper, stored, moves, doi)
+            continue
+        if (
+            paper.field_source == _OPENALEX_SOURCE
+            or paper.openalex_id
+            or paper.doi
+            or doi in openalex_dois
+        ):
             continue
         new = reclassify_field(paper.field or "", title=paper.title or "")
         if new == paper.field:
@@ -337,5 +439,94 @@ def reclassify_stored(
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)
         changed += 1
+    changed += _revert_unconfirmed_medicine_moves(session, moves)
     changed += close_satisfied_field_suggestions(session)
+    return changed
+
+
+def _each_batch(session, model, size: int = 200):
+    """Load a slice, then drop it. A full table must not sit in memory."""
+    last = ""
+    while True:
+        rows = list(
+            session.scalars(select(model).where(model.id > last).order_by(model.id).limit(size))
+        )
+        if not rows:
+            break
+        yield rows
+        last = rows[-1].id
+        session.flush()
+        session.expire_all()
+
+
+def _assign_openalex(session, row, paper, new: str, moves, doi: str) -> int:
+    _mark_openalex(row)
+    _mark_openalex(paper)
+    moved = False
+    if row is not None and (row.field or "") != new:
+        old = row.field or ""
+        row.field = new
+        _remember(moves, doi, old, new)
+        moved = True
+    if paper is not None and (paper.field or "") != new:
+        old = paper.field or ""
+        paper.field = new
+        note_reclassified_field(session, paper, old, new)
+        if not moved:
+            _remember(moves, doi, old, new)
+        moved = True
+    return 1 if moved else 0
+
+
+def _revert_unconfirmed_medicine_moves(session, moves) -> int:
+    """Put medicine back when a cut-short fetch left only a keyword label.
+
+    A topic that was actually loaded is field_source openalex and is kept.
+    Biology moving to medicine is not touched.
+    """
+    changed = 0
+    seen: set[str] = set()
+    last = ""
+    while True:
+        rows = list(
+            session.scalars(
+                select(MetadataChange)
+                .where(
+                    MetadataChange.id > last,
+                    MetadataChange.source == "reclassify",
+                    MetadataChange.old_value == "medicine",
+                    MetadataChange.new_value.in_(_REVERT_NEW),
+                )
+                .order_by(MetadataChange.id)
+                .limit(200)
+            )
+        )
+        if not rows:
+            break
+        last = rows[-1].id
+        for change in rows:
+            if not change.paper_id or change.paper_id in seen:
+                continue
+            paper = session.get(Paper, change.paper_id)
+            if paper is None or paper.field_override or paper.field_source == _OPENALEX_SOURCE:
+                seen.add(change.paper_id or "")
+                continue
+            if paper.field != change.new_value or not (paper.doi or paper.openalex_id):
+                continue
+            old = paper.field or ""
+            paper.field = "medicine"
+            note_reclassified_field(session, paper, old, "medicine")
+            _remember(moves, norm_doi(paper.doi or ""), old, "medicine")
+            corpus = session.scalar(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id))
+            if (
+                corpus is not None
+                and not corpus.field_override
+                and corpus.field_source != _OPENALEX_SOURCE
+                and corpus.field == old
+            ):
+                corpus.field = "medicine"
+            changed += 1
+            seen.add(change.paper_id)
+        session.flush()
+        session.expire_all()
     return changed

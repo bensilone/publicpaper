@@ -90,7 +90,7 @@ def _paper(session, *, doi: str, field: str, title: str, override: str | None = 
         field_override=override,
         source="pmc_oa",
         public=True,
-        content_hash="sha256:" + doi,
+        content_hash="sha256:" + (doi or "none"),
         storage_key="",
         byte_size=1,
         created_at=utcnow(),
@@ -146,7 +146,7 @@ def test_reclassify_closes_a_matching_suggestion_and_records_history(client):
     try:
         paper, item = _paper(
             session,
-            doi="10.12688/f1000research.172015",
+            doi=None,
             field="math",
             title="TIMSS 2023 mathematics achievement of students in school",
         )

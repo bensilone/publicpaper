@@ -16,7 +16,7 @@ from publicpapers.checks.references import _crossref_retracted, norm_doi
 from publicpapers.corpus.dedupe import clean_pmcid, clean_pmid
 from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.records import CorpusDraft
-from publicpapers.fields import field_from_openalex
+from publicpapers.fields import field_from_openalex, topic_ids_from_work
 from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper
 
@@ -151,18 +151,31 @@ def _crossref_missing(http: PoliteClient, missing: list[CorpusDraft], mailto: st
         draft.enrichment_pending = True
 
 
-def _openalex(http: PoliteClient, dois: list[str], mailto: str, api_key: str) -> dict[str, dict]:
+def openalex_batch(
+    http: PoliteClient, dois: list[str], mailto: str, api_key: str
+) -> tuple[dict[str, dict], float | None]:
+    """One works list call for many DOIs. The filter is one credit, not one per DOI.
+
+    The second value is x-ratelimit-remaining when the response includes it.
+    """
     if not dois:
-        return {}
+        return {}, None
+    from publicpapers.corpus.http import credit_remaining
+
     params = {
         "filter": "doi:" + "|".join(dois),
-        "per-page": str(len(dois)),
+        "per-page": "100",
+        "select": "id,doi,display_name,publication_year,is_retracted,ids,primary_topic,topics",
         "mailto": mailto,
-        "select": "id,doi,display_name,publication_year,is_retracted,ids,topics,concepts",
     }
     if api_key:
         params["api_key"] = api_key
-    payload = http.get_json(_OPENALEX, params=params)
+    response = http.get(_OPENALEX, params=params)
+    if response.status_code != 200:
+        raise UpstreamError(f"status_{response.status_code}")
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise UpstreamError("not_json_object")
     found: dict[str, dict] = {}
     for work in payload.get("results") or []:
         if not isinstance(work, dict):
@@ -170,6 +183,11 @@ def _openalex(http: PoliteClient, dois: list[str], mailto: str, api_key: str) ->
         doi = norm_doi(str(work.get("doi") or ""))
         if doi:
             found[doi] = work
+    return found, credit_remaining(response.headers)
+
+
+def _openalex(http: PoliteClient, dois: list[str], mailto: str, api_key: str) -> dict[str, dict]:
+    found, _remaining = openalex_batch(http, dois, mailto, api_key)
     return found
 
 
@@ -209,8 +227,13 @@ def _apply_openalex(draft, work: dict) -> None:
             draft.year = int(work["publication_year"])
         except (TypeError, ValueError):
             pass
+    for key, value in topic_ids_from_work(work).items():
+        if value:
+            setattr(draft, key, value)
+    primary = work.get("primary_topic") if isinstance(work.get("primary_topic"), dict) else None
     topics = work.get("topics") or []
-    if draft.subject is None and topics and isinstance(topics[0], dict):
-        name = topics[0].get("display_name")
+    named = primary or (topics[0] if topics and isinstance(topics[0], dict) else None)
+    if draft.subject is None and isinstance(named, dict):
+        name = named.get("display_name")
         if name:
             draft.subject = str(name)[:200]

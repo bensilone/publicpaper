@@ -452,6 +452,23 @@ _REMAINING_HEADERS = frozenset(
 )
 
 
+def credit_remaining(headers: httpx.Headers) -> float | None:
+    """Daily request credits still unused, from the count header only.
+
+    The dollar remaining headers are a balance, not a request count. They are
+    not a reason to stop a job early.
+    """
+    for key in ("x-ratelimit-remaining", "ratelimit-remaining", "x-rate-limit-remaining"):
+        raw = headers.get(key)
+        if raw is None:
+            continue
+        try:
+            return float(raw)
+        except ValueError:
+            continue
+    return None
+
+
 def _budget_exhausted(headers: httpx.Headers) -> bool:
     """True when a primary remaining-credit header is present and already at zero.
 

@@ -221,7 +221,7 @@ def test_reclassify_moves_social_science_and_respects_override(client):
     try:
         moved = Paper(
             id=new_id(),
-            doi="10.9/nlp",
+            doi=None,
             title="Deep learning and natural language processing",
             authors=[],
             year=2021,

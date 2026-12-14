@@ -724,7 +724,15 @@ def _choose_item_on_paper(
     settings: Settings,
     now: datetime,
 ) -> Item | None:
-    filters = [*_eligible_filters(contributor, settings, now), Item.paper_id == paper.id]
+    from publicpapers.discovery import DISCOVERY_KINDS
+
+    # A newly opened paper can carry discovery units. Those stay on the
+    # discovery_rate branch and are not confirmation work.
+    filters = [
+        *_eligible_filters(contributor, settings, now),
+        Item.paper_id == paper.id,
+        Item.kind.not_in(DISCOVERY_KINDS),
+    ]
     items = list(
         session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters))
     )

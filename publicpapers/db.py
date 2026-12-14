@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from publicpapers.models import Base
+
+logger = logging.getLogger("publicpapers")
 
 # Columns created as json on the first deploy. Startup rewrites them to jsonb.
 _JSON_COLUMNS = (
@@ -41,8 +45,9 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
     try:
         from publicpapers.ledger import backfill_confirmed_checks
 
-        backfill_confirmed_checks(session)
+        written = backfill_confirmed_checks(session)
         session.commit()
+        logger.info("confirmed_check backfill rows=%s", written)
     finally:
         session.close()
 
@@ -149,6 +154,11 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_contributions_credit
+    ON contributions (contributor_id, role, target_type, target_id)
+    WHERE corrects_id IS NULL
+    """,
     "CREATE INDEX IF NOT EXISTS ix_open_questions_paper ON open_questions (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_leads_question ON leads (question_id)",
     # Assignment probes one indexed slice. Equalities lead, sample_key is the

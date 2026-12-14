@@ -10,12 +10,15 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper
 
 GENESIS = "0" * 64
+# Session-scoped until the boot transaction commits. A second boot skips.
+BACKFILL_LOCK = 7432100143
 ROLES = (
     "raised_question",
     "proposed_lead",
@@ -149,8 +152,33 @@ def _already(session: Session, contributor_id: str, role: str, target_id: str) -
     return found is not None
 
 
+def _backfill_lock(session: Session) -> bool:
+    """True when this boot may write. Postgres skips when another boot holds the lock."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": BACKFILL_LOCK}))
+
+
+def _insert_credit(session: Session, **kwargs) -> bool:
+    """Insert one automatic credit. A duplicate is ignored, not an error."""
+    if _already(session, kwargs["contributor_id"], kwargs["role"], kwargs["target_id"]):
+        return False
+    try:
+        with session.begin_nested():
+            append_contribution(session, **kwargs)
+    except IntegrityError:
+        return False
+    return True
+
+
 def backfill_confirmed_checks(session: Session) -> int:
-    """Credit contributors on checks that already reached consensus. A second run adds nothing."""
+    """Credit contributors on checks that already reached consensus. A second run adds nothing.
+
+    On Postgres a second concurrent boot does not wait and does not write.
+    """
+    if not _backfill_lock(session):
+        return 0
     items = session.scalars(
         select(Item).where(
             Item.confirmed_at.is_not(None),
@@ -161,17 +189,17 @@ def backfill_confirmed_checks(session: Session) -> int:
     added = 0
     for item in items:
         for contributor_id in item.confirmed_contributor_ids or []:
-            if not isinstance(contributor_id, str) or _already(session, contributor_id, "confirmed_check", item.id):
+            if not isinstance(contributor_id, str):
                 continue
-            append_contribution(
+            if _insert_credit(
                 session,
                 contributor_id=contributor_id,
                 role="confirmed_check",
                 target_type="check",
                 target_id=item.id,
                 summary=f"Confirmed check {item.kind}",
-            )
-            added += 1
+            ):
+                added += 1
     return added
 
 

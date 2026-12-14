@@ -91,6 +91,7 @@ FINDING_KINDS = (
     ("regression_row", "Regression row"),
     ("ratio_ci", "Ratio interval"),
     ("sig_stars", "Significance markers"),
+    ("code_consistency", "Code"),
 )
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
 _FINDING_KIND_VALUES = frozenset(_FINDING_KIND_LABELS)
@@ -163,6 +164,13 @@ _PUBLIC_EVIDENCE = {
     "method",
     "rows",
     "outcome",
+    "verdict",
+    "file",
+    "line_start",
+    "line_end",
+    "explanation",
+    "permalink",
+    "pinned_version",
 }
 
 
@@ -419,7 +427,7 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
     return row, token
 
 
-ITEM_KINDS = ("statistic", "table", "reference")
+ITEM_KINDS = ("statistic", "table", "reference", "code_consistency")
 
 
 def _fold_name(value: object) -> str:
@@ -476,7 +484,7 @@ def set_preferences(
         raise ApiError(
             422,
             "bad_kind",
-            "kinds must list statistic, table, or reference. Send [] to accept every kind.",
+            "kinds must list statistic, table, reference, or code_consistency. Send [] to accept every kind.",
         )
     if not kinds:
         contributor.kinds = []
@@ -488,7 +496,7 @@ def set_preferences(
             raise ApiError(
                 422,
                 "bad_kind",
-                "kinds must list statistic, table, or reference. Send [] to accept every kind.",
+                "kinds must list statistic, table, reference, or code_consistency. Send [] to accept every kind.",
             )
         if kind not in chosen:
             chosen.append(kind)
@@ -1533,7 +1541,13 @@ def _evaluate_rows(
         work = None
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(normalized)
-        label, evidence = run_check(normalized, item_kind=item.kind, work=work, quote=quote)
+        label, evidence = run_check(
+            normalized,
+            item_kind=item.kind,
+            work=work,
+            quote=quote,
+            item_text=item.text,
+        )
         evaluated.append(
             {
                 "check": check_name,
@@ -1790,7 +1804,12 @@ def reevaluate_submissions(
             evaluated = []
             for payload in payloads:
                 normalized = normalize_extraction(payload, item.kind)
-                label, evidence = run_check(normalized, item_kind=item.kind, quote=submission.quote)
+                label, evidence = run_check(
+                    normalized,
+                    item_kind=item.kind,
+                    quote=submission.quote,
+                    item_text=item.text,
+                )
                 evaluated.append(
                     {
                         "check": str(normalized.get("check") or ""),

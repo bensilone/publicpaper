@@ -43,6 +43,10 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         raise ExtractionError("bad_extraction", "extraction must be a JSON object.")
     data = dict(extraction)
     kind = infer_check(data, item_kind)
+    if kind == "code_consistency":
+        from publicpapers.checks.code_links import normalize_code_extraction
+
+        return normalize_code_extraction(data)
     if kind == "not_applicable":
         reason = data.get("reason")
         if reason is None:

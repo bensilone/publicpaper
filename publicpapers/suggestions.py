@@ -33,7 +33,7 @@ from publicpapers.scoring import Person, new_account_cluster_ids, touch_weight
 METADATA_CHECK_KIND = "metadata_check"
 SUGGESTION_KINDS = ("wrong_field", "wrong_kind", "garbled_text", "duplicate", "retracted")
 VOTES = ("agree", "disagree", "unsure")
-ITEM_KINDS = ("statistic", "table", "reference")
+ITEM_KINDS = ("statistic", "table", "reference", "code_consistency")
 _VALUE_KINDS = {"wrong_field", "wrong_kind", "duplicate"}
 _PLACEHOLDERS = {"probe", "test", "n/a", "na", "none", "x"}
 _DOI = re.compile(r"\b10\.\d{4,9}/\S+", re.I)

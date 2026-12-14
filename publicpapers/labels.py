@@ -97,9 +97,14 @@ REFERENCE_LABELS = frozenset(
 )
 
 
+CODE_LABELS = frozenset({CONSISTENT, INCONSISTENT, NOT_APPLICABLE})
+
+
 def labels_for_kind(kind: str) -> frozenset[str]:
     if kind == "reference":
         return REFERENCE_LABELS
+    if kind == "code_consistency":
+        return CODE_LABELS
     return STATISTIC_LABELS
 
 

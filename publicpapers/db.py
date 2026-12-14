@@ -143,6 +143,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
+    _dedupe_open_question_items(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
 
 
@@ -167,6 +168,11 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_open_questions_paper ON open_questions (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_leads_question ON leads (question_id)",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_open_question_extraction
+    ON items (paper_id)
+    WHERE kind = 'question_extraction' AND retired_at IS NULL
+    """,
     # Assignment probes one indexed slice. Equalities lead, sample_key is the
     # range, so LIMIT 1 does not sort the field. Era is a residual filter.
     """
@@ -353,6 +359,21 @@ def _backfill_submission_touches(engine) -> None:
                 "WHERE touched_at IS NULL"
             )
         )
+
+
+def _dedupe_open_question_items(engine) -> None:
+    """One open question unit per paper before the unique index is created."""
+    if "items" not in set(inspect(engine).get_table_names()):
+        return
+    session = make_session_factory(engine)()
+    try:
+        from publicpapers.discovery import dedupe_open_question_items
+
+        retired = dedupe_open_question_items(session)
+        session.commit()
+        logger.info("deduped_open_question_items count=%s", retired)
+    finally:
+        session.close()
 
 
 def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:

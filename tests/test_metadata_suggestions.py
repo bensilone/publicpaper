@@ -174,6 +174,20 @@ def test_apply_exclude_suggester_and_keep_verdict(client):
     created = _suggest(client, "flagger", item_id)
     assert created.status_code == 200, created.text
     check_id = _check_id(client, created.json()["suggestion_id"])
+    make_user(client, "not-meta")
+    early = client.post(
+        "/api/submissions",
+        headers=auth("not-meta"),
+        json={
+            "lease_id": _lease(client, "not-meta", check_id),
+            "model": "test-model",
+            "quote": "Metadata",
+            "extraction": {"check": "grim", "mean": "5.20", "n": 10},
+            "label": "consistent",
+        },
+    )
+    assert early.status_code == 422
+    assert early.json()["error"] == "not_a_metadata_check"
     history = client.get(f"/api/items/{item_id}/metadata-history", headers=auth("flagger"))
     assert history.json()["changes"] == []
     for index in range(5):
@@ -259,8 +273,8 @@ def test_apply_exclude_suggester_and_keep_verdict(client):
             "label": "consistent",
         },
     )
-    assert wrong.status_code == 422
-    assert wrong.json()["error"] == "not_a_metadata_check"
+    assert wrong.status_code == 409
+    assert wrong.json()["error"] == "item_retired"
 
 
 def test_disagreement_rejects_and_timeout_rejects(client):
@@ -623,3 +637,36 @@ def test_metadata_check_is_assigned_ahead_of_a_large_pool(client):
             json={"reason": "skip"},
         )
     assert seen
+
+
+def test_wrong_kind_cannot_propose_a_metadata_check(client):
+    make_user(client, "kind-author")
+    item_id = add_paper(
+        client,
+        doi="10.9/not-a-check-kind",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _lease(client, "kind-author", item_id)
+    refused = _suggest(
+        client,
+        "kind-author",
+        item_id,
+        kind="wrong_kind",
+        proposed_value="metadata_check",
+        reason="This snippet is a metadata check rather than a statistic.",
+        evidence="The unit asks for a field correction, which is not an item kind.",
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"] == "bad_kind"
+    assert "metadata_check" not in refused.json()["message"]
+    allowed = _suggest(
+        client,
+        "kind-author",
+        item_id,
+        kind="wrong_kind",
+        proposed_value="table",
+        reason="The snippet is a full table, not one statistic sentence.",
+        evidence="The text is a table of means with several rows and columns.",
+    )
+    assert allowed.status_code == 200, allowed.text

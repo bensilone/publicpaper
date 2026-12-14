@@ -1692,6 +1692,8 @@ def accept_submission(
     item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if item.retired_at is not None:
+        raise ApiError(409, "item_retired", "This item is retired and does not accept a submission.")
     if item.kind == METADATA_CHECK_KIND:
         raise ApiError(
             422,
@@ -2068,6 +2070,10 @@ def amend_submission_label(
         source,
         submission.server_label,
     )
+    from publicpapers.discovery import DISCOVERY_KINDS, reapply_amended_discovery
+
+    if item.kind in DISCOVERY_KINDS:
+        reapply_amended_discovery(session, submission, item)
     return submission_outcome(session, submission)
 
 

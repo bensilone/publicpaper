@@ -33,7 +33,9 @@ from publicpapers.scoring import Person, new_account_cluster_ids, touch_weight
 METADATA_CHECK_KIND = "metadata_check"
 SUGGESTION_KINDS = ("wrong_field", "wrong_kind", "garbled_text", "duplicate", "retracted")
 VOTES = ("agree", "disagree", "unsure")
-ITEM_KINDS = ("statistic", "table", "reference", "code_consistency", "metadata_check")
+# Kinds a wrong_kind suggestion may propose. metadata_check is an assignment
+# kind, not a kind an item can be changed into.
+PROPOSABLE_KINDS = ("statistic", "table", "reference", "code_consistency")
 _VALUE_KINDS = {"wrong_field", "wrong_kind", "duplicate"}
 _PLACEHOLDERS = {"probe", "test", "n/a", "na", "none", "x"}
 _DOI = re.compile(r"\b10\.\d{4,9}/\S+", re.I)
@@ -624,7 +626,7 @@ def _effect(session: Session, suggestion: MetadataSuggestion, item: Item | None,
         new = suggestion.proposed_value or old
         # Unconfirmed items are assigned later under the new kind.
         # A confirmed verdict, and every submission, stays.
-        if new in ITEM_KINDS:
+        if new in PROPOSABLE_KINDS:
             item.kind = new
         return old, item.kind
     if suggestion.kind == "garbled_text" and item is not None:
@@ -843,8 +845,8 @@ def _clean_proposed(session: Session, item: Item, kind: str, proposed_value: str
         return field
     if kind == "wrong_kind":
         name = raw.casefold()
-        if name not in ITEM_KINDS:
-            names = ", ".join(ITEM_KINDS)
+        if name not in PROPOSABLE_KINDS:
+            names = ", ".join(PROPOSABLE_KINDS)
             raise service.ApiError(422, "bad_kind", f"proposed_value must be one of: {names}.")
         if item.kind == name:
             raise service.ApiError(422, "no_change", "That is already the item kind.")

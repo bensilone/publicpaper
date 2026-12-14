@@ -698,6 +698,341 @@ def test_discovery_work_is_not_an_items_checked_count(client):
     assert me["discovery_contributions"] == 1
 
 
+def test_question_retire_is_single_flight_and_releases_open_leases(client):
+    from publicpapers.discovery import RETIRE_QUESTION_LOCK, retire_reference_question_items
+    from publicpapers.models import Lease, Paper
+
+    references = "References Smith J, et al. A cited paper. Nature. 2020;12:1-8. doi:10.1000/cited."
+    add_paper(client, doi="10.9/retire-lease", field="biology", texts=[("statistic", "Results. " + ("The treated group improved after adjustment. " * 12))])
+    make_user(client, "holder")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/retire-lease"))
+        bad = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=9,
+            text="Passage: " + references,
+            is_hidden_test=False,
+        )
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "holder"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=bad.id,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+        )
+        session.add(bad)
+        session.add(lease)
+        session.commit()
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            held = bind.engine.connect()
+            trans = held.begin()
+            assert held.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RETIRE_QUESTION_LOCK}).scalar()
+            assert retire_reference_question_items(session) == 0
+            session.commit()
+            assert session.get(Item, bad.id).retired_at is None
+            assert session.get(Lease, lease.id).released_at is None
+            trans.rollback()
+            held.close()
+        assert retire_reference_question_items(session) == 1
+        session.commit()
+        stored_lease = session.get(Lease, lease.id)
+        assert stored_lease.released_at is not None
+        assert stored_lease.release_reason == "cannot_process"
+        assert session.get(Item, bad.id).retired_at is not None
+        assert retire_reference_question_items(session) == 0
+    finally:
+        session.close()
+
+
+def test_a_second_open_question_item_loses_to_the_unique_index(client, monkeypatch):
+    from publicpapers.discovery import _open_question_item, ensure_question_item
+    from publicpapers.models import Paper
+
+    add_paper(client, doi="10.9/one-question", field="biology", texts=[("statistic", PASSAGE)])
+    session = client.app.state.Session()
+    try:
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/one-question"))
+        first = ensure_question_item(session, paper, PASSAGE)
+        session.commit()
+        calls = {"n": 0}
+        real = _open_question_item
+
+        def miss_once(bound, paper_id):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return real(bound, paper_id)
+
+        monkeypatch.setattr("publicpapers.discovery._open_question_item", miss_once)
+        again = ensure_question_item(session, paper, PASSAGE + " more prose")
+        assert again.id == first.id
+        session.commit()
+        open_rows = list(
+            session.scalars(
+                select(Item).where(
+                    Item.paper_id == paper.id,
+                    Item.kind == "question_extraction",
+                    Item.retired_at.is_(None),
+                )
+            )
+        )
+        assert [row.id for row in open_rows] == [first.id]
+    finally:
+        session.close()
+
+
+def test_duplicate_open_question_items_keep_the_oldest(client):
+    from sqlalchemy import inspect, text
+
+    from publicpapers.db import _ensure_indexes
+    from publicpapers.discovery import dedupe_open_question_items
+    from publicpapers.models import Contributor, Lease, Paper
+
+    add_paper(client, doi="10.9/dupe-q", field="biology", texts=[("statistic", PASSAGE)])
+    make_user(client, "dupe")
+    engine = client.app.state.engine
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS uq_open_question_extraction"))
+    session = client.app.state.Session()
+    try:
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/dupe-q"))
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "dupe"))
+        older = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=1,
+            text="Passage: older",
+            is_hidden_test=False,
+        )
+        newer = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=2,
+            text="Passage: newer",
+            is_hidden_test=False,
+        )
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=newer.id,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+        )
+        session.add(older)
+        session.add(newer)
+        session.add(lease)
+        session.commit()
+        assert dedupe_open_question_items(session) == 1
+        session.commit()
+        assert session.get(Item, older.id).retired_at is None
+        assert session.get(Item, newer.id).retired_at is not None
+        assert session.get(Lease, lease.id).released_at is not None
+        assert dedupe_open_question_items(session) == 0
+    finally:
+        session.close()
+    _ensure_indexes(engine)
+    names = {row["name"] for row in inspect(engine).get_indexes("items")}
+    assert "uq_open_question_extraction" in names
+
+
+def test_a_retired_item_rejects_a_submission(client):
+    statistic_id = add_paper(client, doi="10.9/retired-stat", field="biology", texts=[("statistic", PASSAGE)])[0]
+    question_id, _paper = _question_item(client, doi="10.9/retired-q")
+    make_user(client, "late-submit")
+    session = client.app.state.Session()
+    try:
+        for item_id in (statistic_id, question_id):
+            session.get(Item, item_id).retired_at = utcnow()
+        session.commit()
+    finally:
+        session.close()
+    statistic = lease_and_submit(
+        client,
+        "late-submit",
+        statistic_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        PASSAGE,
+        label="consistent",
+    )
+    assert statistic.status_code == 409
+    assert statistic.json()["error"] == "item_retired"
+    question = lease_and_submit(
+        client,
+        "late-submit",
+        question_id,
+        {"check": "question_extraction", "questions": []},
+        PASSAGE,
+        label="not_applicable",
+    )
+    assert question.status_code == 409
+    assert question.json()["error"] == "item_retired"
+
+
+def test_amending_a_reproduction_label_updates_publish_state(client):
+    from sqlalchemy import func
+
+    item_id, _paper = _question_item(client, doi="10.9/amend-repro")
+    for index in range(AGREE_TO_QUEUE):
+        assert _propose(client, f"aq{index}", item_id).status_code == 200
+    session = client.app.state.Session()
+    try:
+        discovery_id = session.scalar(select(Item.id).where(Item.kind == "discovery"))
+    finally:
+        session.close()
+    make_user(client, "aq-author")
+    assert (
+        lease_and_submit(
+            client,
+            "aq-author",
+            discovery_id,
+            {
+                "check": "discovery",
+                "verdict": "lead",
+                "claim": CLAIM,
+                "reasoning": "Read from the passage.",
+                "materials": [{"doi": "10.9/amend-repro", "pinned_version": "abc"}],
+                "how_to_check": "Read the pinned record.",
+            },
+            PASSAGE,
+            label="lead",
+        ).status_code
+        == 200
+    )
+    session = client.app.state.Session()
+    try:
+        reproduction_id = session.scalar(select(Item.id).where(Item.kind == "reproduction"))
+    finally:
+        session.close()
+    body = {
+        "check": "reproduction",
+        "verdict": "reproduced",
+        "explanation": "The count matches the passage.",
+    }
+    for index in range(REPRODUCE_TO_PUBLISH - 1):
+        name = f"aqr{index}"
+        make_user(client, name)
+        assert lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced").status_code == 200
+    assert client.get("/api/discoveries").json()["findings"] == []
+    make_user(client, "aq-last")
+    parked = lease_and_submit(
+        client,
+        "aq-last",
+        reproduction_id,
+        {"check": "reproduction", "verdict": "not_applicable", "explanation": "The passage is not the claim."},
+        CLAIM,
+        label="not_applicable",
+    )
+    assert parked.status_code == 200, parked.text
+    published = client.post(
+        f"/api/submissions/{parked.json()['submission_id']}/label",
+        headers=auth("aq-last"),
+        json={"label": "reproduced"},
+    )
+    assert published.status_code == 200, published.text
+    assert len(client.get("/api/discoveries").json()["findings"]) == 1
+    session = client.app.state.Session()
+    try:
+        credits = session.scalar(
+            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
+        )
+    finally:
+        session.close()
+    withdrawn = client.post(
+        f"/api/submissions/{parked.json()['submission_id']}/label",
+        headers=auth("aq-last"),
+        json={"label": "not_applicable"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert client.get("/api/discoveries").json()["findings"] == []
+    restored = client.post(
+        f"/api/submissions/{parked.json()['submission_id']}/label",
+        headers=auth("aq-last"),
+        json={"label": "reproduced"},
+    )
+    assert restored.status_code == 200, restored.text
+    assert len(client.get("/api/discoveries").json()["findings"]) == 1
+    session = client.app.state.Session()
+    try:
+        from publicpapers.discovery import sync_reproduction_state
+
+        item = session.get(Item, reproduction_id)
+        sync_reproduction_state(session, item)
+        session.commit()
+        again = session.scalar(
+            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
+        )
+        assert again == credits
+        assert session.scalar(select(Lead).where(Lead.status == "public")) is not None
+    finally:
+        session.close()
+
+
+def test_amending_a_question_label_updates_the_queue(client):
+    item_id, _paper = _question_item(client, doi="10.9/amend-q")
+    first = _propose(client, "qs0", item_id)
+    assert first.status_code == 200
+    for index in range(1, AGREE_TO_QUEUE):
+        assert _propose(client, f"qs{index}", item_id).status_code == 200
+    session = client.app.state.Session()
+    try:
+        assert session.scalar(select(OpenQuestion).where(OpenQuestion.status == "accepted")) is not None
+    finally:
+        session.close()
+    dropped = client.post(
+        f"/api/submissions/{first.json()['submission_id']}/label",
+        headers=auth("qs0"),
+        json={"label": "not_applicable"},
+    )
+    assert dropped.status_code == 200, dropped.text
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        question = session.scalar(select(OpenQuestion))
+        assert question.status == "pending"
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "qs0"))
+        assert person.id not in (question.support_ids or [])
+        discovery = session.scalar(select(Item).where(Item.kind == "discovery"))
+        assert discovery.retired_at is not None
+    finally:
+        session.close()
+    restored = client.post(
+        f"/api/submissions/{first.json()['submission_id']}/label",
+        headers=auth("qs0"),
+        json={"label": "consistent"},
+    )
+    assert restored.status_code == 200, restored.text
+    session = client.app.state.Session()
+    try:
+        from publicpapers.discovery import refresh_question_support
+
+        question = session.scalar(select(OpenQuestion))
+        assert question.status == "accepted"
+        discovery = session.scalar(select(Item).where(Item.kind == "discovery"))
+        assert discovery.retired_at is None
+        item = session.get(Item, item_id)
+        refresh_question_support(session, item)
+        session.commit()
+        assert session.scalar(select(OpenQuestion.status)) == "accepted"
+        open_discovery = session.scalar(
+            select(Item).where(Item.kind == "discovery", Item.retired_at.is_(None))
+        )
+        assert open_discovery is not None
+    finally:
+        session.close()
+
+
 def test_new_pages_do_not_use_forbidden_words():
     banned = ("fraud", "prize", "payment", "reward")
     roots = [

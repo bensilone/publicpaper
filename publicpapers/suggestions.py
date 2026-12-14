@@ -189,12 +189,14 @@ def _change_public(row: MetadataChange) -> dict:
     return body
 
 
-def note_reclassified_field(session: Session, paper: Paper, old: str, new: str) -> None:
+def note_reclassified_field(session: Session, paper: Paper | None, old: str, new: str, *, corpus=None) -> None:
     """Record one automated field move and close a matching open suggestion.
 
-    A no-op (old == new) writes nothing. A consensus override is not passed here.
+    A no-op (old == new) writes nothing. A corpus row with no opened paper is
+    recorded too, with paper_id empty and corpus_id set. A consensus override
+    is not passed here.
     """
-    if paper is None or old == new:
+    if old == new or (paper is None and corpus is None):
         return
     service = _service()
     now = service.utcnow()
@@ -202,7 +204,8 @@ def note_reclassified_field(session: Session, paper: Paper, old: str, new: str) 
         MetadataChange(
             id=service.new_id(),
             item_id=None,
-            paper_id=paper.id,
+            paper_id=None if paper is None else paper.id,
+            corpus_id=None if corpus is None else corpus.id,
             suggestion_id=None,
             kind="wrong_field",
             old_value=old,
@@ -214,7 +217,8 @@ def note_reclassified_field(session: Session, paper: Paper, old: str, new: str) 
             source="reclassify",
         )
     )
-    _close_open_field_suggestions(session, paper.id, new, now)
+    if paper is not None:
+        _close_open_field_suggestions(session, paper.id, new, now)
 
 
 def close_satisfied_field_suggestions(session: Session) -> int:

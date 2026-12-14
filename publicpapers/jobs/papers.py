@@ -26,6 +26,7 @@ _PR35_END = datetime(2026, 12, 14, 6, 20, tzinfo=timezone.utc)
 _DEC14_START = datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
 _DEC14_END = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
 _KEYWORD_TARGETS = ("social_science", "computer_science", "engineering")
+_KEYWORD_FIELDS = _KEYWORD_TARGETS
 
 # Rows still in these fields may disagree with OpenAlex. A later pass refetches them.
 _REFRESH_FIELDS = ("math", "physics", "social_science", "other")
@@ -102,34 +103,60 @@ def _needs_openalex(row) -> bool:
 
 
 def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
-    """DOIs that still need a live topic. Rows that already store one are skipped."""
+    """DOIs that still need a live topic. Keyword fields and needs_topic come first.
+
+    Rows that already store a topic field id are skipped. An exact topic name
+    in subject is also skipped, because that lookup needs no request.
+    """
+    from publicpapers.topics import field_for_topic_name
+    from sqlalchemy import and_, case, or_
+
     if cap < 1:
         return []
     dois: list[str] = []
-    last_id = ""
+    priority = case((model.field.in_(_KEYWORD_FIELDS), 0), else_=1)
+    columns = [model.id, model.doi, model.field]
+    if hasattr(model, "subject"):
+        columns.append(model.subject)
+    last_key = (-1, "")
     while len(dois) < cap:
         batch = session.execute(
-            select(model.id, model.doi)
+            select(*columns)
             .where(
-                model.id > last_id,
                 model.doi.is_not(None),
                 model.topic_field_id.is_(None),
-                model.field_source.is_(None),
                 model.field_override.is_(None),
+                or_(
+                    model.field_source.is_(None),
+                    model.field_source == "needs_topic",
+                    and_(model.field_source == _OPENALEX_SOURCE, model.field.in_(_KEYWORD_FIELDS)),
+                ),
+                or_(priority > last_key[0], and_(priority == last_key[0], model.id > last_key[1])),
             )
-            .order_by(model.id)
-            .limit(min(200, cap - len(dois)))
+            .order_by(priority, model.id)
+            .limit(min(200, max(cap - len(dois), 1)))
         ).all()
         if not batch:
             break
-        last_id = batch[-1][0]
-        for _row_id, raw in batch:
-            doi = norm_doi(raw or "")
+        last = batch[-1]
+        last_key = (0 if last.field in _KEYWORD_FIELDS else 1, last.id)
+        added = False
+        for row in batch:
+            subject = getattr(row, "subject", None) or ""
+            if subject and field_for_topic_name(subject):
+                continue
+            doi = norm_doi(row.doi or "")
             if doi and doi not in seen:
                 seen.add(doi)
                 dois.append(doi)
+                added = True
                 if len(dois) >= cap:
                     break
+        if not added and len(batch) < 200:
+            break
+        if not added:
+            # The page was only exact topic names. Keep scanning.
+            continue
     return dois
 
 
@@ -240,15 +267,29 @@ def _has_identifier(row, paper=None) -> bool:
 _TOPIC_ATTRS = ("topic_field_id", "topic_subfield_id", "topic_field", "topic_subfield")
 
 
-def _authoritative_field(row, paper=None) -> str | None:
-    """Exact topic title, or stored ids when the row is not already stamped.
+def _field_from_topic_id(field_id: str | None) -> str | None:
+    if not field_id:
+        return None
+    from publicpapers.fields import _bucket_from_openalex_id
 
-    Ids saved from a work describe the primary topic only. A later topic may
-    have been the one that set the field, so those ids must not replace a
-    stamp. An exact topic display name still does.
+    return _bucket_from_openalex_id(f"https://openalex.org/fields/{field_id}")
+
+
+def _authoritative_field(row, paper=None) -> str | None:
+    """Topic field id, then an exact topic title.
+
+    A stored field id always wins, including over an earlier keyword move and
+    over an openalex stamp. Ids describe the OpenAlex field. An exact topic
+    display name is the same fact when the id was never stored.
     """
     from publicpapers.topics import field_for_topic_name
 
+    for item in (row, paper):
+        if item is None:
+            continue
+        mapped = _field_from_topic_id(getattr(item, "topic_field_id", None))
+        if mapped:
+            return mapped
     subject = getattr(row, "subject", None) or ""
     named = field_for_topic_name(subject) if subject else None
     if named:
@@ -321,9 +362,15 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
             _remember(moves, doi, old_row, new)
         if paper_changed:
             paper.field = new
-            note_reclassified_field(session, paper, old_paper, new)
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
+        note_reclassified_field(
+            session,
+            paper,
+            old_paper if paper_changed else old_row,
+            new,
+            corpus=row,
+        )
         changed += 1
     for batch in _each_batch(session, Paper):
       for paper in batch:
@@ -406,9 +453,20 @@ def reclassify_stored(
                 openalex_dois.add(doi)
             continue
         if _known_openalex(row, paper) or _has_identifier(row, paper):
-            # Title and journal keywords must not replace an OpenAlex topic.
-            # A row that only has an OpenAlex id keeps its field until a live
-            # topic in this pass assigns one. That assignment already ran.
+            # No topic id and no exact topic name. Keywords must not guess.
+            # A preprint can still be put back to the field intake would store.
+            if (row.field or "") in _KEYWORD_FIELDS and not row.topic_field_id:
+                recovered = _intake_field(row)
+                if recovered and recovered != (row.field or ""):
+                    changed += _assign_field(session, row, paper, recovered, moves, doi, source=None)
+                    if doi:
+                        openalex_dois.add(doi)
+                    continue
+                if row.field_source != "needs_topic":
+                    row.field_source = "needs_topic"
+                if doi:
+                    openalex_dois.add(doi)
+                continue
             target = _stamped_field(row, paper)
             if doi:
                 openalex_dois.add(doi)
@@ -425,7 +483,7 @@ def reclassify_stored(
             if paper is not None and paper.field != target:
                 old = paper.field or ""
                 paper.field = target
-                note_reclassified_field(session, paper, old, target)
+                note_reclassified_field(session, paper, old, target, corpus=row)
                 _remember(moves, doi, old, target)
                 moved = True
             if moved:
@@ -447,9 +505,15 @@ def reclassify_stored(
             _remember(moves, doi, old_row, new)
         if paper_changed:
             paper.field = new
-            note_reclassified_field(session, paper, old_paper, new)
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
+        note_reclassified_field(
+            session,
+            paper,
+            old_paper if paper_changed else old_row,
+            new,
+            corpus=row,
+        )
         changed += 1
     for batch in _each_batch(session, Paper):
       for paper in batch:
@@ -500,22 +564,52 @@ def _each_batch(session, model, size: int = 200):
 
 
 def _assign_openalex(session, row, paper, new: str, moves, doi: str) -> int:
-    _mark_openalex(row)
-    _mark_openalex(paper)
+    return _assign_field(session, row, paper, new, moves, doi, source=_OPENALEX_SOURCE)
+
+
+def _assign_field(session, row, paper, new: str, moves, doi: str, *, source: str | None) -> int:
+    note_old = None
     moved = False
     if row is not None and (row.field or "") != new:
         old = row.field or ""
         row.field = new
         _remember(moves, doi, old, new)
+        note_old = old
         moved = True
     if paper is not None and (paper.field or "") != new:
         old = paper.field or ""
         paper.field = new
-        note_reclassified_field(session, paper, old, new)
-        if not moved:
+        if note_old is None:
             _remember(moves, doi, old, new)
+        note_old = old
         moved = True
+    if source == _OPENALEX_SOURCE:
+        _mark_openalex(row)
+        _mark_openalex(paper)
+    if moved and note_old is not None:
+        note_reclassified_field(session, paper, note_old, new, corpus=row)
     return 1 if moved else 0
+
+
+def _intake_field(row) -> str | None:
+    """Replay preprint intake. That is the only stored path back to the original field.
+
+    Europe PMC and PMC keep no separate original field. updated_at is not
+    touched by reclassify, so it does not date the keyword move.
+    """
+    if row is None or row.source not in {"medrxiv", "biorxiv"}:
+        return None
+    from publicpapers.fields import field_from_text
+    from publicpapers.topics import field_for_topic_name
+
+    if row.subject and field_for_topic_name(row.subject):
+        return None
+    guessed = field_from_text(f"{row.subject or ''} {row.title or ''}")
+    if guessed:
+        return guessed
+    if row.source == "medrxiv":
+        return "medicine"
+    return "biology"
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -608,6 +702,8 @@ def diagnose_restore(session=None) -> int:
     buckets: dict[str, list[str]] = {}
     hours: Counter[str] = Counter()
     pass1 = 0
+    corpus_counts: Counter[str] = Counter()
+    corpus_samples: dict[str, list[str]] = {}
     try:
         for paper_id, when, old_value, new_value in _day_reclassify_rows(session):
             if old_value != "medicine" or new_value not in _KEYWORD_TARGETS:
@@ -634,6 +730,7 @@ def diagnose_restore(session=None) -> int:
             elif reason == "current_field_differs":
                 detail = f"{detail} history={new_value} current={current}"
             buckets.setdefault(reason, []).append(detail)
+        _collect_corpus_buckets(session, corpus_counts, corpus_samples)
     finally:
         if own_session:
             session.close()
@@ -657,7 +754,54 @@ def diagnose_restore(session=None) -> int:
         print(f"{reason} {len(items)}", flush=True)
         for sample in items[:3]:
             print(f"  {sample}", flush=True)
+    print("corpus rows:", flush=True)
+    print(
+        "signals: no original-field column; updated_at is not written by reclassify; "
+        "field_source is openalex, needs_topic, or empty; subject is a topic title or a preprint category.",
+        flush=True,
+    )
+    for key in (
+        "topic_id_corrects",
+        "topic_id_aligned",
+        "exact_subject_corrects",
+        "exact_subject_aligned",
+        "intake_recover",
+        "needs_fetch",
+    ):
+        print(f"{key} {corpus_counts[key]}", flush=True)
+        for sample in corpus_samples.get(key, []):
+            print(f"  {sample}", flush=True)
     return 0
+
+
+def _collect_corpus_buckets(session, counts: Counter, samples: dict[str, list[str]]) -> None:
+    """Read-only. How corpus rows would be corrected without a network call."""
+    from publicpapers.topics import field_for_topic_name
+
+    for batch in _each_batch(session, CorpusPaper):
+        for row in batch:
+            if not row.doi or row.field_override:
+                continue
+            doi = norm_doi(row.doi or "")
+            mapped = _field_from_topic_id(row.topic_field_id)
+            if mapped:
+                key = "topic_id_corrects" if mapped != (row.field or "") else "topic_id_aligned"
+            else:
+                named = field_for_topic_name(row.subject) if row.subject else None
+                if named:
+                    key = "exact_subject_corrects" if named != (row.field or "") else "exact_subject_aligned"
+                elif (row.field or "") in _KEYWORD_FIELDS:
+                    recovered = _intake_field(row)
+                    if recovered and recovered != (row.field or ""):
+                        key = "intake_recover"
+                    else:
+                        key = "needs_fetch"
+                else:
+                    continue
+            counts[key] += 1
+            bucket = samples.setdefault(key, [])
+            if doi and len(bucket) < 3:
+                bucket.append(doi)
 
 
 def _revert_pr35_medicine_moves(session, moves) -> int:

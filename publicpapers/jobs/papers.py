@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
@@ -18,9 +19,10 @@ from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper, MetadataChange, Paper
 
 _OPENALEX_BATCH = 100
-# Keyword moves off medicine while a topic fetch was cut short. A later topic
-# can still replace these. Biology to medicine is left as it was.
-_REVERT_NEW = ("social_science", "computer_science", "engineering")
+# PR #35 pass 1, about 12:50–1:10 AM ET on 14 Dec 2026 (UTC-5).
+# Ten minutes of padding on each side, so 12:40–1:20 AM ET.
+_PR35_START = datetime(2026, 12, 14, 5, 40, tzinfo=timezone.utc)
+_PR35_END = datetime(2026, 12, 14, 6, 20, tzinfo=timezone.utc)
 
 # Rows still in these fields may disagree with OpenAlex. A later pass refetches them.
 _REFRESH_FIELDS = ("math", "physics", "social_science", "other")
@@ -167,18 +169,20 @@ def _remember(moves: list[tuple[str, str, str]] | None, doi: str, old: str, new:
 
 def _print_field_changes(moves: list[tuple[str, str, str]]) -> None:
     """old -> new counts, with a few DOIs. No request headers and no keys."""
-    if not moves:
-        return
     grouped: dict[tuple[str, str], list[str]] = {}
     for old, new, doi in moves:
         grouped.setdefault((old, new), [])
         if doi and doi not in grouped[(old, new)] and len(grouped[(old, new)]) < 3:
             grouped[(old, new)].append(doi)
-    print("field changes:", flush=True)
     counts = Counter((old, new) for old, new, _doi in moves)
-    for (old, new), count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
-        sample = " ".join(grouped[(old, new)])
-        print(f"  {old} -> {new} {count} {sample}".rstrip(), flush=True)
+    if counts:
+        print("field changes:", flush=True)
+        for (old, new), count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+            sample = " ".join(grouped[(old, new)])
+            print(f"  {old} -> {new} {count} {sample}".rstrip(), flush=True)
+    away = sum(count for (old, new), count in counts.items() if old == "medicine" and new != "medicine")
+    back = sum(count for (old, new), count in counts.items() if new == "medicine" and old != "medicine")
+    print(f"medicine summary: away {away} back {back}", flush=True)
 
 
 def _has_openalex_id(row) -> bool:
@@ -439,7 +443,7 @@ def reclassify_stored(
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)
         changed += 1
-    changed += _revert_unconfirmed_medicine_moves(session, moves)
+    changed += _revert_pr35_medicine_moves(session, moves)
     changed += close_satisfied_field_suggestions(session)
     return changed
 
@@ -478,14 +482,23 @@ def _assign_openalex(session, row, paper, new: str, moves, doi: str) -> int:
     return 1 if moved else 0
 
 
-def _revert_unconfirmed_medicine_moves(session, moves) -> int:
-    """Put medicine back when a cut-short fetch left only a keyword label.
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
-    A topic that was actually loaded is field_source openalex and is kept.
-    Biology moving to medicine is not touched.
+
+def _revert_pr35_medicine_moves(session, moves) -> int:
+    """Restore medicine after the keyword pass on 14 Dec 2026, 12:40–1:20 AM ET.
+
+    The earlier restore missed most rows. It only looked at three destination
+    fields, and it ran after topic-title guesses had already changed the field
+    and stamped field_source. This uses the last reclassify row in that window
+    whose old value is medicine. A topic that has since been confirmed
+    (field_source openalex) is kept. The field is restored only when it is
+    still the value that window wrote.
     """
-    changed = 0
-    seen: set[str] = set()
+    latest: dict[str, tuple[datetime, str, str]] = {}
     last = ""
     while True:
         rows = list(
@@ -494,8 +507,8 @@ def _revert_unconfirmed_medicine_moves(session, moves) -> int:
                 .where(
                     MetadataChange.id > last,
                     MetadataChange.source == "reclassify",
-                    MetadataChange.old_value == "medicine",
-                    MetadataChange.new_value.in_(_REVERT_NEW),
+                    MetadataChange.applied_at >= _PR35_START,
+                    MetadataChange.applied_at < _PR35_END,
                 )
                 .order_by(MetadataChange.id)
                 .limit(200)
@@ -505,28 +518,35 @@ def _revert_unconfirmed_medicine_moves(session, moves) -> int:
             break
         last = rows[-1].id
         for change in rows:
-            if not change.paper_id or change.paper_id in seen:
+            if not change.paper_id or change.applied_at is None:
                 continue
-            paper = session.get(Paper, change.paper_id)
-            if paper is None or paper.field_override or paper.field_source == _OPENALEX_SOURCE:
-                seen.add(change.paper_id or "")
+            when = _as_utc(change.applied_at)
+            if when < _PR35_START or when >= _PR35_END:
                 continue
-            if paper.field != change.new_value or not (paper.doi or paper.openalex_id):
-                continue
-            old = paper.field or ""
-            paper.field = "medicine"
-            note_reclassified_field(session, paper, old, "medicine")
-            _remember(moves, norm_doi(paper.doi or ""), old, "medicine")
-            corpus = session.scalar(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id))
-            if (
-                corpus is not None
-                and not corpus.field_override
-                and corpus.field_source != _OPENALEX_SOURCE
-                and corpus.field == old
-            ):
-                corpus.field = "medicine"
-            changed += 1
-            seen.add(change.paper_id)
-        session.flush()
+            previous = latest.get(change.paper_id)
+            if previous is None or previous[0] <= when:
+                latest[change.paper_id] = (when, change.old_value or "", change.new_value or "")
         session.expire_all()
+    changed = 0
+    for paper_id, (_when, old_value, new_value) in latest.items():
+        if old_value != "medicine" or not new_value or new_value == "medicine":
+            continue
+        paper = session.get(Paper, paper_id)
+        if paper is None or paper.field_override or paper.field_source == _OPENALEX_SOURCE:
+            continue
+        if paper.field != new_value:
+            continue
+        old = paper.field or ""
+        paper.field = "medicine"
+        note_reclassified_field(session, paper, old, "medicine")
+        _remember(moves, norm_doi(paper.doi or ""), old, "medicine")
+        corpus = session.scalar(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id))
+        if (
+            corpus is not None
+            and not corpus.field_override
+            and corpus.field_source != _OPENALEX_SOURCE
+            and corpus.field == old
+        ):
+            corpus.field = "medicine"
+        changed += 1
     return changed

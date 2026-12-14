@@ -4,8 +4,10 @@ import httpx
 
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.metadata import openalex_batch
+from datetime import timedelta
+
 from publicpapers.fields import field_from_stored_topic, reclassify_field
-from publicpapers.jobs.papers import _fetch_openalex_for_reclassify, reclassify_stored
+from publicpapers.jobs.papers import _PR35_START, _fetch_openalex_for_reclassify, _print_field_changes, reclassify_stored
 from publicpapers.models import CorpusPaper, MetadataChange, Paper
 from publicpapers.service import new_id, utcnow
 
@@ -25,6 +27,132 @@ def _paper(session, **kwargs):
     )
     session.add(row)
     return row
+
+
+def test_topic_display_names_map_only_when_exact():
+    assert field_from_stored_topic(subject="Hearing Impairment and Communication") == "psychology"
+    assert field_from_stored_topic(subject="Cardiovascular Health and Disease Prevention") == "medicine"
+    assert field_from_stored_topic(subject="Parkinson's Disease Mechanisms and Treatments") == "medicine"
+    # "communication" is inside the topic title. That is not a reason to call it social science.
+    assert field_from_stored_topic(subject="Community Communication Workshop") is None
+    assert field_from_stored_topic(subject="Neuroscience") == "biology"
+
+
+def test_subject_topic_name_sets_the_field_and_an_unknown_name_does_not(client):
+    session = client.app.state.Session()
+    try:
+        hearing = _paper(
+            session,
+            doi="10.9/hearing",
+            title="A first description of Auslan handshapes",
+            field="medicine",
+        )
+        heart = _paper(
+            session,
+            doi="10.9/heart",
+            title="A note",
+            field="social_science",
+        )
+        park = _paper(
+            session,
+            doi="10.9/park-topic",
+            title="A note",
+            field="social_science",
+        )
+        unknown = _paper(
+            session,
+            doi="10.9/unknown-topic",
+            title="Deep learning for classroom students",
+            field="medicine",
+        )
+        session.flush()
+        for paper, subject in (
+            (hearing, "Hearing Impairment and Communication"),
+            (heart, "Cardiovascular Health and Disease Prevention"),
+            (park, "Parkinson's Disease Mechanisms and Treatments"),
+            (unknown, "Community Communication Workshop"),
+        ):
+            session.add(
+                CorpusPaper(
+                    id=new_id(),
+                    doi=paper.doi,
+                    title=paper.title,
+                    year=2020,
+                    field=paper.field,
+                    subject=subject,
+                    source="europepmc",
+                    source_url="https://example.test/" + paper.doi,
+                    paper_id=paper.id,
+                    sample_key=1,
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+        session.commit()
+        assert reclassify_stored(session, {}) == 3
+        session.commit()
+        session.expire_all()
+        assert session.get(Paper, hearing.id).field == "psychology"
+        assert session.get(Paper, hearing.id).field_source == "openalex"
+        assert session.get(Paper, heart.id).field == "medicine"
+        assert session.get(Paper, park.id).field == "medicine"
+        assert session.get(Paper, unknown.id).field == "medicine"
+        assert session.get(Paper, unknown.id).field_source is None
+    finally:
+        session.close()
+
+
+def test_pr35_window_restores_the_last_medicine_move(client, capsys):
+    session = client.app.state.Session()
+    try:
+        paper = _paper(
+            session,
+            doi="10.9/window",
+            title="A methods note",
+            field="biology",
+        )
+        outside = _paper(
+            session,
+            doi="10.9/outside",
+            title="A methods note",
+            field="engineering",
+        )
+        session.flush()
+        inside = _PR35_START + timedelta(minutes=10)
+        later = _PR35_START + timedelta(minutes=20)
+        for old, new, when, target in (
+            ("medicine", "social_science", inside, paper.id),
+            ("medicine", "biology", later, paper.id),
+            ("medicine", "engineering", utcnow(), outside.id),
+        ):
+            session.add(
+                MetadataChange(
+                    id=new_id(),
+                    item_id=None,
+                    paper_id=target,
+                    suggestion_id=None,
+                    kind="wrong_field",
+                    old_value=old,
+                    new_value=new,
+                    suggester_login=None,
+                    confirmer_count=0,
+                    suggested_at=when,
+                    applied_at=when,
+                    source="reclassify",
+                )
+            )
+        session.commit()
+        moves: list[tuple[str, str, str]] = []
+        assert reclassify_stored(session, {}, moves) == 1
+        session.commit()
+        session.expire_all()
+        assert session.get(Paper, paper.id).field == "medicine"
+        assert session.get(Paper, outside.id).field == "engineering"
+        _print_field_changes(moves)
+        printed = capsys.readouterr().out
+        assert "medicine summary: away 0 back 1" in printed
+    finally:
+        session.close()
 
 
 def test_bmj_style_title_stays_medicine():
@@ -114,8 +242,8 @@ def test_keyword_medicine_moves_revert_once(client):
                 new_value="social_science",
                 suggester_login=None,
                 confirmer_count=0,
-                suggested_at=utcnow(),
-                applied_at=utcnow(),
+                suggested_at=_PR35_START + timedelta(minutes=15),
+                applied_at=_PR35_START + timedelta(minutes=15),
                 source="reclassify",
             )
         )

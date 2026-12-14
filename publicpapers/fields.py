@@ -467,9 +467,8 @@ def field_from_stored_topic(
 ) -> str | None:
     """Field from ids and names already stored on the row. No network call.
 
-    A subject string counts only when it is itself an OpenAlex field or
-    subfield name. A topic display name that does not name a discipline
-    does not guess.
+    A subject string counts only as an exact topic display name, or as an
+    exact OpenAlex field name. A topic title is not scanned for keywords.
     """
     if field_id or subfield_id or field_name or subfield_name:
         work = {
@@ -491,10 +490,13 @@ def field_from_stored_topic(
     label = subject.strip()
     if not label:
         return None
-    named = _OPENALEX_FIELD.get(label.casefold())
-    if named:
-        return named
-    return _from_subfield(label)
+    from publicpapers.topics import field_for_topic_name
+
+    mapped = field_for_topic_name(label)
+    if mapped:
+        return mapped
+    # Exact field display name only. "Communication" inside a topic title is not social science.
+    return _OPENALEX_FIELD.get(label.casefold())
 
 
 def field_from_openalex(work: dict | None) -> str | None:

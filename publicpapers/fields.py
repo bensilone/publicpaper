@@ -386,21 +386,19 @@ def _from_domain(name: str) -> str | None:
 
 
 def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
-    """Domain and subfield override a Mathematics or Physics parent field.
+    """Subfield and field decide. The domain does not.
 
-    OpenAlex files Statistics and Probability under Mathematics, and files
-    Mathematics under Physical Sciences. A social or clinical paper whose
-    primary topic is a statistics method was therefore labeled math.
+    OpenAlex files Statistics under Mathematics, and Mathematics under
+    Physical Sciences. Health Sciences and Life Sciences are domains, so they
+    must not turn an engineering or statistics topic into medicine or biology.
     """
+    del domain
     sub = _from_subfield(subfield)
-    dom = _from_domain(domain)
     parent = _OPENALEX_FIELD.get(field.strip().casefold())
     if sub in {"medicine", "biology", "psychology", "social_science", "chemistry", "computer_science", "engineering"}:
         return sub
-    if dom in {"medicine", "biology", "social_science"} and parent in {None, "math", "physics", "other"}:
-        return dom
     if sub == "other" and parent == "math":
-        return dom or "other"
+        return "other"
     if parent in {"math", "physics"}:
         if sub == "math" and parent == "math":
             return "math"
@@ -412,12 +410,12 @@ def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
             return "physics"
         if sub in {"math", "physics"}:
             return sub
-        return dom or "other"
+        return "other"
     if parent:
         return parent
     if sub in {"math", "physics"}:
         return sub
-    return dom
+    return None
 
 
 _CONCRETE = {
@@ -575,29 +573,334 @@ def field_from_stored_topic(
     return _OPENALEX_FIELD.get(label.casefold())
 
 
-def field_from_openalex(work: dict | None) -> str | None:
-    """Field from the OpenAlex topic list.
+# Title and abstract signals. A hit is a tie-break, not a field by itself.
+# Generic words (attention, reading, questionnaire, forecasting, reliability) are
+# not rules. A stored field changes only when a phrase agrees with a topic.
+_KEYWORD_WEIGHT = 0.15
+_FIELD_MARGIN = 0.2
+_DISCIPLINE = {"medicine", "biology", "social_science", "chemistry", "psychology"}
+_ML_TERMS = re.compile(
+    r"\bmachine learning\b|\bneural\b|\bdeep learning\b|\bbenchmark\b|"
+    r"\bclassification\b|\balgorithm|\bdataset\b|\bmodel\b",
+    re.I,
+)
+_PARTICIPANTS = re.compile(r"\bparticipants?\b|\bexperiment", re.I)
+_ART_EXPERIMENT = re.compile(r"\bart[- ]judg(?:e)?ment\b|\baesthetic[- ]perception\b", re.I)
+_SCALE_OR_QUESTIONNAIRE = re.compile(r"\bquestionnaire\b|\bscale\b", re.I)
+_KEYWORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\brfid\b|\bwind[- ]turbine\b|\bfootwear\b|\bbiomechan|\bjoint kinetics\b",
+            re.I,
+        ),
+        "engineering",
+    ),
+    (re.compile(r"\bfaers\b|\bknee[- ]rehab\b", re.I), "medicine"),
+    (
+        re.compile(
+            r"\binsight scale\b|\bself[- ]reflection\b|\bart[- ]judg(?:e)?ment\b|"
+            r"\battention (?:study|task)\b|\bperception (?:study|task)\b|"
+            r"\breading (?:study|task)\b",
+            re.I,
+        ),
+        "psychology",
+    ),
+    (
+        re.compile(
+            r"\bnatural language processing\b|\btime[- ]series classification\b|"
+            r"\bclassification benchmark\b",
+            re.I,
+        ),
+        "computer_science",
+    ),
+    (re.compile(r"\btimss\b", re.I), "social_science"),
+)
 
-    A pure mathematics primary stays mathematics, and a later mathematics
-    topic does not relabel a medicine, biology, or social-science primary.
-    Statistics, applied mathematics, and theoretical computer science are
-    filed under Mathematics, and a physics method is often the first topic
-    of a biology or archaeology paper. Those method primaries yield to a
-    later life, health, social, or chemistry topic.
+
+def keyword_field(text: str) -> str | None:
+    """One specific title or abstract phrase, or None.
+
+    Bare attention, reading, perception, questionnaire, forecasting, education,
+    antenna, yaw, rehab, and adverse-event words are not hits. Time-series
+    forecasting counts only next to a machine-learning term. Hardware
+    reliability counts only when the text is not a questionnaire or a scale.
+    Visual attention counts only with participants or an experiment.
     """
-    if not work:
+    blob = text or ""
+    if _ART_EXPERIMENT.search(blob) and _PARTICIPANTS.search(blob):
+        return "psychology"
+    if re.search(r"\bvisual attention\b", blob, re.I) and _PARTICIPANTS.search(blob):
+        return "psychology"
+    if re.search(r"\bhardware reliability\b|\breliability test\b", blob, re.I):
+        if _SCALE_OR_QUESTIONNAIRE.search(blob) is None:
+            return "engineering"
+    if re.search(r"\btime[- ]series forecasting\b", blob, re.I) and _ML_TERMS.search(blob):
+        return "computer_science"
+    for pattern, field in _KEYWORD_RULES:
+        if pattern.search(blob):
+            return field
+    return None
+
+
+def _topic_weight(topic: dict, index: int) -> float:
+    raw = topic.get("score")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value > 0:
+        return value
+    if index == 0:
+        return 1.0
+    return 0.5 / index
+
+
+def _method_primary(topic: dict, classified: str | None) -> bool:
+    """Statistics and physics methods yield. A pure math primary does not."""
+    if classified == "math":
+        return False
+    if classified in {"other", "physics"}:
+        return True
+    subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+    return "statistic" in subfield or "theoretical computer science" in subfield
+
+
+def _topic_ref(topic: dict) -> str:
+    ident = str(topic.get("id") or "")
+    if ident:
+        return ident.rstrip("/").rsplit("/", 1)[-1]
+    field = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+    return _id_digits(sub.get("id")) or _id_digits(field.get("id"))
+
+
+def _topic_is_arts(topic: dict) -> bool:
+    return _label(topic.get("field") if isinstance(topic.get("field"), dict) else {}) == "arts and humanities"
+
+
+def _topic_is_psych_or_neuro(topic: dict) -> bool:
+    field = _label(topic.get("field") if isinstance(topic.get("field"), dict) else {})
+    sub = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+    blob = f"{field} {sub}"
+    return "psychology" in blob or "neuroscience" in blob
+
+
+def _art_experiment(text: str) -> bool:
+    """Art-judgement and aesthetic-perception studies with participants."""
+    return bool(_ART_EXPERIMENT.search(text) and _PARTICIPANTS.search(text))
+
+
+def _keyword_applies(scores: dict[str, float], topics: list[dict], bonus: str | None, current: str | None) -> bool:
+    """Keyword weight is a tie-break, or the only signal when no topic exists.
+
+    It does not override a stored field unless a topic subfield already maps
+    to that same field.
+    """
+    if not bonus:
+        return False
+    if not topics:
+        return not current or current not in FIELDS
+    if len(scores) < 2:
+        return False
+    ordered = sorted(scores.values(), reverse=True)
+    if ordered[0] - ordered[1] > _FIELD_MARGIN:
+        return False
+    if current and current in FIELDS and bonus != current:
+        return bonus in scores
+    return True
+
+
+def explain_field(
+    work: dict | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    current: str | None = None,
+) -> dict:
+    """Proposed field, score by field, and the top three topics.
+
+    A statistics or physics primary yields to a later life, health, social,
+    chemistry, or psychology topic. A pure math primary stays. A title phrase
+    adds ``_KEYWORD_WEIGHT`` only when the top two topic fields are within
+    ``_FIELD_MARGIN``, or when the work has no topics and no stored field.
+    Overriding a stored field also needs the phrase to agree with a topic
+    subfield. Arts and Humanities is social science only when Psychology and
+    Neuroscience are absent from the top three. When ``current`` is set, the
+    stored field stays unless the new one leads by ``_FIELD_MARGIN`` or the
+    stored field is not among the topics.
+    """
+    text = " ".join(part for part in (title, abstract) if part)
+    topics = _iter_topics(work or {})[:3]
+    psych_neuro = any(_topic_is_psych_or_neuro(topic) for topic in topics)
+    scored: list[tuple[str | None, float, dict]] = []
+    scores: dict[str, float] = {}
+    for index, topic in enumerate(topics):
+        field = _classify_topic(topic)
+        if psych_neuro and _topic_is_arts(topic) and field == "social_science":
+            field = None
+        weight = _topic_weight(topic, index)
+        scored.append((field, weight, topic))
+        if field:
+            scores[field] = scores.get(field, 0.0) + weight
+    if scored and _method_primary(topics[0], scored[0][0]):
+        primary_field = scored[0][0]
+        if primary_field and any(field in _DISCIPLINE for field, _weight, _topic in scored[1:]):
+            scores[primary_field] = scores.get(primary_field, 0.0) - scored[0][1]
+            if scores[primary_field] <= 0:
+                scores.pop(primary_field, None)
+    if _art_experiment(text) and scores.get("social_science"):
+        scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
+    elif _art_experiment(text) and not scores and (not current or current in {None, "", "social_science"}):
+        scores["psychology"] = 1.0
+    bonus = keyword_field(text)
+    if _keyword_applies(scores, topics, bonus, current):
+        scores[bonus] = scores.get(bonus, 0.0) + _KEYWORD_WEIGHT
+    proposed = _choose_field(scores, current)
+    details = [
+        {
+            "id": _topic_ref(topic),
+            "name": str(topic.get("display_name") or ""),
+            "field": field or "",
+            "score": weight,
+        }
+        for field, weight, topic in scored
+    ]
+    return {"field": proposed, "scores": scores, "topics": details}
+
+
+def _choose_field(scores: dict[str, float], current: str | None) -> str | None:
+    if not scores:
         return None
-    topics = _iter_topics(work)
+    winner = max(scores, key=lambda field: (scores[field], field))
+    if scores[winner] <= 0:
+        return None
+    if not current or current not in FIELDS:
+        return winner
+    held = scores.get(current, 0.0)
+    if winner == current:
+        return current
+    if held <= 0:
+        return winner
+    if scores[winner] >= held + _FIELD_MARGIN:
+        return winner
+    return current
+
+
+def field_from_openalex(
+    work: dict | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    current: str | None = None,
+) -> str | None:
+    """Field from the top OpenAlex topics, weighted by score, plus a title tie-break.
+
+    A pure mathematics primary stays mathematics. Statistics and a physics
+    method yield to a later life, health, social, chemistry, or psychology
+    topic. The OpenAlex domain is not a field.
+    """
+    if not work and not title and not abstract:
+        return None
+    return explain_field(work, title=title, abstract=abstract, current=current)["field"]
+
+
+def topics_payload(work: dict | None) -> list[dict] | None:
+    """Top three OpenAlex topics, with the score OpenAlex sent."""
+    topics = _iter_topics(work or {})[:3]
     if not topics:
         return None
-    primary = _classify_topic(topics[0])
-    if primary == "math" or primary in _CONCRETE:
-        return primary
-    for topic in topics[1:]:
-        later = _classify_topic(topic)
-        if later in _CONCRETE:
-            return later
-    return primary
+    payload = []
+    for topic in topics:
+        field = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+        sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+        domain = topic.get("domain") if isinstance(topic.get("domain"), dict) else {}
+        payload.append(
+            {
+                "id": str(topic.get("id") or ""),
+                "display_name": str(topic.get("display_name") or ""),
+                "score": topic.get("score"),
+                "field": {
+                    "id": str(field.get("id") or ""),
+                    "display_name": str(field.get("display_name") or ""),
+                },
+                "subfield": {
+                    "id": str(sub.get("id") or ""),
+                    "display_name": str(sub.get("display_name") or ""),
+                },
+                "domain": {"display_name": str(domain.get("display_name") or "")},
+            }
+        )
+    return payload
+
+
+def work_from_row(row) -> dict:
+    """A work dict from stored top-3 topics, or from the one stored primary topic."""
+    if row is None:
+        return {}
+    stored = getattr(row, "topics_json", None)
+    if isinstance(stored, list) and any(isinstance(topic, dict) for topic in stored):
+        return {"topics": [topic for topic in stored if isinstance(topic, dict)][:3]}
+    field_id = getattr(row, "topic_field_id", None) or ""
+    sub_id = getattr(row, "topic_subfield_id", None) or ""
+    field_name = getattr(row, "topic_field", None) or ""
+    sub_name = getattr(row, "topic_subfield", None) or ""
+    if not any((field_id, sub_id, field_name, sub_name)):
+        return {}
+    return {
+        "primary_topic": {
+            "id": field_id,
+            "display_name": sub_name or field_name,
+            "field": {
+                "id": f"https://openalex.org/fields/{field_id}" if field_id else "",
+                "display_name": field_name,
+            },
+            "subfield": {
+                "id": f"https://openalex.org/subfields/{sub_id}" if sub_id else "",
+                "display_name": sub_name,
+            },
+        }
+    }
+
+
+def decide_field(
+    row=None,
+    paper=None,
+    work_or_stored_topics=None,
+    title: str = "",
+    abstract: str = "",
+    current: str | None = None,
+) -> dict:
+    """One field decision for a fetched work or for topics already stored.
+
+    ``apply_topic_fields`` and ``reclassify_stored`` both call this. A second
+    call with the same topics, title, and current field returns the same field.
+    """
+    work = work_or_stored_topics if isinstance(work_or_stored_topics, dict) else {}
+    if not work:
+        work = work_from_row(row) or work_from_row(paper)
+    if not title:
+        title = " ".join(
+            part
+            for part in (
+                getattr(row, "title", "") or "" if row is not None else "",
+                getattr(paper, "title", "") or "" if paper is not None else "",
+            )
+            if part
+        )
+    if not abstract:
+        abstract = " ".join(
+            part
+            for part in (
+                getattr(row, "abstract_text", "") or "" if row is not None else "",
+                getattr(paper, "abstract_text", "") or "" if paper is not None else "",
+            )
+            if part
+        )
+    if current is None:
+        current = (getattr(paper, "field", None) if paper is not None else None) or (
+            getattr(row, "field", None) if row is not None else None
+        )
+    return explain_field(work, title=title, abstract=abstract, current=current or None)
 
 
 def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:

@@ -1,0 +1,475 @@
+"""Field mapping for the papers the reclassify passes got wrong."""
+
+import httpx
+
+from publicpapers.corpus.http import PoliteClient
+from publicpapers.corpus.metadata import match_openalex_works, openalex_batch
+from publicpapers.fields import _KEYWORD_WEIGHT, explain_field, field_from_openalex, keyword_field
+
+
+def _topic(domain, field, subfield, name, *, score=None, field_id="", topic_id=""):
+    row = {
+        "id": topic_id,
+        "display_name": name,
+        "domain": {"display_name": domain},
+        "field": {"display_name": field, "id": field_id},
+        "subfield": {"display_name": subfield},
+    }
+    if score is not None:
+        row["score"] = score
+    return row
+
+
+def _work(*topics, title=""):
+    return {"display_name": title, "topics": list(topics)}
+
+
+def _propose(title: str, *topics, current: str = ""):
+    work = {"topics": list(topics)}
+    return field_from_openalex(work, title=title, current=current or None)
+
+
+def test_domain_does_not_override_the_field():
+    assert (
+        field_from_openalex(
+            _work(_topic("Health Sciences", "Engineering", "Electrical and Electronic Engineering", "Wind turbines"))
+        )
+        == "engineering"
+    )
+    assert (
+        field_from_openalex(
+            _work(_topic("Life Sciences", "Computer Science", "Artificial Intelligence", "Language models"))
+        )
+        == "computer_science"
+    )
+    assert (
+        field_from_openalex(
+            _work(_topic("Social Sciences", "Psychology", "Experimental Psychology", "Attention"))
+        )
+        == "psychology"
+    )
+    assert (
+        field_from_openalex(_work(_topic("Health Sciences", "Health Professions", "Pharmacy", "Drug safety")))
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(_work(_topic("Social Sciences", "Decision Sciences", "Statistics", "A method")))
+        == "other"
+    )
+
+
+def test_high_score_topics_keep_their_field():
+    """A 0.97–0.99 topic is not moved by a title phrase."""
+    cs = _topic("Physical Sciences", "Computer Science", "Artificial Intelligence", "Transformers", score=0.98)
+    medicine = _topic("Health Sciences", "Medicine", "Cardiology", "Hypertension", score=0.97)
+    electrical = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Electrical and Electronic Engineering",
+        "Power systems",
+        score=0.98,
+    )
+    earth = _topic("Physical Sciences", "Earth and Planetary Sciences", "Atmospheric Science", "Storms", score=0.98)
+    engineering = _topic("Physical Sciences", "Engineering", "Mechanical Engineering", "Manipulation", score=0.99)
+    cases = [
+        ("Attention is all you need: a transformer for translation", cs, "computer_science"),
+        ("Questionnaire-based study of hypertension", medicine, "medicine"),
+        ("Load forecasting for power grids", electrical, "engineering"),
+        ("A reading comprehension benchmark", cs, "computer_science"),
+        ("tactile perception for dexterous manipulation", engineering, "engineering"),
+        ("Station-specific thunderstorm forecasting", earth, "other"),
+        ("reliability test of the questionnaire", medicine, "medicine"),
+        ("Wind turbine blade study for patients", medicine, "medicine"),
+        ("flexible printed UHF RFID review", cs, "computer_science"),
+    ]
+    for title, topic, expected in cases:
+        assert _propose(title, topic, current=expected) == expected, title
+        decision = explain_field({"topics": [topic]}, title=title, current=expected)
+        assert set(decision["scores"]) == {expected}
+        assert abs(decision["scores"][expected] - topic["score"]) < 1e-9
+
+
+def test_keyword_breaks_a_near_tie_only_with_agreement():
+    assert 0.1 <= _KEYWORD_WEIGHT <= 0.25
+    engineering = _topic(
+        "Physical Sciences", "Engineering", "Electrical and Electronic Engineering", "Circuits", score=0.55
+    )
+    medicine = _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.40)
+    biology = _topic("Life Sciences", "Biochemistry, Genetics and Molecular Biology", "Cell Biology", "Cells", score=0.40)
+    moved = explain_field(
+        {"topics": [engineering, medicine]},
+        title="hardware reliability test of a circuit",
+        current="medicine",
+    )
+    assert moved["field"] == "engineering"
+    assert abs(moved["scores"]["engineering"] - (0.55 + _KEYWORD_WEIGHT)) < 1e-9
+    stayed = explain_field(
+        {"topics": [medicine, biology]},
+        title="hardware reliability test of a circuit",
+        current="medicine",
+    )
+    assert stayed["field"] == "medicine"
+    assert "engineering" not in stayed["scores"]
+
+
+def test_keyword_table_is_explicit():
+    assert keyword_field("UHF RFID review") == "engineering"
+    assert keyword_field("wind-turbine yaw") == "engineering"
+    assert keyword_field("yaw control of a motor") is None
+    assert keyword_field("antenna layout") is None
+    assert keyword_field("time-series forecasting evaluation") is None
+    assert keyword_field("time-series forecasting with a neural benchmark") == "computer_science"
+    assert keyword_field("Load forecasting for power grids") is None
+    assert keyword_field("Station-specific thunderstorm forecasting") is None
+    assert keyword_field("art-judgement study") == "psychology"
+    assert keyword_field("bimekizumab FAERS counts") == "medicine"
+    assert keyword_field("math-education data sheet") is None
+    assert keyword_field("TIMSS classroom results") == "social_science"
+    assert keyword_field("adverse events in the trial") is None
+    assert keyword_field("rehab protocol") is None
+    assert keyword_field("knee-rehab after surgery") == "medicine"
+    assert keyword_field("questionnaire CFA of a personality inventory") is None
+    assert keyword_field("reliability test of the questionnaire") is None
+    assert keyword_field("hardware reliability test of a circuit") == "engineering"
+    assert keyword_field("nlp pipeline") is None
+    assert keyword_field("natural language processing for clinical notes") == "computer_science"
+    assert keyword_field("On the homotopy of spheres") is None
+    assert keyword_field("A reading of the meter") is None
+    assert keyword_field("Attention is all you need") is None
+    assert keyword_field("visual attention in a circuit") is None
+    assert keyword_field("visual attention experiment with participants") == "psychology"
+    assert keyword_field("a reading study of comprehension") == "psychology"
+
+
+def test_arts_humanities_yields_when_psychology_or_neuroscience_is_present():
+    arts = _topic("Social Sciences", "Arts and Humanities", "Visual Arts", "Painting", score=0.8)
+    psychology = _topic("Social Sciences", "Psychology", "Experimental Psychology", "Cognition", score=0.4)
+    neuroscience = _topic("Life Sciences", "Neuroscience", "Cognitive Neuroscience", "Visual cortex", score=0.7)
+    alone = field_from_openalex(_work(arts), title="A history of oil painting")
+    assert alone == "social_science"
+    with_psychology = field_from_openalex(
+        _work(arts, psychology),
+        title="Art-judgement experiment with participants",
+        current="social_science",
+    )
+    assert with_psychology == "psychology"
+    with_neuroscience = field_from_openalex(
+        _work(arts, neuroscience),
+        title="A catalogue of drawings",
+    )
+    assert with_neuroscience == "biology"
+    experiment = field_from_openalex(
+        _work(_topic("Social Sciences", "Social Sciences", "Sociology", "Culture", score=0.9)),
+        title="Aesthetic-perception experiment with participants",
+        current="social_science",
+    )
+    assert experiment == "psychology"
+    study = field_from_openalex(
+        _work(_topic("Social Sciences", "Social Sciences", "Sociology", "Culture", score=0.9)),
+        title="art-judgement study of aesthetic preference",
+        current="social_science",
+    )
+    assert study == "social_science"
+
+
+def test_close_biology_and_medicine_scores_do_not_flap():
+    biology = _topic("Life Sciences", "Biochemistry, Genetics and Molecular Biology", "Cell Biology", "Cells", score=0.55)
+    medicine = _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.50)
+    work = {"topics": [biology, medicine]}
+    assert field_from_openalex(work, current="biology") == "biology"
+    assert field_from_openalex(work, current="medicine") == "medicine"
+    strong = {
+        "topics": [
+            _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.9),
+            _topic("Life Sciences", "Biochemistry, Genetics and Molecular Biology", "Cell Biology", "Cells", score=0.2),
+        ]
+    }
+    assert field_from_openalex(strong, current="biology") == "medicine"
+    decision = explain_field(strong, current="biology")
+    assert decision["scores"]["medicine"] > decision["scores"]["biology"]
+
+
+def test_openalex_results_match_by_doi_not_by_position():
+    medicine = {"doi": "https://doi.org/10.9/medicine", "display_name": "A drug trial", "topics": []}
+    preprint = {
+        "doi": "https://doi.org/10.9/published",
+        "ids": {"doi": "https://doi.org/10.1101/preprint"},
+        "display_name": "The preprint",
+        "topics": [],
+    }
+    # Returned in the opposite order from the request. The medicine DOI was not requested.
+    found = match_openalex_works(["10.9/turbine", "10.1101/preprint"], [medicine, preprint])
+    assert "10.9/medicine" not in found
+    assert "10.9/turbine" not in found
+    assert found["10.1101/preprint"]["display_name"] == "The preprint"
+    single = match_openalex_works(
+        ["10.1101/preprint"],
+        [
+            {
+                "doi": "https://doi.org/10.9/published",
+                "ids": {"doi": "https://doi.org/10.1101/preprint"},
+                "display_name": "Published record",
+            }
+        ],
+        single=True,
+    )
+    assert single["10.1101/preprint"]["display_name"] == "Published record"
+    unrelated = match_openalex_works(
+        ["10.1101/preprint"],
+        [{"doi": "https://doi.org/10.9/someone-else", "display_name": "Wrong paper"}],
+        single=True,
+    )
+    assert unrelated == {}
+
+
+def test_a_missed_batch_doi_gets_one_lookup():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        filt = request.url.params.get("filter") or ""
+        calls.append(filt)
+        if filt == "doi:10.9/turbine|10.9/kept":
+            return httpx.Response(
+                200,
+                json={"results": [{"doi": "https://doi.org/10.9/kept", "display_name": "Kept"}]},
+                headers={"x-ratelimit-remaining": "5000"},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "doi": "https://doi.org/10.9/published",
+                        "ids": {"doi": "https://doi.org/10.9/turbine"},
+                        "display_name": "Turbine record",
+                    }
+                ]
+            },
+            headers={"x-ratelimit-remaining": "4999"},
+        )
+
+    http = PoliteClient(
+        "agents@publicpapers.io",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        pace=False,
+    )
+    found, remaining = openalex_batch(http, ["10.9/turbine", "10.9/kept"], "agents@publicpapers.io", "")
+    assert set(found) == {"10.9/kept"}
+    assert remaining == 5000
+    missed, remaining = openalex_batch(http, ["10.9/turbine"], "agents@publicpapers.io", "", single=True)
+    assert missed["10.9/turbine"]["display_name"] == "Turbine record"
+    assert calls[0] == "doi:10.9/turbine|10.9/kept"
+    assert calls[1] == "doi:10.9/turbine"
+    assert "10.9/kept" not in missed
+
+
+def test_diagnose_uses_the_reclassify_decision():
+    from types import SimpleNamespace
+
+    from publicpapers.jobs.papers import decision_for_stored
+
+    paper = SimpleNamespace(
+        title="Questionnaire-based study of hypertension",
+        abstract_text="",
+        field="medicine",
+        topics_json=None,
+        topic_field_id="27",
+        topic_subfield_id="2705",
+        topic_field="Medicine",
+        topic_subfield="Cardiology",
+    )
+    decision = decision_for_stored(paper)
+    assert decision["field"] == "medicine"
+    assert decision["scores"]["medicine"] >= 0.97 or decision["scores"]["medicine"] == 1.0
+
+
+def test_rfid_apply_and_stored_loop_agree(client):
+    from publicpapers.jobs.papers import reclassify_stored
+    from publicpapers.models import CorpusPaper, Paper
+    from publicpapers.service import new_id, utcnow
+
+    session = client.app.state.Session()
+    try:
+        paper = Paper(
+            id=new_id(),
+            doi="10.9/rfid-review",
+            title="flexible printed UHF RFID review",
+            authors=[],
+            year=2020,
+            field="engineering",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:rfid",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        row = CorpusPaper(
+            id=new_id(),
+            doi=paper.doi,
+            title=paper.title,
+            year=2020,
+            field="engineering",
+            source="europepmc",
+            source_url="https://example.test/rfid",
+            paper_id=paper.id,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(paper)
+        session.flush()
+        session.add(row)
+        session.commit()
+        work = {
+            "display_name": paper.title,
+            "topics": [
+                _topic(
+                    "Physical Sciences",
+                    "Computer Science",
+                    "Computer Networks and Communications",
+                    "Printed electronics",
+                    score=0.98,
+                    field_id="https://openalex.org/fields/17",
+                )
+            ],
+        }
+        assert reclassify_stored(session, {paper.doi: work}) == 1
+        session.commit()
+        session.expire_all()
+        stored_paper = session.get(Paper, paper.id)
+        stored_row = session.get(CorpusPaper, row.id)
+        assert stored_paper.field == "computer_science"
+        assert stored_row.field == "computer_science"
+        assert stored_row.topics_json
+        assert stored_row.topics_json[0]["display_name"] == "Printed electronics"
+        assert reclassify_stored(session, {paper.doi: work}) == 0
+    finally:
+        session.close()
+
+
+def test_refresh_asks_for_misfiles_and_skips_stored_top3(client):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import inspect
+
+    from publicpapers.db import upgrade_schema
+    from publicpapers.jobs.papers import _refresh_dois
+    from publicpapers.models import CorpusPaper, MetadataChange
+    from publicpapers.service import new_id, utcnow
+
+    session = client.app.state.Session()
+    try:
+        names = {column["name"] for column in inspect(session.get_bind()).get_columns("corpus_papers")}
+        assert "topics_json" in names
+        upgrade_schema(session.get_bind())
+        evening = CorpusPaper(
+            id=new_id(),
+            doi="10.9/evening-misfile",
+            title="A stamped methods note",
+            year=2020,
+            field="medicine",
+            topic_field_id="27",
+            topic_field="Medicine",
+            source="europepmc",
+            source_url="https://example.test/evening",
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        keyword = CorpusPaper(
+            id=new_id(),
+            doi="10.9/keyword-disagree",
+            title="UHF RFID review",
+            year=2020,
+            field="medicine",
+            topic_field_id="27",
+            topic_field="Medicine",
+            source="europepmc",
+            source_url="https://example.test/keyword",
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        mapping = CorpusPaper(
+            id=new_id(),
+            doi="10.9/mapping-disagree",
+            title="A methods note",
+            year=2020,
+            field="medicine",
+            topic_field_id="17",
+            topic_field="Computer Science",
+            source="europepmc",
+            source_url="https://example.test/mapping",
+            sample_key=3,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        stored = CorpusPaper(
+            id=new_id(),
+            doi="10.9/already-top3",
+            title="UHF RFID review",
+            year=2020,
+            field="medicine",
+            topic_field_id="17",
+            topic_field="Computer Science",
+            topics_json=[
+                {
+                    "display_name": "Printed electronics",
+                    "score": 0.98,
+                    "field": {"display_name": "Computer Science", "id": "https://openalex.org/fields/17"},
+                    "subfield": {"display_name": "Computer Networks and Communications"},
+                }
+            ],
+            source="europepmc",
+            source_url="https://example.test/top3",
+            sample_key=4,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        missing = CorpusPaper(
+            id=new_id(),
+            doi="10.9/still-missing",
+            title="Needs a topic",
+            year=2020,
+            field="medicine",
+            field_source="needs_fetch",
+            source="europepmc",
+            source_url="https://example.test/missing",
+            sample_key=5,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all([evening, keyword, mapping, stored, missing])
+        when = datetime(2026, 12, 15, 0, 41, tzinfo=timezone.utc)
+        session.add(
+            MetadataChange(
+                id=new_id(),
+                item_id=None,
+                paper_id=None,
+                corpus_id=evening.id,
+                suggestion_id=None,
+                kind="wrong_field",
+                old_value="engineering",
+                new_value="medicine",
+                suggester_login=None,
+                confirmer_count=0,
+                suggested_at=when,
+                applied_at=when,
+                source="reclassify",
+            )
+        )
+        session.commit()
+        seen: set[str] = set()
+        first = _refresh_dois(session, 1, seen)
+        assert first == ["10.9/evening-misfile"]
+        seen.clear()
+        dois = _refresh_dois(session, 2000, seen)
+        assert "10.9/evening-misfile" in dois
+        assert "10.9/keyword-disagree" in dois
+        assert "10.9/mapping-disagree" in dois
+        assert "10.9/still-missing" in dois
+        assert "10.9/already-top3" not in dois
+        assert len(dois) <= 2000
+    finally:
+        session.close()

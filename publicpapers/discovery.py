@@ -71,7 +71,15 @@ _FRONT = re.compile(
 )
 _CITE = re.compile(r"\b(et al\.?|doi[:\s]|vol\.|pp\.|pmid)\b|\(\d{4}[a-z]?\)", re.I)
 _FIGURE = re.compile(r"^\s*(figure|fig\.|table)\s+\d+\b", re.I)
-_PREFER = re.compile(r"\b(results|discussion|limitations|future work|conclusions?)\b", re.I)
+_PREFER = re.compile(
+    r"\b(abstract|introduction|results|discussion|limitations|future work|conclusions?)\b",
+    re.I,
+)
+_LATEX = re.compile(r"\\[A-Za-z]+|\$[^$]+\$")
+_PROSE_FUNCTION = frozenset(
+    "the a an of and in to for with from by on is are was were has have had be been "
+    "this that these those as or at into over after before than then we our their".split()
+)
 _MIN_PASSAGE = 400
 
 
@@ -87,13 +95,40 @@ def _citation_sentence(sentence: str) -> bool:
     return False
 
 
+def passage_lacks_prose(text: str) -> bool:
+    """Tables, symbol lists, LaTeX, and garbled text are not passages to question."""
+    prose = text or ""
+    if "\ufffd" in prose or len(re.findall(r"[ÃÂ]", prose)) >= 4:
+        return True
+    if len(_LATEX.findall(prose)) >= 3:
+        return True
+    sentences = [sentence for sentence in _sentences(prose) if len(sentence) >= 40 and not _citation_sentence(sentence)]
+    if len(sentences) < 2:
+        return True
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", prose)
+    tokens = re.findall(r"\S+", prose)
+    if not words or not tokens or len(words) / len(tokens) < 0.55:
+        return True
+    function = sum(1 for word in words if word.casefold() in _PROSE_FUNCTION)
+    if function / len(words) < 0.08:
+        return True
+    if sum(character.isdigit() for character in prose) / max(len(prose), 1) > 0.25:
+        return True
+    symbols = sum(1 for character in prose if character in "{}[]<>\\|_=^~")
+    if symbols / max(len(prose), 1) > 0.08:
+        return True
+    return False
+
+
 def passage_is_unusable(text: str) -> bool:
-    """A bibliography entry, front matter, or a fragment too short to question."""
+    """A bibliography entry, front matter, table, or a fragment too short to question."""
     prose = " ".join((text or "").split())
     if len(prose) < _MIN_PASSAGE:
         return True
     head = prose[:120]
     if _FRONT.search(head) or _FIGURE.match(prose):
+        return True
+    if passage_lacks_prose(prose):
         return True
     sentences = _sentences(prose)
     return not any(len(sentence) >= 40 and not _citation_sentence(sentence) for sentence in sentences)
@@ -257,10 +292,14 @@ def retire_reference_question_items(session: Session) -> int:
         )
     )
     retired = 0
+    unprose = 0
     now = _now()
     for item in rows:
-        if not passage_is_unusable(passage_from_item(item.text)):
+        passage = passage_from_item(item.text)
+        if not passage_is_unusable(passage):
             continue
+        if passage_lacks_prose(passage):
+            unprose += 1
         try:
             with session.begin_nested():
                 item.retired_at = now
@@ -282,6 +321,7 @@ def retire_reference_question_items(session: Session) -> int:
         except IntegrityError:
             continue
         retired += 1
+    logger.info("retired_unprose_question_items count=%s", unprose)
     return retired
 
 
@@ -350,8 +390,24 @@ def discovery_status(session: Session) -> dict:
     leads = {"private": 0, "public": 0, "retired": 0}
     for status, count in session.execute(select(Lead.status, func.count()).group_by(Lead.status)):
         leads[str(status)] = int(count)
+    from publicpapers.fields import FIELDS
+
+    by_field = {field: 0 for field in FIELDS}
+    for field, count in session.execute(
+        select(Paper.field, func.count())
+        .join(Item, Item.paper_id == Paper.id)
+        .where(
+            Item.kind == "question_extraction",
+            Item.retired_at.is_(None),
+            Item.is_hidden_test.is_(False),
+        )
+        .group_by(Paper.field)
+    ):
+        if field in by_field:
+            by_field[field] = int(count)
     return {
         "question_extraction_open": _items("question_extraction"),
+        "question_extraction_open_by_field": by_field,
         "questions_awaiting_agreement": awaiting,
         "questions_confirmed": confirmed,
         "discovery_open": _items("discovery"),
@@ -477,30 +533,73 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
 
         ranked.sort(key=_rank)
         ids = [row[0] for row in ranked[:need]]
-        buckets[field] = list(session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"]))))
-    created = 0
-    while created < need:
+        loaded = {
+            paper.id: paper
+            for paper in session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"])))
+        }
+        buckets[field] = [loaded[paper_id] for paper_id in ids if paper_id in loaded]
+    quota = max(1, target // len(FIELDS))
+    added_by = {field: 0 for field in FIELDS}
+    usable = {field: False for field in FIELDS}
+
+    def _take(field: str) -> bool:
+        while buckets[field]:
+            paper = buckets[field].pop(0)
+            passage = passage_for_paper(session, paper, storage)
+            if not passage:
+                continue
+            try:
+                with session.begin_nested():
+                    ensure_question_item(session, paper, passage)
+            except IntegrityError:
+                logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
+                continue
+            usable[field] = True
+            added_by[field] += 1
+            return True
+        return False
+
+    progressed = True
+    while progressed and sum(added_by.values()) < target:
         progressed = False
         for field in FIELDS:
-            while buckets[field]:
-                paper = buckets[field].pop(0)
-                passage = passage_for_paper(session, paper, storage)
-                if not passage:
-                    continue
-                try:
-                    with session.begin_nested():
-                        ensure_question_item(session, paper, passage)
-                except IntegrityError:
-                    logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
-                    continue
-                created += 1
+            if added_by[field] >= quota:
+                continue
+            if _take(field):
                 progressed = True
+            if sum(added_by.values()) >= target:
                 break
-            if created >= need:
+    # A field with no usable paper gives its quota away. A short field does not.
+    empty = [field for field in FIELDS if not usable[field]]
+    borrow = quota * len(empty)
+    borrowed = 0
+    donors = [field for field in FIELDS if usable[field]]
+    progressed = True
+    while progressed and borrowed < borrow and sum(added_by.values()) < target and donors:
+        progressed = False
+        for field in donors:
+            if _take(field):
+                borrowed += 1
+                progressed = True
+            if borrowed >= borrow or sum(added_by.values()) >= target:
                 break
-        if not progressed:
-            break
-    return created
+    for field in FIELDS:
+        open_n = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Item)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(
+                    Item.kind == "question_extraction",
+                    Item.retired_at.is_(None),
+                    Item.is_hidden_test.is_(False),
+                    Paper.field == field,
+                )
+            )
+            or 0
+        )
+        logger.info("question_pool field=%s open=%s added=%s", field, open_n, added_by[field])
+    return sum(added_by.values())
 
 
 def _ensure_discovery_item(session: Session, question: OpenQuestion) -> None:

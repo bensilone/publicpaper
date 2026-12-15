@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import httpx
-from sqlalchemy import select, text as sql_text
+from sqlalchemy import and_, or_, select, text as sql_text
 from sqlalchemy.orm import Session
 
 from publicpapers.models import CodeLink, Item, Lease, Paper
@@ -97,7 +97,51 @@ _CODE_EXTENSIONS = (
     ".lua",
     ".swift",
 )
-_CAPTION = re.compile(r"^\s*(figure|fig\.|caption|table)\b", re.I)
+_CAPTION = re.compile(
+    r"^\s*(figure|fig\.|table|supplementary|supplemental|box)\s*\d*\b",
+    re.I,
+)
+_FUNCTION_WORDS = frozenset(
+    "the a an of and in to for with from by on is are was were has have had be been "
+    "this that these those as or at into over after before than then".split()
+)
+_VERBS = frozenset(
+    "is are was were has have had uses used using shows showed shown fits fitted fit "
+    "sets set contains contain reports reported found finds provides provided "
+    "requires required computes computed calculates calculated".split()
+)
+_DEPENDENCY_REPOS = frozenset(
+    {
+        "rdkit/rdkit",
+        "numpy/numpy",
+        "pytorch/pytorch",
+        "scikit-learn/scikit-learn",
+        "scipy/scipy",
+        "pandas-dev/pandas",
+        "tensorflow/tensorflow",
+        "keras-team/keras",
+        "matplotlib/matplotlib",
+        "statsmodels/statsmodels",
+        "networkx/networkx",
+        "sympy/sympy",
+        "biopython/biopython",
+        "huggingface/transformers",
+    }
+)
+_DEPENDENCY_NAMES = frozenset(
+    {"rdkit", "numpy", "pytorch", "sklearn", "scikit-learn", "scipy", "pandas", "tensorflow", "keras", "matplotlib", "statsmodels", "networkx", "sympy", "biopython"}
+)
+_LISTING_HOSTS = frozenset(
+    {
+        "api.github.com",
+        "gitlab.com",
+        "api.bitbucket.org",
+        "zenodo.org",
+        "api.figshare.com",
+        "api.osf.io",
+        "archive.softwareheritage.org",
+    }
+)
 _TAG = re.compile(r"<[^>]+>")
 _ARCHIVE_EXTENSIONS = (".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar", ".7z", ".rar")
 
@@ -175,16 +219,62 @@ def _prose_length(text: str) -> int:
     return len(" ".join(words))
 
 
+def _looks_like_header(sentence: str) -> bool:
+    """A table header row: pipes, or capitalized tokens without a verb."""
+    if "\t" in sentence or sentence.count("|") >= 2:
+        return True
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", sentence)
+    if len(words) < 4:
+        return False
+    caps = sum(1 for word in words if word[0].isupper())
+    function = sum(1 for word in words if word.casefold() in _FUNCTION_WORDS)
+    verbs = sum(1 for word in words if word.casefold() in _VERBS)
+    return caps >= 4 and function <= 1 and verbs == 0
+
+
 def claim_is_usable(sentence: str) -> bool:
-    """A claim a code file could confirm. Captions, markup, and short fragments are not."""
+    """A claim a code file could confirm. Captions, headers, markup, and short fragments are not."""
     sentence = jats_to_plain(sentence)
-    if not sentence or _CAPTION.match(sentence):
+    if not sentence or _CAPTION.match(sentence) or _looks_like_header(sentence):
         return False
     if _prose_length(sentence) < _MIN_CLAIM_PROSE or len(sentence) > 400:
         return False
     if not re.search(r"\d", sentence) or _CLAIM_WORD.search(sentence) is None:
         return False
     return True
+
+
+def _mask_non_sentence_periods(text: str) -> str:
+    """Hide periods that do not end a sentence, then leave real endings in place."""
+
+    def hide(match: re.Match[str]) -> str:
+        return match.group(0).replace(".", "\x00").replace("!", "\x00").replace("?", "\x00")
+
+    masked = text
+    masked = re.sub(r"https?://\S+", hide, masked)
+    masked = re.sub(r"\b10\.\d{4,9}/\S+", hide, masked)
+    masked = re.sub(
+        r"\b[\w.-]+\.(?:py|ipynb|txt|csv|tsv|md|json|yml|yaml|toml|cfg|ini|sh|r|R)\b",
+        hide,
+        masked,
+    )
+    masked = re.sub(r"\bv?\d+(?:\.\d+)+\b", hide, masked)
+    masked = re.sub(
+        r"\b(?:e\.g|i\.e|fig|figs|vs|dr|mr|mrs|prof|etc|vol|pp|ca|cf|st|jr|sr|al)\.",
+        hide,
+        masked,
+        flags=re.I,
+    )
+    return masked
+
+
+def explanation_is_one_sentence(text: str) -> bool:
+    """One sentence. Periods in names, versions, DOIs, and abbreviations do not count."""
+    if len(text) < 8:
+        return False
+    masked = _mask_non_sentence_periods(text)
+    endings = re.findall(r"[.!?](?=\s+[A-Z])|[.!?]$", masked)
+    return len(endings) <= 1
 
 
 def claim_sentences(text: str, *, limit: int = 3) -> list[str]:
@@ -299,6 +389,8 @@ def attach_code_links(
     try:
         claims = claim_sentences(text)
         for link in detect_code_links(text):
+            if _is_dependency_link(link, text):
+                continue
             version = _pin(link, http, token or _github_token())
             row = _upsert(session, paper, link, version)
             if not version or row.status == "unresolved" or not row.pinned_version:
@@ -322,6 +414,35 @@ def attach_code_links(
         if own_client:
             http.close()
     return created
+
+
+def _is_dependency_link(link: DetectedLink, text: str) -> bool:
+    """A library the paper uses, not the repository that holds its own code."""
+    ident = (link.record_id or "").casefold()
+    name = ident.split("/")[-1]
+    if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES:
+        return True
+    if _owns_code(text, link.url):
+        return False
+    index = text.casefold().find(link.url.casefold())
+    if index < 0:
+        return False
+    window = text[max(0, index - 48) : index].casefold()
+    return re.search(r"\b(using|used|uses|via|library|package|import|with)\b", window) is not None
+
+
+def _owns_code(text: str, url: str) -> bool:
+    index = text.casefold().find(url.casefold())
+    if index < 0:
+        return False
+    window = text[max(0, index - 500) : index + len(url) + 80].casefold()
+    return (
+        re.search(
+            r"code availability|data availability|source code|our code|available at|we (?:deposited|released|provide)",
+            window,
+        )
+        is not None
+    )
 
 
 def _github_token() -> str:
@@ -712,7 +833,7 @@ def evaluate_code_claim(extraction: dict, item_text: str) -> tuple[str, dict]:
             "verdict": NOT_APPLICABLE,
             "explanation": explanation,
         }
-    if explanation.count(".") > 1 or len(explanation) < 8:
+    if not explanation_is_one_sentence(explanation):
         raise ExtractionError(
             "bad_explanation",
             "explanation must be one sentence.",
@@ -945,7 +1066,17 @@ def _osf_paths(client: httpx.Client, start: str) -> tuple[list[str], bool]:
     return paths, not pending
 
 
+def _listing_url_allowed(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").casefold()
+    return parsed.scheme == "https" and host in _LISTING_HOSTS
+
+
 def _get_json(client: httpx.Client, url: str, token: str):
+    if not _listing_url_allowed(url):
+        return None
     headers = {"User-Agent": "publicpapers", "Accept": "application/json"}
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
@@ -1034,7 +1165,28 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
     data = 0
     for url in session.scalars(select(CodeLink.url).where(CodeLink.status == "data_only")):
         data += _retire_units_for_url(session, url)
+    dependency = 0
+    for item in list(
+        session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
+    ):
+        link = normalize_code_url(_field(item.text, "Repository"))
+        if link is None or not _is_hard_dependency(link):
+            continue
+        try:
+            with session.begin_nested():
+                _retire_item(session, item, now)
+                session.flush()
+        except Exception as exc:
+            logger.warning("retired_dependency_code_units item skipped: %s", type(exc).__name__)
+            continue
+        dependency += 1
+    logger.info("retired_dependency_code_units count=%s", dependency)
     return bad, data
+
+
+def _is_hard_dependency(link: DetectedLink) -> bool:
+    ident = (link.record_id or "").casefold()
+    return ident in _DEPENDENCY_REPOS or ident.split("/")[-1] in _DEPENDENCY_NAMES
 
 
 def retire_unusable_code_units(session: Session) -> tuple[int, int]:
@@ -1060,81 +1212,98 @@ def recheck_code_links(
     delay: float = RECHECK_DELAY_SECONDS,
     token: str = "",
 ) -> dict:
-    """Re-list resolved links that have not been checked. Not called at boot.
+    """Re-list stored links. HTTP runs with no database transaction or lock open.
 
-    At most `limit` links, with a pause between requests. A rate limit stops the batch.
+    Resolved links that have never been listed are checked, and unknown links
+    are tried again after 7 days, at most 3 times. Not called at boot.
     """
-    try:
-        with session.begin_nested():
-            return _recheck_code_links(session, client=client, limit=limit, delay=delay, token=token)
-    except Exception as exc:
-        logger.warning("recheck_code_links skipped: %s", type(exc).__name__)
-        logger.info("recheck_code_links checked=%s data_only=%s unknown=%s retired=%s", 0, 0, 0, 0)
-        return {"checked": 0, "data_only": 0, "unknown": 0, "retired": 0}
+    from sqlalchemy.orm import sessionmaker
 
-
-def _recheck_code_links(
-    session: Session,
-    *,
-    client: httpx.Client | None,
-    limit: int,
-    delay: float,
-    token: str,
-) -> dict:
-    checked = data_only = unknown = retired = 0
-    if not _maintenance_lock(session):
-        logger.info("recheck_code_links checked=%s data_only=%s unknown=%s retired=%s", 0, 0, 0, 0)
-        return {"checked": 0, "data_only": 0, "unknown": 0, "retired": 0}
-    rows = list(
-        session.scalars(
-            select(CodeLink)
-            .where(
-                CodeLink.status == "resolved",
-                CodeLink.checked_at.is_(None),
-                CodeLink.pinned_version.is_not(None),
+    bind = session.get_bind()
+    factory = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    with factory() as read:
+        rows = list(
+            read.scalars(
+                select(CodeLink)
+                .where(
+                    CodeLink.pinned_version.is_not(None),
+                    or_(
+                        and_(CodeLink.status == "resolved", CodeLink.checked_at.is_(None)),
+                        and_(
+                            CodeLink.status == "unknown",
+                            or_(CodeLink.check_attempts.is_(None), CodeLink.check_attempts < 3),
+                            or_(CodeLink.checked_at.is_(None), CodeLink.checked_at < cutoff),
+                        ),
+                    ),
+                )
+                .limit(limit)
             )
-            .limit(limit)
         )
-    )
+        snapshots = [
+            (row.id, row.url, row.pinned_version, int(row.check_attempts or 0))
+            for row in rows
+        ]
+        read.commit()
+    outcomes: list[tuple[str, str, int]] = []
     own_client = client is None
     http = client or httpx.Client(timeout=8.0, follow_redirects=False)
+    stopped = False
     try:
-        for index, row in enumerate(rows):
+        for index, (row_id, url, version, attempts) in enumerate(snapshots):
+            if stopped:
+                break
             if index and delay > 0:
                 time.sleep(delay)
-            link = normalize_code_url(row.url)
-            now = datetime.now(timezone.utc)
-            if link is None or not row.pinned_version:
-                row.status = "unknown"
-                row.checked_at = now
-                checked += 1
-                unknown += 1
+            link = normalize_code_url(url)
+            if link is None or not version:
+                outcomes.append((row_id, "unknown", attempts + 1))
                 continue
             try:
                 has_code = _code_listing(
                     link,
                     http,
                     token or _github_token(),
-                    row.pinned_version,
+                    version,
                     propagate_rate_limit=True,
                 )
             except _RateLimit:
-                break
-            row.checked_at = now
-            checked += 1
+                stopped = True
+                continue
             if has_code is True:
-                row.status = "resolved"
+                outcomes.append((row_id, "resolved", attempts + 1))
             elif has_code is False:
-                row.status = "data_only"
-                data_only += 1
-                retired += _retire_units_for_url(session, row.url)
+                outcomes.append((row_id, "data_only", attempts + 1))
             else:
-                row.status = "unknown"
-                unknown += 1
-        session.flush()
+                outcomes.append((row_id, "unknown", attempts + 1))
     finally:
         if own_client:
             http.close()
+    checked = data_only = unknown = retired = 0
+    try:
+        with factory() as write:
+            with write.begin_nested():
+                if not _maintenance_lock(write):
+                    outcomes = []
+                now = datetime.now(timezone.utc)
+                for row_id, status, attempts in outcomes:
+                    row = write.get(CodeLink, row_id)
+                    if row is None:
+                        continue
+                    row.status = status
+                    row.checked_at = now
+                    row.check_attempts = attempts
+                    checked += 1
+                    if status == "data_only":
+                        data_only += 1
+                        retired += _retire_units_for_url(write, row.url)
+                    elif status == "unknown":
+                        unknown += 1
+            write.commit()
+    except Exception as exc:
+        logger.warning("recheck_code_links skipped: %s", type(exc).__name__)
+        checked = data_only = unknown = retired = 0
+    session.expire_all()
     logger.info(
         "recheck_code_links checked=%s data_only=%s unknown=%s retired=%s",
         checked,

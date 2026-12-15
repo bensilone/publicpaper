@@ -252,7 +252,22 @@ def create_app(settings: Settings) -> FastAPI:
         return JSONResponse({"error": "internal_error", "trace_id": trace_id}, status_code=500)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(request: Request, _exc: RequestValidationError):
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.endswith("/label"):
+            unknown = [
+                str(err.get("loc", ("",))[-1])
+                for err in exc.errors()
+                if err.get("type") == "extra_forbidden" and err.get("loc")
+            ]
+            if unknown:
+                names = ", ".join(unknown)
+                return JSONResponse(
+                    {
+                        "error": "bad_request",
+                        "message": f"Unknown key: {names}. Send JSON with label.",
+                    },
+                    status_code=422,
+                )
         return JSONResponse(
             {"error": "bad_request", "message": _validation_message(request.url.path)},
             status_code=422,

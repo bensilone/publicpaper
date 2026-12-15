@@ -147,6 +147,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "code_links", "checked_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "code_links", "check_attempts", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)

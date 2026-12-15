@@ -1138,6 +1138,19 @@ def test_amending_a_question_label_updates_the_queue(client):
         session.close()
 
 
+def test_question_passages_reject_tables_and_latex(client):
+    from publicpapers.discovery import passage_is_unusable, select_question_passage
+
+    prose = "Results. " + ("The treated group improved after adjustment for age and site. " * 8)
+    assert select_question_passage([("statistic", prose)]) is not None
+    table = "Results. " + (" | ".join(["Loci", "Configuration", "12", "Critical"]) + ". ") * 6
+    assert select_question_passage([("statistic", table)]) is None
+    latex = "Discussion. " + (r"The model is \begin{equation} x = 12 \end{equation} after the fit. " * 6)
+    assert passage_is_unusable(latex) is True
+    garbled = "Discussion. " + ("The treated group improved after ÃÂÃÂ adjustment for age. " * 8)
+    assert passage_is_unusable(garbled) is True
+
+
 def test_discovery_status_is_counts_only(client):
     body = client.get("/api/discovery/status").json()
     assert body["question_extraction_open"] == 0

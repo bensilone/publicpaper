@@ -118,6 +118,7 @@ def run_consensus(
 
     log.info("consensus phase=suggestions")
     resolved = resolve_open_suggestions(session, settings)
+    session.commit()
     from publicpapers.checks.code_links import recheck_code_links
     from publicpapers.discovery import refill_question_pool
 

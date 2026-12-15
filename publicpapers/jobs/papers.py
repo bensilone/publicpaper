@@ -296,11 +296,12 @@ def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: in
 def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
     """DOIs for this run, at most `cap`.
 
-    Evening misfiles come first. Public papers with no topic come before the
-    corpus, including an openalex stamp that never stored a topic id, so the
-    corpus cannot use the whole cap. Then a phrase that disagrees, then a
-    stored topic whose mapping disagrees. Rows that already store top-3
-    topics are left for the offline decision.
+    Public papers come before the corpus. Paper misfiles, then public papers
+    that still have no topic (including an openalex stamp that never stored a
+    topic id), then corpus misfiles. A corpus misfile backlog cannot use the
+    cap before those public papers are asked. Then a phrase that disagrees,
+    then a stored topic whose mapping disagrees. Rows that already store
+    top-3 topics are left for the offline decision.
     """
     if cap < 1:
         return []
@@ -308,10 +309,10 @@ def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
     misfiles = _evening_misfile_ids(session)
     if misfiles:
         _take_ids(session, Paper, misfiles, dois, seen, cap)
-        if len(dois) < cap:
-            _take_ids(session, CorpusPaper, misfiles, dois, seen, cap)
     if len(dois) < cap:
         dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
+    if misfiles and len(dois) < cap:
+        _take_ids(session, CorpusPaper, misfiles, dois, seen, cap)
     if len(dois) < cap:
         dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
     for kind in ("keyword", "mapping", "top3"):

@@ -14,11 +14,14 @@ from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.metadata import openalex_batch, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import (
+    decide_field,
     explain_field,
-    field_from_openalex,
     field_from_stored_topic,
+    keyword_field,
     reclassify_field,
     topic_ids_from_work,
+    topics_payload,
+    work_from_row,
 )
 from publicpapers.suggestions import close_satisfied_field_suggestions, note_reclassified_field
 from publicpapers.intake.fetch import UpstreamError
@@ -31,6 +34,9 @@ _PR35_START = datetime(2026, 12, 14, 5, 40, tzinfo=timezone.utc)
 _PR35_END = datetime(2026, 12, 14, 6, 20, tzinfo=timezone.utc)
 _DEC14_START = datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
 _DEC14_END = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+# Dec 14 19:00–22:00 EST. Those passes stamped the misfiles this refresh asks again.
+_MISFILE_START = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+_MISFILE_END = datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc)
 _KEYWORD_TARGETS = ("social_science", "computer_science", "engineering")
 _KEYWORD_FIELDS = _KEYWORD_TARGETS
 
@@ -183,15 +189,129 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
     return dois
 
 
+def _has_topics_json(row) -> bool:
+    stored = getattr(row, "topics_json", None)
+    return isinstance(stored, list) and any(isinstance(topic, dict) for topic in stored)
+
+
+def _remember_doi(dois: list[str], seen: set[str], cap: int, doi: str | None) -> bool:
+    """Append one DOI. Returns True when the cap is full."""
+    key = norm_doi(doi or "")
+    if not key or key in seen:
+        return len(dois) >= cap
+    seen.add(key)
+    dois.append(key)
+    return len(dois) >= cap
+
+
+def _evening_misfile_ids(session) -> set[str]:
+    """Paper and corpus ids moved by reclassify on Dec 14 19:00–22:00 EST."""
+    rows = session.execute(
+        select(MetadataChange.paper_id, MetadataChange.corpus_id).where(
+            MetadataChange.source == "reclassify",
+            MetadataChange.applied_at >= _MISFILE_START,
+            MetadataChange.applied_at < _MISFILE_END,
+        )
+    ).all()
+    found: set[str] = set()
+    for paper_id, corpus_id in rows:
+        if paper_id:
+            found.add(paper_id)
+        if corpus_id:
+            found.add(corpus_id)
+    return found
+
+
+def _mapping_field(row) -> str | None:
+    """New mapping of the stored topic, with no title and no hysteresis."""
+    work = work_from_row(row)
+    if not work:
+        return None
+    return explain_field(work).get("field")
+
+
+def _take_ids(session, model, ids: set[str], dois: list[str], seen: set[str], cap: int) -> None:
+    pending = [item for item in ids if item]
+    while pending and len(dois) < cap:
+        chunk = pending[:200]
+        pending = pending[200:]
+        for row in session.scalars(select(model).where(model.id.in_(chunk))):
+            if row.field_override or _has_topics_json(row):
+                continue
+            if _remember_doi(dois, seen, cap, row.doi):
+                return
+
+
+def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: int, *, kind: str) -> None:
+    """Rows that store only a primary topic and disagree with the new mapping or a phrase."""
+    last = ""
+    while len(dois) < cap:
+        rows = list(
+            session.scalars(
+                select(model)
+                .where(
+                    model.id > last,
+                    model.doi.is_not(None),
+                    model.field_override.is_(None),
+                    model.topic_field_id.is_not(None),
+                    model.topics_json.is_(None),
+                )
+                .order_by(model.id)
+                .limit(200)
+            )
+        )
+        if not rows:
+            break
+        last = rows[-1].id
+        for row in rows:
+            if kind == "keyword":
+                hit = keyword_field(" ".join(part for part in (row.title or "", getattr(row, "abstract_text", "") or "") if part))
+                if not hit or hit == (row.field or ""):
+                    continue
+            else:
+                mapped = _mapping_field(row)
+                if not mapped or mapped == (row.field or ""):
+                    continue
+            if _remember_doi(dois, seen, cap, row.doi):
+                return
+
+
+def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
+    """DOIs for this run, at most `cap`.
+
+    Evening misfiles come first, then rows with no topic, then a phrase that
+    disagrees with the stored field, then a stored topic whose new mapping
+    disagrees. Rows that already store top-3 topics are left for the offline
+    decision.
+    """
+    if cap < 1:
+        return []
+    dois: list[str] = []
+    misfiles = _evening_misfile_ids(session)
+    if misfiles:
+        _take_ids(session, CorpusPaper, misfiles, dois, seen, cap)
+        if len(dois) < cap:
+            _take_ids(session, Paper, misfiles, dois, seen, cap)
+    if len(dois) < cap:
+        dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
+    if len(dois) < cap:
+        dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
+    for kind in ("keyword", "mapping"):
+        if len(dois) >= cap:
+            break
+        _take_disagreements(session, CorpusPaper, dois, seen, cap, kind=kind)
+        if len(dois) < cap:
+            _take_disagreements(session, Paper, dois, seen, cap, kind=kind)
+    return dois
+
+
 def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: int) -> dict[str, dict]:
     """At most `cap` DOIs, in list batches of 100. Stop while credits remain.
 
     A row that already stores a topic field id is not asked again.
     """
     seen: set[str] = set()
-    dois = _rows_missing_topic(session, CorpusPaper, cap, seen)
-    if len(dois) < cap:
-        dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
+    dois = _refresh_dois(session, cap, seen)
     if not dois:
         return {}
     print(f"openalex refresh dois={len(dois)} cap={cap}", flush=True)
@@ -279,8 +399,7 @@ def diagnose_fields(tokens: list[str]) -> int:
             if paper is None:
                 print(f"id={token} missing", flush=True)
                 continue
-            work = _work_from_stored(paper)
-            decision = explain_field(work, title=paper.title or "", current=paper.field or "")
+            decision = decision_for_stored(paper)
             scores = ",".join(
                 f"{field}:{value:.2f}"
                 for field, value in sorted((decision.get("scores") or {}).items(), key=lambda item: (-item[1], item[0]))
@@ -300,6 +419,17 @@ def diagnose_fields(tokens: list[str]) -> int:
     return 0
 
 
+def decision_for_stored(paper) -> dict:
+    """The decision ``--diagnose-fields`` prints. Reclassify uses ``decide_field`` too."""
+    return decide_field(
+        paper=paper,
+        work_or_stored_topics=work_from_row(paper),
+        title=paper.title or "",
+        abstract=getattr(paper, "abstract_text", "") or "",
+        current=paper.field or "",
+    )
+
+
 def _paper_by_token(session, token: str):
     exact = session.get(Paper, token)
     if exact is not None:
@@ -311,23 +441,8 @@ def _paper_by_token(session, token: str):
 
 
 def _work_from_stored(paper) -> dict:
-    """The one topic stored on the paper, if a reclassify pass saved it."""
-    if not any(getattr(paper, attr, None) for attr in _TOPIC_ATTRS):
-        return {}
-    return {
-        "primary_topic": {
-            "id": paper.topic_field_id or "",
-            "display_name": paper.topic_subfield or paper.topic_field or "",
-            "field": {
-                "id": f"https://openalex.org/fields/{paper.topic_field_id}" if paper.topic_field_id else "",
-                "display_name": paper.topic_field or "",
-            },
-            "subfield": {
-                "id": f"https://openalex.org/subfields/{paper.topic_subfield_id}" if paper.topic_subfield_id else "",
-                "display_name": paper.topic_subfield or "",
-            },
-        }
-    }
+    """Stored top-3 topics, or the one primary topic a reclassify pass saved."""
+    return work_from_row(paper)
 
 
 def _remember(moves: list[tuple[str, str, str]] | None, doi: str, old: str, new: str) -> None:
@@ -383,6 +498,9 @@ def _store_topic(row, work: dict) -> None:
     for key, value in topic_ids_from_work(work).items():
         if value and not getattr(row, key, None):
             setattr(row, key, value)
+    payload = topics_payload(work)
+    if payload:
+        row.topics_json = payload
 
 
 def _has_identifier(row, paper=None) -> bool:
@@ -451,17 +569,23 @@ def _stored_field(row) -> str | None:
     )
 
 
-def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple[str, str, str]] | None = None) -> int:
+def apply_topic_fields(
+    session,
+    works_by_doi: dict[str, dict],
+    moves: list[tuple[str, str, str]] | None = None,
+) -> tuple[int, set[str]]:
     """Set fields from OpenAlex works. The same works a second time change nothing.
 
-    A topic that maps to a field is recorded as the source. A title keyword
-    can outweigh one weak topic. A stored field stays when the new score does
+    Returns the number of rows that changed and the corpus and paper ids this
+    pass decided. ``reclassify_stored`` skips those ids so it cannot move a
+    row back in the same pass. A stored field stays when the new score does
     not lead by a clear margin.
     """
     wanted = {norm_doi(doi): work for doi, work in works_by_doi.items() if norm_doi(doi) and isinstance(work, dict)}
     if not wanted:
-        return 0
+        return 0, set()
     changed = 0
+    decided: set[str] = set()
     seen: set[str] = set()
     for batch in _each_batch(session, CorpusPaper):
       for row in batch:
@@ -470,8 +594,10 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         if work is None:
             continue
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
+        decided.add(row.id)
         if paper is not None:
             seen.add(paper.id)
+            decided.add(paper.id)
         if row.field_override or (paper is not None and paper.field_override):
             locked = row.field_override or paper.field_override
             changed += _apply_override(row, paper, locked, moves, doi)
@@ -479,7 +605,22 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         old_row = row.field or ""
         old_paper = None if paper is None else (paper.field or "")
         title = " ".join(part for part in ((row.title or ""), (paper.title if paper is not None else "")) if part)
-        decision = explain_field(work, title=title, current=old_paper or old_row)
+        abstract = " ".join(
+            part
+            for part in (
+                getattr(row, "abstract_text", "") or "",
+                (paper.abstract_text if paper is not None else "") or "",
+            )
+            if part
+        )
+        decision = decide_field(
+            row=row,
+            paper=paper,
+            work_or_stored_topics=work,
+            title=title,
+            abstract=abstract,
+            current=old_paper or old_row,
+        )
         new = decision["field"]
         if not new:
             continue
@@ -516,11 +657,18 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         work = wanted.get(doi)
         if work is None:
             continue
+        decided.add(paper.id)
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
         old = paper.field or ""
-        decision = explain_field(work, title=paper.title or "", current=old)
+        decision = decide_field(
+            paper=paper,
+            work_or_stored_topics=work,
+            title=paper.title or "",
+            abstract=paper.abstract_text or "",
+            current=old,
+        )
         new = decision["field"]
         if not new:
             continue
@@ -533,7 +681,7 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)
         changed += 1
-    return changed
+    return changed, decided
 
 
 def _apply_override(row, paper, locked: str, moves, doi: str) -> int:
@@ -567,7 +715,7 @@ def reclassify_stored(
     to a field, then title and subject keywords, then the stored field.
     Keywords never replace a field that came from OpenAlex.
     """
-    changed = apply_topic_fields(session, works_by_doi or {}, moves)
+    changed, decided = apply_topic_fields(session, works_by_doi or {}, moves)
     linked: set[str] = set()
     openalex_dois: set[str] = set()
     for batch in _each_batch(session, CorpusPaper):
@@ -576,10 +724,44 @@ def reclassify_stored(
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if row.paper_id:
             linked.add(row.paper_id)
+        if row.id in decided or (paper is not None and paper.id in decided):
+            continue
         locked = row.field_override or (paper.field_override if paper is not None else None)
         if locked:
             changed += _apply_override(row, paper, locked, moves, doi)
             continue
+        stored_work = work_from_row(row) or (work_from_row(paper) if paper is not None else {})
+        if stored_work:
+            title = " ".join(
+                part for part in ((row.title or ""), (paper.title if paper is not None else "") or "") if part
+            )
+            abstract = " ".join(
+                part
+                for part in (
+                    getattr(row, "abstract_text", "") or "",
+                    (paper.abstract_text if paper is not None else "") or "",
+                )
+                if part
+            )
+            current = (paper.field if paper is not None and paper.field else None) or row.field or ""
+            decision = decide_field(
+                row=row,
+                paper=paper,
+                work_or_stored_topics=stored_work,
+                title=title,
+                abstract=abstract,
+                current=current,
+            )
+            mapped = decision.get("field")
+            if mapped:
+                agreed = (row.field or "") == mapped and row.field_source == _OPENALEX_SOURCE
+                if paper is not None:
+                    agreed = agreed and (paper.field or "") == mapped and paper.field_source == _OPENALEX_SOURCE
+                if not agreed:
+                    changed += _assign_openalex(session, row, paper, mapped, moves, doi)
+                if doi:
+                    openalex_dois.add(doi)
+                continue
         stored = _authoritative_field(row, paper)
         if stored:
             agreed = (row.field or "") == stored and row.field_source == _OPENALEX_SOURCE
@@ -655,12 +837,26 @@ def reclassify_stored(
         changed += 1
     for batch in _each_batch(session, Paper):
       for paper in batch:
-        if paper.source == "calibration" or paper.id in linked:
+        if paper.source == "calibration" or paper.id in linked or paper.id in decided:
             continue
         doi = norm_doi(paper.doi or "")
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
+        stored_work = work_from_row(paper)
+        if stored_work:
+            decision = decide_field(
+                paper=paper,
+                work_or_stored_topics=stored_work,
+                title=paper.title or "",
+                abstract=paper.abstract_text or "",
+                current=paper.field or "",
+            )
+            mapped = decision.get("field")
+            if mapped:
+                if (paper.field or "") != mapped or paper.field_source != _OPENALEX_SOURCE:
+                    changed += _assign_openalex(session, None, paper, mapped, moves, doi)
+                continue
         stored = _authoritative_field(None, paper)
         if stored:
             if (paper.field or "") != stored or paper.field_source != _OPENALEX_SOURCE:

@@ -148,6 +148,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
     _add_nullable_text(engine, "papers", "abstract_text")
     _add_nullable_text(engine, "corpus_papers", "abstract_text")
+    _add_nullable_json(engine, "papers", "topics_json")
+    _add_nullable_json(engine, "corpus_papers", "topics_json")
     _add_column(engine, "code_links", "checked_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "code_links", "check_attempts", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
     _backfill_submission_touches(engine)
@@ -446,6 +448,57 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             if not corpus_indexes and "corpus_papers" in statement:
                 continue
             conn.execute(text(statement))
+
+
+def _column_exists(conn, table: str, column: str) -> bool:
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = :table
+              AND column_name = :column
+            """
+        ),
+        {"table": table, "column": column},
+    ).first()
+    return row is not None
+
+
+def _add_nullable_json(engine, table: str, column: str) -> None:
+    """Add a nullable JSON column. Skip the ALTER when the column is already there.
+
+    Postgres checks information_schema first so a second boot does not take a
+    lock on the table. The ALTER uses a short lock timeout and no default.
+    """
+    import time
+
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            if _column_exists(conn, table, column):
+                return
+        statement = f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" JSONB'
+        for attempt in range(3):
+            try:
+                with engine.begin() as conn:
+                    if _column_exists(conn, table, column):
+                        return
+                    conn.execute(text("SET LOCAL lock_timeout = '500ms'"))
+                    conn.execute(text(statement))
+                return
+            except Exception as exc:
+                logger.warning(
+                    "add column %s.%s deferred: %s",
+                    table,
+                    column,
+                    type(exc).__name__,
+                )
+                if attempt == 2:
+                    return
+                time.sleep(0.2 * (attempt + 1))
+        return
+    _add_column(engine, table, column, "JSONB", "JSON")
 
 
 def _add_nullable_text(engine, table: str, column: str) -> None:

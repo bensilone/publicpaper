@@ -1049,8 +1049,38 @@ def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
     assert mismatched.json()["error"] == "bad_label"
     assert "not_applicable" in mismatched.json()["message"]
     make_user(client, "aq-seventh")
-    assert lease_and_submit(client, "aq-seventh", reproduction_id, body, CLAIM, label="reproduced").status_code == 200
-    assert len(client.get("/api/discoveries").json()["findings"]) == 1
+    seventh = lease_and_submit(client, "aq-seventh", reproduction_id, body, CLAIM, label="reproduced")
+    assert seventh.status_code == 200, seventh.text
+    published = client.get("/api/discoveries").json()["findings"]
+    assert len(published) == 1
+    finding_id = published[0]["id"]
+    session = client.app.state.Session()
+    try:
+        from publicpapers.discovery import sync_reproduction_state
+        from publicpapers.service import void_submission
+
+        credits = session.scalar(
+            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
+        )
+        item = session.get(Item, reproduction_id)
+        sync_reproduction_state(session, item)
+        session.commit()
+        again = session.scalar(
+            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
+        )
+        assert again == credits
+        void_submission(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            seventh.json()["submission_id"],
+            "withdraw one reproduction",
+        )
+        session.commit()
+    finally:
+        session.close()
+    assert client.get("/api/discoveries").json()["findings"] == []
+    assert f"lead_unpublished_after_amendment lead={finding_id}" in caplog.text
 
 
 def test_amending_a_question_label_updates_the_queue(client):

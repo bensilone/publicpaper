@@ -2137,7 +2137,12 @@ def void_submission(session: Session, storage: Storage, settings: Settings, subm
         raise ApiError(422, "bad_reason", "A void reason is required.")
     _mark_void(submission, utcnow(), f"admin: {text_reason}")
     item = session.get(Item, submission.item_id)
-    if item is not None and not item.is_hidden_test:
+    if item is not None and item.kind == "reproduction":
+        from publicpapers.discovery import sync_reproduction_state
+
+        session.flush()
+        sync_reproduction_state(session, item)
+    elif item is not None and not item.is_hidden_test:
         recompute_item(session, storage, item, settings)
     logger.warning("admin_void id=%s reason=%s", submission.id, text_reason)
     return submission.id

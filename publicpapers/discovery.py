@@ -381,6 +381,7 @@ def passage_for_paper(session: Session, paper: Paper, storage=None) -> str | Non
         session.execute(
             select(Item.kind, Item.text).where(
                 Item.paper_id == paper.id,
+                Item.retired_at.is_(None),
                 Item.kind.in_(("statistic", "table", "reference", "code_consistency")),
             )
         ).all()
@@ -447,23 +448,35 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
         Item.kind == "question_extraction",
         Item.retired_at.is_(None),
     )
+    import random
+
+    probe = random.randrange(1, 2_147_483_647)
     buckets: dict[str, list[Paper]] = {}
     for field in FIELDS:
-        ids = list(
-            session.scalars(
-                select(Paper.id)
-                .join(Item, Item.paper_id == Paper.id)
-                .where(
-                    Paper.public.is_(True),
-                    Paper.source != "calibration",
-                    Paper.field == field,
-                    Item.kind.in_(("statistic", "table")),
-                    Paper.id.not_in(open_papers),
-                )
-                .distinct()
-                .limit(need)
+        ranked = session.execute(
+            select(Paper.id, func.min(Item.sample_key))
+            .join(Item, Item.paper_id == Paper.id)
+            .where(
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+                Paper.field == field,
+                Item.kind.in_(("statistic", "table")),
+                Item.retired_at.is_(None),
+                Paper.id.not_in(open_papers),
             )
-        )
+            .group_by(Paper.id)
+        ).all()
+
+        def _rank(row, probe=probe):
+            key = row[1]
+            if key is None:
+                return (2, 0)
+            if key >= probe:
+                return (0, key)
+            return (1, key)
+
+        ranked.sort(key=_rank)
+        ids = [row[0] for row in ranked[:need]]
         buckets[field] = list(session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"]))))
     created = 0
     while created < need:
@@ -474,7 +487,12 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
                 passage = passage_for_paper(session, paper, storage)
                 if not passage:
                     continue
-                ensure_question_item(session, paper, passage)
+                try:
+                    with session.begin_nested():
+                        ensure_question_item(session, paper, passage)
+                except IntegrityError:
+                    logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
+                    continue
                 created += 1
                 progressed = True
                 break

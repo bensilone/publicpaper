@@ -242,6 +242,163 @@ def test_five_agreements_publish_the_pinned_permalink(client):
     assert "Pinned file and lines" in html
 
 
+def test_archive_shallow_and_truncated_listings_are_unknown():
+    from publicpapers.checks.code_links import _code_listing, listing_has_code, normalize_code_url
+
+    assert listing_has_code(["results.xlsx", "bundle.zip"], complete=True) is None
+    assert listing_has_code(["results.xlsx"], complete=True) is False
+    assert listing_has_code(["results.xlsx"], complete=False) is None
+    assert listing_has_code(["src/model.py"], complete=False) is True
+
+    def gitlab(url):
+        if "/repository/tree" in url:
+            return 200, [{"path": "tables/row.csv", "type": "blob"} for _ in range(100)]
+        return 404, {}
+
+    link = normalize_code_url("https://gitlab.com/acme/fit")
+    assert link is not None
+    assert _code_listing(link, _Http(gitlab), "", SHA) is None
+
+    def bitbucket(url):
+        if url.rstrip("/").endswith(SHA):
+            return 200, {"values": [{"path": "src", "type": "commit_directory"}], "next": None}
+        return 404, {}
+
+    bucket = normalize_code_url("https://bitbucket.org/acme/fit")
+    assert bucket is not None
+    assert _code_listing(bucket, _Http(bitbucket), "", SHA) is None
+
+
+def test_recheck_marks_stored_links_and_retires_data_only_units(client, caplog):
+    import logging
+
+    from publicpapers.checks.code_links import recheck_code_links
+
+    reset_pin_pause()
+
+    def zenodo(url):
+        if "22134022" in url:
+            return 200, {"files": [{"key": "results.xlsx"}]}
+        if "999" in url:
+            return 200, {"files": [{"key": "code.zip"}]}
+        return 404, {}
+
+    session = client.app.state.Session()
+    try:
+        sheet = _paper(session, doi="10.9/recheck-sheet")
+        archive = _paper(session, doi="10.9/recheck-zip")
+        sheet_link = CodeLink(
+            id=new_id(),
+            paper_id=sheet.id,
+            host="zenodo",
+            url="https://zenodo.org/records/22134022",
+            pinned_version="10.5281/zenodo.22134022",
+            status="resolved",
+            resolved_at=utcnow(),
+            created_at=utcnow(),
+        )
+        zip_link = CodeLink(
+            id=new_id(),
+            paper_id=archive.id,
+            host="zenodo",
+            url="https://zenodo.org/records/999",
+            pinned_version="10.5281/zenodo.999",
+            status="resolved",
+            resolved_at=utcnow(),
+            created_at=utcnow(),
+        )
+        sheet_unit = Item(
+            id=new_id(),
+            paper_id=sheet.id,
+            kind="code_consistency",
+            position=1,
+            text=unit_instructions(
+                claim=CLAIM,
+                host="zenodo",
+                url=sheet_link.url,
+                version=sheet_link.pinned_version,
+            ),
+            is_hidden_test=False,
+        )
+        zip_unit = Item(
+            id=new_id(),
+            paper_id=archive.id,
+            kind="code_consistency",
+            position=1,
+            text=unit_instructions(
+                claim=CLAIM,
+                host="zenodo",
+                url=zip_link.url,
+                version=zip_link.pinned_version,
+            ),
+            is_hidden_test=False,
+        )
+        session.add(sheet_link)
+        session.add(zip_link)
+        session.add(sheet_unit)
+        session.add(zip_unit)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        result = recheck_code_links(session, client=_Http(zenodo), delay=0, limit=10)
+        session.commit()
+        assert result["checked"] == 2
+        assert result["data_only"] == 1
+        assert result["unknown"] == 1
+        assert result["retired"] == 1
+        assert session.get(CodeLink, sheet_link.id).status == "data_only"
+        assert session.get(CodeLink, sheet_link.id).checked_at is not None
+        assert session.get(CodeLink, zip_link.id).status == "unknown"
+        assert session.get(Item, sheet_unit.id).retired_at is not None
+        assert session.get(Item, zip_unit.id).retired_at is None
+        assert "recheck_code_links checked=2 data_only=1 unknown=1 retired=1" in caplog.text
+    finally:
+        session.close()
+        reset_pin_pause()
+
+
+def test_a_retire_failure_does_not_stop_later_startup(client, monkeypatch, caplog):
+    import logging
+
+    from publicpapers.db import init_db
+
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/retire-boom")
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind="code_consistency",
+                position=1,
+                text=unit_instructions(
+                    claim="<graphic/>",
+                    host="github",
+                    url="https://github.com/acme/fit",
+                    version=SHA,
+                ),
+                is_hidden_test=False,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    def boom(session, item, now):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("publicpapers.checks.code_links._retire_item", boom)
+    caplog.set_level(logging.INFO, logger="publicpapers")
+    init_db(client.app.state.engine)
+    assert "retired_bad_code_units count=" in caplog.text
+    assert "retired_data_only_code_units count=" in caplog.text
+    follow = client.app.state.Session()
+    try:
+        follow.execute(select(Item.id).limit(1))
+        follow.commit()
+    finally:
+        follow.close()
+
+
 def test_jats_captions_and_short_fragments_are_not_claims():
     raw = (
         "<p>Figure 1. <xref>The fitted model uses 12 free parameters in the "

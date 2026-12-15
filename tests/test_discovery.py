@@ -569,16 +569,40 @@ def test_question_list_must_be_explicit_and_an_empty_list_needs_not_applicable(c
         headers=auth("empty-q"),
         json={"label": "consistent"},
     )
-    assert amended.status_code == 200, amended.text
-    posted = amended.json()
-    assert posted["submitted_label"] == "not_applicable"
-    assert posted["effective_label"] == "consistent"
+    assert amended.status_code == 422
+    assert amended.json()["error"] == "bad_label"
+    assert amended.json()["message"] == labeled.json()["message"]
+    make_user(client, "filled-q")
+    filled = lease_and_submit(
+        client,
+        "filled-q",
+        item_id,
+        {
+            "check": "question_extraction",
+            "questions": [
+                {"question": QUESTION, "quote": PASSAGE, "pointer": "section 4", "kind": "future_work"}
+            ],
+        },
+        PASSAGE,
+        label="consistent",
+    )
+    assert filled.status_code == 200, filled.text
+    posted_body = filled.json()
+    relabeled = client.post(
+        f"/api/submissions/{posted_body['submission_id']}/label",
+        headers=auth("filled-q"),
+        json={"label": "not_applicable"},
+    )
+    assert relabeled.status_code == 200, relabeled.text
+    posted = relabeled.json()
+    assert posted["submitted_label"] == "consistent"
+    assert posted["effective_label"] == "not_applicable"
     assert list(posted["label_amendments"][0]) == ["label", "at", "source"]
-    fetched = client.get(f"/api/submissions/{body['submission_id']}", headers=auth("empty-q"))
+    fetched = client.get(f"/api/submissions/{posted_body['submission_id']}", headers=auth("filled-q"))
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["label_amendments"] == posted["label_amendments"]
-    assert fetched.json()["effective_label"] == "consistent"
-    assert fetched.json()["submitted_label"] == "not_applicable"
+    assert fetched.json()["effective_label"] == "not_applicable"
+    assert fetched.json()["submitted_label"] == "consistent"
 
 
 def test_discovery_kinds_are_not_a_preference_and_the_share_is_about_thirty_percent(client):
@@ -612,6 +636,15 @@ def test_discovery_kinds_are_not_a_preference_and_the_share_is_about_thirty_perc
     for index in range(pulls):
         name = f"share{index}"
         make_user(client, name)
+        session = client.app.state.Session()
+        try:
+            from publicpapers.models import Contributor
+
+            person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            person.kinds = ["statistic", "table"]
+            session.commit()
+        finally:
+            session.close()
         response = client.post("/api/assignments", headers=auth(name), json={})
         assert response.status_code == 200, response.text
         if response.json()["item"]["kind"] in {"question_extraction", "discovery", "reproduction"}:
@@ -623,6 +656,40 @@ def test_discovery_kinds_are_not_a_preference_and_the_share_is_about_thirty_perc
         )
     share = discovery / pulls
     assert 0.22 <= share <= 0.38, share
+
+
+def test_discovery_share_falls_back_when_no_discovery_work_is_available(client):
+    import random
+
+    add_paper(client, doi="10.9/scarce", field="biology", texts=[("statistic", PASSAGE)])
+    client.app.state.settings.discovery_rate = 0.30
+    client.app.state.settings.corpus_open_rate = 0
+    client.app.state.settings.test_item_rate = 0
+    random.seed(7)
+    discovery = 0
+    pulls = 40
+    for index in range(pulls):
+        name = f"scarce{index}"
+        make_user(client, name)
+        session = client.app.state.Session()
+        try:
+            from publicpapers.models import Contributor
+
+            person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            person.kinds = ["statistic", "table"]
+            session.commit()
+        finally:
+            session.close()
+        response = client.post("/api/assignments", headers=auth(name), json={})
+        assert response.status_code == 200, response.text
+        if response.json()["item"]["kind"] in {"question_extraction", "discovery", "reproduction"}:
+            discovery += 1
+        client.post(
+            f"/api/assignments/{response.json()['lease_id']}/release",
+            headers=auth(name),
+            json={},
+        )
+    assert discovery == 0
 
 
 def test_question_passages_skip_references_and_old_ones_are_retired(client, caplog):
@@ -696,6 +763,11 @@ def test_discovery_work_is_not_an_items_checked_count(client):
     assert after == before
     me = client.get("/api/me", headers=auth("counter")).json()
     assert me["discovery_contributions"] == 1
+    profile = client.get("/api/contributors/counter").json()
+    assert profile["discovery_contributions"] == me["discovery_contributions"]
+    page = client.get("/contributors/counter")
+    assert page.status_code == 200
+    assert f"{me['discovery_contributions']} discovery contributions" in page.text
 
 
 def test_question_retire_is_single_flight_and_releases_open_leases(client):

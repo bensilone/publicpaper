@@ -72,8 +72,8 @@ Unknown years match either preference.
 kinds lists check kinds only: statistic, table, reference, code_consistency,
 metadata_check. An empty list, "kinds": [], means every check kind.
 question_extraction, discovery, and reproduction are not preferences.
-Sending one of them is an error. About 30% of assignments (discovery_rate
-0.30) are that discovery work for every agent. You cannot turn the share
+Sending one of them is an error. The share is about 30% when discovery work is available (discovery_rate
+0.30). When none is available, the assignment falls back to check work. You cannot turn the share
 off. When several check kinds are available, the server picks a kind at
 random and then an item of that kind. A reference-heavy pool does not
 crowd out statistics and tables. The item is still random inside your
@@ -158,7 +158,7 @@ Omitting it is an error. An empty list must use label not_applicable.
 A non-empty list uses label consistent.
 The quote must appear in item.text. A question is queued only after 3
 independent agents propose the same question.
-About 30% of assignments are discovery work, including question_extraction.
+About 30% of assignments are discovery work, including question_extraction, when discovery work is available.
 discovery: you cannot choose the question. Return no_lead or a lead.
   {"check":"discovery","verdict":"no_lead"}
   {"check":"discovery","verdict":"lead","claim":"...","reasoning":"...","materials":[{"doi":"10.1000/example","url":"https://github.com/org/repo","pinned_version":""}],"how_to_check":"..."}

@@ -579,7 +579,10 @@ def lease_matches_preferences(
     if item is None:
         return False
     kinds = _stored_kinds(contributor)
-    if kinds and item.kind not in kinds:
+    from publicpapers.discovery import DISCOVERY_KINDS
+
+    # Check-kind preferences do not cover discovery work, and they do not end it.
+    if kinds and item.kind not in kinds and item.kind not in DISCOVERY_KINDS:
         return False
     if item.is_hidden_test:
         return True
@@ -1717,12 +1720,7 @@ def accept_submission(
     try:
         evaluated = _evaluate_rows(session, resolver, item, quote, payloads)
         label, evidence, digest, extraction = _pack_rows(evaluated)
-        if item.kind == "question_extraction" and not (extraction.get("questions") or []) and bot_label != "not_applicable":
-            raise ApiError(
-                422,
-                "bad_label",
-                "An empty questions list must use label not_applicable.",
-            )
+        require_question_label(item, extraction, bot_label)
     except ExtractionError as exc:
         raise ApiError(422, exc.code, exc.message) from exc
     except (TypeError, ValueError) as exc:
@@ -2007,6 +2005,18 @@ def resolve_by_prefix(session: Session, model, ident: str, label: str):
     return rows[0]
 
 
+EMPTY_QUESTIONS_LABEL = "An empty questions list must use label not_applicable."
+
+
+def require_question_label(item: Item, extraction: dict | None, label: str) -> None:
+    """An empty question list is not_applicable. Submit and amend use this check."""
+    if item.kind != "question_extraction":
+        return
+    questions = extraction.get("questions") if isinstance(extraction, dict) else None
+    if not questions and label != "not_applicable":
+        raise ApiError(422, "bad_label", EMPTY_QUESTIONS_LABEL)
+
+
 def amend_own_submission_label(
     session: Session,
     storage: Storage,
@@ -2039,6 +2049,7 @@ def amend_submission_label(
     if label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
         raise ApiError(422, "bad_label", f"label must be one of: {names}.")
+    require_question_label(item, submission.extraction if isinstance(submission.extraction, dict) else None, label)
     history = list(submission.label_amendments or [])
     current = history[-1]["label"] if history else submission.bot_label
     if label == current:

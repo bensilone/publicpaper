@@ -114,6 +114,9 @@ def test_keyword_table_is_explicit():
     assert keyword_field("bimekizumab FAERS counts") == "medicine"
     assert keyword_field("math-education data sheet") == "social_science"
     assert keyword_field("On the homotopy of spheres") is None
+    assert keyword_field("A reading of the meter") is None
+    assert keyword_field("visual attention in a circuit") is None
+    assert keyword_field("a reading study of comprehension") == "psychology"
 
 
 def test_openalex_results_match_by_doi_not_by_position():
@@ -131,10 +134,22 @@ def test_openalex_results_match_by_doi_not_by_position():
     assert found["10.1101/preprint"]["display_name"] == "The preprint"
     single = match_openalex_works(
         ["10.1101/preprint"],
-        [{"doi": "https://doi.org/10.9/published", "display_name": "Published record"}],
+        [
+            {
+                "doi": "https://doi.org/10.9/published",
+                "ids": {"doi": "https://doi.org/10.1101/preprint"},
+                "display_name": "Published record",
+            }
+        ],
         single=True,
     )
     assert single["10.1101/preprint"]["display_name"] == "Published record"
+    unrelated = match_openalex_works(
+        ["10.1101/preprint"],
+        [{"doi": "https://doi.org/10.9/someone-else", "display_name": "Wrong paper"}],
+        single=True,
+    )
+    assert unrelated == {}
 
 
 def test_a_missed_batch_doi_gets_one_lookup():
@@ -155,7 +170,7 @@ def test_a_missed_batch_doi_gets_one_lookup():
                 "results": [
                     {
                         "doi": "https://doi.org/10.9/published",
-                        "ids": {"doi": "https://doi.org/10.1101/turbine"},
+                        "ids": {"doi": "https://doi.org/10.9/turbine"},
                         "display_name": "Turbine record",
                     }
                 ]

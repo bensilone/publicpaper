@@ -594,7 +594,8 @@ _KEYWORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\bquestionnaire\b|\binsight scale\b|\bself[- ]reflection\b|"
-            r"\bart[- ]judgement\b|\bart[- ]judgment\b|\battention\b|\bperception\b|\breading\b",
+            r"\bart[- ]judg(?:e)?ment\b|\battention (?:study|task)\b|"
+            r"\bperception (?:study|task)\b|\breading (?:study|task)\b",
             re.I,
         ),
         "psychology",
@@ -607,7 +608,7 @@ _KEYWORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "computer_science",
     ),
-    (re.compile(r"\beducation\b|\btimss\b|\bdata sheet\b", re.I), "social_science"),
+    (re.compile(r"\beducation\b|\btimss\b", re.I), "social_science"),
 )
 
 

@@ -181,11 +181,11 @@ def match_openalex_works(
 ) -> dict[str, dict]:
     """Attach each work to requested DOIs that appear on that work.
 
-    List position is ignored. A work whose DOI is not one of the requested
-    DOIs, and is not an alias of one, is dropped. A single-DOI lookup may
-    keep its one result when the canonical DOI differs from the preprint
-    that was asked for.
+    List position is ignored. A work is kept only when its doi field or an
+    ids alias is one of the requested DOIs. A single-DOI lookup uses the
+    same rule, so an unrelated record is not applied to the DOI that was asked for.
     """
+    del single
     wanted = [norm_doi(doi) for doi in requested if norm_doi(doi)]
     wanted_set = set(wanted)
     found: dict[str, dict] = {}
@@ -195,10 +195,6 @@ def match_openalex_works(
         hits = work_alias_dois(work) & wanted_set
         for doi in hits:
             found[doi] = work
-    if single and len(requested) == 1 and wanted and wanted[0] not in found:
-        only = [work for work in results if isinstance(work, dict)]
-        if len(only) == 1:
-            found[wanted[0]] = only[0]
     return found
 
 
@@ -234,7 +230,7 @@ def openalex_batch(
     if not isinstance(payload, dict):
         raise UpstreamError("not_json_object")
     results = payload.get("results") if isinstance(payload, dict) else None
-    found = match_openalex_works(dois, results or [], single=single or len(dois) == 1)
+    found = match_openalex_works(dois, results or [], single=single)
     return found, credit_remaining(response.headers)
 
 

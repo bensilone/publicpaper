@@ -127,6 +127,152 @@ def test_captions_preamble_and_claims():
     assert not chosen.lower().startswith("improved after")
 
 
+def test_real_utf8_is_not_rewritten_and_mojibake_still_is():
+    intact = (
+        "Nguy\u1ec5n V\u0103n D\u00e2n",
+        "Tr\u1ea7n Th\u1ecb V\u00e2n",
+        "M\u00e2ncare \u0219i p\u00e2ine, Rom\u00e2nia",
+        "ch\u00e2teau",
+        "p\u00e2ncreas",
+        "\u201cquoted\u201d",
+        "\u03bb\u03cc\u03b3\u03bf\u03c2",
+        "\u8bba\u6587\u6458\u8981",
+    )
+    for sample in intact:
+        assert repair_text(sample).encode("utf-8") == sample.encode("utf-8")
+        assert repair_text(repair_text(sample)) == sample
+    passage = (
+        "Results. The cohort included "
+        + " ".join(intact)
+        + ". "
+        + ("The treated group improved after adjustment for age and site. " * 8)
+    )
+    chosen = select_question_passage([("statistic", passage)])
+    assert chosen is not None
+    for sample in intact:
+        assert sample in chosen
+    children = "children\u00e2\u20ac\u2122s"
+    human = "human\u00e2\u20ac\u201cmachine"
+    brand = "W&B\u00e2\u20ac\u2122s"
+    gamma = "\u00ce\u00b3"
+    assert repair_text(children) == "children\u2019s"
+    assert repair_text(human) == "human\u2013machine"
+    assert repair_text(brand) == "W&B\u2019s"
+    assert repair_text(gamma) == "\u03b3"
+    assert repair_text(repair_text(children)) == "children\u2019s"
+
+
+def test_markup_claims_are_plain_and_a_model_mention_is_not_checkable(client):
+    from datetime import datetime, timezone
+
+    from publicpapers.checks.code_links import jats_to_plain, plain_unit_text
+    from publicpapers.discovery import repair_garbled_units
+    from publicpapers.service import assignment_payload
+
+    markup = (
+        '</label><caption><xref rid="b1">The fitted model uses 12 free parameters '
+        "in the training configuration for the full participant sample.</xref>"
+    )
+    stored = unit_instructions(
+        claim=markup,
+        host="github",
+        url="https://github.com/author/model",
+        version="a" * 40,
+    )
+    assert "<" not in stored
+    assert "xref" not in stored
+    assert "fitted model" in stored
+    assert jats_to_plain(markup) == jats_to_plain(jats_to_plain(markup))
+    dirty = stored.replace(
+        "The fitted model uses 12 free parameters in the training configuration for the full participant sample.",
+        markup,
+    )
+    shown = plain_unit_text(dirty)
+    assert "<" not in shown
+    assert plain_unit_text(shown) == shown
+    payload = assignment_payload(
+        type("Lease", (), {"id": "lease", "expires_at": datetime.now(timezone.utc)})(),
+        type("Item", (), {"id": "item", "kind": "code_consistency", "text": dirty, "paper_id": "paper"})(),
+        type("Paper", (), {"public": True, "field": "biology", "year": 2020})(),
+    )
+    assert "<" not in payload["item"]["text"]
+    assert "xref" not in payload["item"]["text"]
+    si = (
+        "Additional model definitions and the remaining notation for this analysis are in the SI."
+    )
+    numbered = (
+        "Additional model definitions numbered 12 are described in the supplement for this analysis."
+    )
+    assert claim_is_usable(si) is False
+    assert claim_is_usable(numbered) is False
+    assert claim_is_usable(
+        "The fitted model uses 12 free parameters in the training configuration for the full participant sample."
+    ) is True
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        add_paper(client, doi="10.9/markup-claim", field="biology", texts=[("statistic", "A short note.")])
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/markup-claim"))
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind="code_consistency",
+                position=4,
+                text=dirty,
+                is_hidden_test=False,
+            )
+        )
+        session.commit()
+        from publicpapers.checks.code_links import retire_unusable_code_units
+
+        retire_unusable_code_units(session)
+        session.commit()
+        row = session.scalar(select(Item).where(Item.kind == "code_consistency"))
+        assert "<" not in row.text
+        assert row.retired_at is None
+        again = row.text
+        retire_unusable_code_units(session)
+        session.commit()
+        assert session.scalar(select(Item).where(Item.kind == "code_consistency")).text == again
+
+        garbled = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=5,
+            text="Passage: " + children_text(),
+            is_hidden_test=False,
+        )
+        session.add(garbled)
+        session.commit()
+
+        def blocked(active):
+            return False
+
+        import publicpapers.discovery as discovery
+
+        original = discovery._retire_question_lock
+        discovery._retire_question_lock = blocked
+        try:
+            repaired, retired = repair_garbled_units(session)
+        finally:
+            discovery._retire_question_lock = original
+        assert repaired == 0
+        assert retired == 0
+        assert "\u00e2" in session.get(Item, garbled.id).text
+        repaired, retired = repair_garbled_units(session)
+        assert repaired == 1
+        assert "\u2019" in session.get(Item, garbled.id).text
+    finally:
+        session.close()
+
+
+def children_text():
+    return "The children\u00e2\u20ac\u2122s cohort had 12 participants after the move from the first site."
+
+
 def test_mojibake_is_repaired_and_item_status_is_public(client):
     assert "â" not in repair_text("childrenâ€™s")
     assert repair_text("childrenâ€™s").startswith("children")

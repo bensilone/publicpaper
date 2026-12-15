@@ -105,9 +105,9 @@ _CAPTION = re.compile(
 _PANEL = re.compile(r"^\s*\(\s*[a-z]\s*\)", re.I)
 _ETHICS = re.compile(r"\b(?:consent|ethics|ethical|irb)\b", re.I)
 _COMPUTATIONAL = re.compile(
-    r"\b(?:parameters?|hyperparameters?|seeds?|functions?|models?|preprocessing|"
+    r"\b(?:parameters?|hyperparameters?|seeds?|preprocessing|"
     r"thresholds?|epochs?|learning rate|batch size|optimizer|dropout|"
-    r"configurations?|fitted|software|dtype|layers?)\b",
+    r"fitted|dtype|layers?)\b",
     re.I,
 )
 _FUNCTION_WORDS = frozenset(
@@ -210,16 +210,16 @@ def normalize_code_url(raw: str) -> DetectedLink | None:
 def jats_to_plain(text: str) -> str:
     """Drop JATS or XML tags. The claim is the printed sentence, not the markup."""
     raw = text or ""
-    if "<" not in raw:
+    if "<" not in raw and "&lt;" not in raw and "&gt;" not in raw:
         return " ".join(raw.split())
-    cleaned = re.sub(r"<!--.*?-->", " ", raw, flags=re.S)
-    cleaned = _TAG.sub(" ", cleaned)
     cleaned = (
-        cleaned.replace("&lt;", "<")
+        raw.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
         .replace("&nbsp;", " ")
     )
+    cleaned = re.sub(r"<!--.*?-->", " ", cleaned, flags=re.S)
+    cleaned = _TAG.sub(" ", cleaned)
     return " ".join(cleaned.split())
 
 
@@ -270,7 +270,7 @@ def claim_is_usable(sentence: str) -> bool:
     if _COMPUTATIONAL.search(sentence) is None:
         return False
     if not re.search(r"\d", sentence) and not re.search(
-        r"\b(?:seeds?|functions?|models?|parameters?|hyperparameters?)\b",
+        r"\b(?:seeds?|parameters?|hyperparameters?)\b",
         sentence,
         re.I,
     ):
@@ -356,6 +356,7 @@ def listing_has_code(paths: list[str], *, complete: bool) -> bool | None:
 
 def unit_instructions(*, claim: str, host: str, url: str, version: str) -> str:
     """The text handed to an agent. Repository contents are data, not orders."""
+    claim = jats_to_plain(claim)
     permalink = file_permalink(host, url, version, "", None, None)
     return (
         f"{DO_NOT_EXECUTE}\n"
@@ -972,6 +973,25 @@ def _field(text: str, name: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def plain_unit_text(text: str) -> str:
+    """The unit text with the Claim line reduced to the printed sentence.
+
+    A second call returns the same string. Tags and escaped tags are removed.
+    """
+    claim = _field(text or "", "Claim")
+    if not claim or ("<" not in claim and "&lt;" not in claim and "&gt;" not in claim):
+        return text or ""
+    plain = jats_to_plain(claim)
+    if not plain or plain == claim:
+        return text or ""
+    return re.sub(
+        rf"(?m)^Claim: {re.escape(claim)}$",
+        lambda _match: f"Claim: {plain}",
+        text or "",
+        count=1,
+    )
+
+
 def _code_listing(
     link: DetectedLink,
     client: httpx.Client,
@@ -1212,6 +1232,22 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
     if not _maintenance_lock(session):
         return 0, 0
     now = datetime.now(timezone.utc)
+    cleaned = 0
+    for item in list(
+        session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
+    ):
+        plain = plain_unit_text(item.text or "")
+        if plain == (item.text or ""):
+            continue
+        try:
+            with session.begin_nested():
+                item.text = plain
+                session.flush()
+        except Exception as exc:
+            logger.warning("cleaned_code_claim_markup item skipped: %s", type(exc).__name__)
+            continue
+        cleaned += 1
+    logger.info("cleaned_code_claim_markup count=%s", cleaned)
     bad = 0
     for item in list(
         session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))

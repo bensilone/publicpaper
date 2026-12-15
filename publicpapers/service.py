@@ -1012,6 +1012,15 @@ def item_lookup(session: Session, item_id: str) -> dict:
     return body
 
 
+def _displayed_item_text(item: Item) -> str:
+    """The snippet a bot reads. A code claim is the printed sentence, not the tags."""
+    if item.kind != "code_consistency":
+        return item.text
+    from publicpapers.checks.code_links import plain_unit_text
+
+    return plain_unit_text(item.text or "")
+
+
 def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
     """Data for the bot. No answer key, DOI, or title: the snippet is the document."""
     return {
@@ -1023,7 +1032,7 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
             "field": None if paper is None or not paper.public else paper.field,
             # The paper that contains this snippet, not the year printed inside a reference.
             "citing_paper_year": None if paper is None or not paper.public else paper.year,
-            "text": item.text,
+            "text": _displayed_item_text(item),
         },
     }
 

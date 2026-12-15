@@ -829,11 +829,15 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
     """Rewrite open unit text that is UTF-8 read as cp1252. Retire what stays garbled.
 
     One batch in the consensus job. A second call changes nothing once the text is clean.
+    Postgres takes the same advisory lock as the boot question cleanup and skips
+    the batch when another transaction holds it. SQLite has no advisory lock.
     """
     from sqlalchemy import or_
 
     from publicpapers.textrepair import repair_text
 
+    if not _retire_question_lock(session):
+        return 0, 0
     rows = list(
         session.scalars(
             select(Item)

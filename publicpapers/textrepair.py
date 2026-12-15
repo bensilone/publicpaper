@@ -30,15 +30,26 @@ def repair_latin1_utf8(text: str) -> str | None:
     return fixed
 
 
+# A bare â between letters is a letter in Vietnamese, Romanian, and French.
+# The hyphen and en-dash substitutions run only when the same string also has
+# a real mojibake mark: â€, Ã, Â, a C1 control after â, or Î plus a Latin-1 symbol.
+_MOJIBAKE_EVIDENCE = re.compile(
+    r"\u00e2\u20ac|\u00c3|\u00c2|\u00e2[\u0080-\u009f]|\u00ce[\u00a0-\u00bf]"
+)
+
+
+def _mojibake_evidence(text: str) -> bool:
+    return _MOJIBAKE_EVIDENCE.search(text or "") is not None
+
+
 def _repair_partial(text: str) -> str:
     """NBSP mojibake and a leftover lead byte after the rest was stripped.
 
     Â + NBSP is U+00A0 read as Latin-1. Â before whitespace, including after a
     digit ("1Â h") or before a special space, is that byte after the NBSP
     was turned into a space. Â before a letter stays. A lone â between letters
-    (GCâMS) or after a number (1.74 â) is an en dash whose continuation
-    bytes were dropped. Complete three-byte sequences are left for the
-    Latin-1 round trip.
+    or after a number is replaced only when the string also contains mojibake
+    evidence. A bare â in a name is left as written.
     """
     text = text.replace("\u00c2\u00a0", " ")
     text = text.replace("\u00a0", " ")
@@ -54,6 +65,11 @@ def _repair_partial(text: str) -> str:
     text = re.sub(r"\u00c2(\s)", _keep_break, text)
     text = re.sub(r"(?<!\S)\u00c2(?!\S)", "", text)
     text = re.sub(r"(?<=\|)\u00c2(?=\|)", "", text)
+    return text
+
+
+def _repair_stripped_dash(text: str) -> str:
+    """A dropped en-dash lead byte. Only after mojibake evidence was found."""
     text = re.sub(r"(?<=[A-Za-z0-9])\u00e2(?=[A-Za-z0-9])", "-", text)
     text = re.sub(r"(?<=\d) ?\u00e2(?![\u0080-\u00bf])", "", text)
     return text
@@ -80,12 +96,24 @@ def repair_text(text: str) -> str:
     current = repair_cp1252_utf8(text) or repair_latin1_utf8(text) or text
     try:
         import ftfy
+        from ftfy import TextFixerConfig
 
-        current = ftfy.fix_text(current)
+        current = ftfy.fix_text(
+            current,
+            config=TextFixerConfig(
+                uncurl_quotes=False,
+                fix_character_width=False,
+                fix_latin_ligatures=False,
+            ),
+        )
     except Exception:
         pass
     # A cp1252 en dash is â € “. If the third character was dropped, â€ remains.
-    current = current.replace("\u00e2\u20ac", "–")
+    # That substitution and the lone-â rule run only when this string still
+    # shows mojibake. Evidence is read before either substitution.
+    if _mojibake_evidence(current):
+        current = current.replace("\u00e2\u20ac", "–")
+        current = _repair_stripped_dash(current)
     current = _repair_partial(current)
     return current.replace("\u00a0", " ")
 

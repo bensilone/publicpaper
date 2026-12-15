@@ -118,6 +118,17 @@ def run_consensus(
 
     log.info("consensus phase=suggestions")
     resolved = resolve_open_suggestions(session, settings)
+    from publicpapers.checks.code_links import recheck_code_links
+    from publicpapers.discovery import refill_question_pool
+
+    recheck_code_links(session)
+    try:
+        with session.begin_nested():
+            added = refill_question_pool(session, storage=storage)
+    except Exception as exc:
+        log.warning("question_pool skipped: %s", type(exc).__name__)
+        added = 0
+    log.info("question_pool added=%s", added)
     _save_watermark(session, mark)
     session.commit()
     elapsed = time.perf_counter() - clock

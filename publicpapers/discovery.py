@@ -22,6 +22,8 @@ from publicpapers.models import Contributor, Item, Lead, Lease, OpenQuestion, Pa
 DISCOVERY_KINDS = ("question_extraction", "discovery", "reproduction")
 # Distinct from the confirmed-check backfill lock (7432100143).
 RETIRE_QUESTION_LOCK = 7432100221
+QUESTION_POOL_LOCK = 7432100223
+QUESTION_POOL_TARGET = 300
 QUESTION_KINDS = ("future_work", "scan_gap", "unextended_result", "unreanalyzed_data", "other")
 AGREE_TO_QUEUE = 3
 REPRODUCE_TO_PUBLISH = 7
@@ -313,6 +315,192 @@ def ensure_question_item(session: Session, paper: Paper, passage: str) -> Item:
             raise
         return existing
     return item
+
+
+def discovery_status(session: Session) -> dict:
+    """Counts only. No question text, claim, or other private content."""
+    from sqlalchemy import func
+
+    def _items(kind: str) -> int:
+        return int(
+            session.scalar(
+                select(func.count())
+                .select_from(Item)
+                .where(
+                    Item.kind == kind,
+                    Item.retired_at.is_(None),
+                    Item.is_hidden_test.is_(False),
+                )
+            )
+            or 0
+        )
+
+    awaiting = int(
+        session.scalar(
+            select(func.count()).select_from(OpenQuestion).where(OpenQuestion.status == "pending")
+        )
+        or 0
+    )
+    confirmed = int(
+        session.scalar(
+            select(func.count()).select_from(OpenQuestion).where(OpenQuestion.status == "accepted")
+        )
+        or 0
+    )
+    leads = {"private": 0, "public": 0, "retired": 0}
+    for status, count in session.execute(select(Lead.status, func.count()).group_by(Lead.status)):
+        leads[str(status)] = int(count)
+    return {
+        "question_extraction_open": _items("question_extraction"),
+        "questions_awaiting_agreement": awaiting,
+        "questions_confirmed": confirmed,
+        "discovery_open": _items("discovery"),
+        "leads": leads,
+    }
+
+
+def _pool_lock(session: Session) -> bool:
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": QUESTION_POOL_LOCK}))
+
+
+def passage_for_paper(session: Session, paper: Paper, storage=None) -> str | None:
+    """A usable results or discussion passage from the stored full text, or from item text."""
+    if storage is not None and paper.storage_key:
+        try:
+            raw = storage.get_bytes(paper.storage_key)
+        except Exception:
+            raw = b""
+        if raw:
+            found = _passage_from_jats(raw)
+            if found:
+                return found
+    parts = list(
+        session.execute(
+            select(Item.kind, Item.text).where(
+                Item.paper_id == paper.id,
+                Item.retired_at.is_(None),
+                Item.kind.in_(("statistic", "table", "reference", "code_consistency")),
+            )
+        ).all()
+    )
+    return select_question_passage([(kind, text) for kind, text in parts])
+
+
+def _passage_from_jats(raw: bytes | str) -> str | None:
+    import xml.etree.ElementTree as ET
+
+    from publicpapers.intake.jats import local
+
+    xml = raw.encode() if isinstance(raw, str) else raw
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    parts: list[tuple[str, str]] = []
+    for element in root.iter():
+        if local(element.tag) not in {"sec", "section"}:
+            continue
+        title = ""
+        chunks: list[str] = []
+        for child in list(element):
+            if local(child.tag) == "title" and not title:
+                title = " ".join("".join(child.itertext()).split())
+                continue
+            if local(child.tag) in {"p", "sec", "section"}:
+                chunks.append(" ".join("".join(child.itertext()).split()))
+        body = " ".join(part for part in chunks if part)
+        if title and body:
+            parts.append(("statistic", f"{title}. {body}"))
+    return select_question_passage(parts)
+
+
+def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET, storage=None) -> int:
+    """Open one question unit per paper, balanced across fields, up to `target`.
+
+    A second run adds nothing once the pool is full or no further passage is usable.
+    On Postgres a concurrent run does not wait and does not write.
+    """
+    from sqlalchemy import func
+
+    from publicpapers.fields import FIELDS
+
+    if not _pool_lock(session):
+        return 0
+    open_count = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .where(
+                Item.kind == "question_extraction",
+                Item.retired_at.is_(None),
+                Item.is_hidden_test.is_(False),
+            )
+        )
+        or 0
+    )
+    if open_count >= target:
+        return 0
+    need = target - open_count
+    open_papers = select(Item.paper_id).where(
+        Item.kind == "question_extraction",
+        Item.retired_at.is_(None),
+    )
+    import random
+
+    probe = random.randrange(1, 2_147_483_647)
+    buckets: dict[str, list[Paper]] = {}
+    for field in FIELDS:
+        ranked = session.execute(
+            select(Paper.id, func.min(Item.sample_key))
+            .join(Item, Item.paper_id == Paper.id)
+            .where(
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+                Paper.field == field,
+                Item.kind.in_(("statistic", "table")),
+                Item.retired_at.is_(None),
+                Paper.id.not_in(open_papers),
+            )
+            .group_by(Paper.id)
+        ).all()
+
+        def _rank(row, probe=probe):
+            key = row[1]
+            if key is None:
+                return (2, 0)
+            if key >= probe:
+                return (0, key)
+            return (1, key)
+
+        ranked.sort(key=_rank)
+        ids = [row[0] for row in ranked[:need]]
+        buckets[field] = list(session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"]))))
+    created = 0
+    while created < need:
+        progressed = False
+        for field in FIELDS:
+            while buckets[field]:
+                paper = buckets[field].pop(0)
+                passage = passage_for_paper(session, paper, storage)
+                if not passage:
+                    continue
+                try:
+                    with session.begin_nested():
+                        ensure_question_item(session, paper, passage)
+                except IntegrityError:
+                    logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
+                    continue
+                created += 1
+                progressed = True
+                break
+            if created >= need:
+                break
+        if not progressed:
+            break
+    return created
 
 
 def _ensure_discovery_item(session: Session, question: OpenQuestion) -> None:

@@ -49,9 +49,14 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
         from publicpapers.discovery import retire_reference_question_items
 
         retired = retire_reference_question_items(session)
+        from publicpapers.checks.code_links import retire_unusable_code_units
+
+        bad_claims, data_only = retire_unusable_code_units(session)
         session.commit()
         logger.info("confirmed_check backfill rows=%s", written)
         logger.info("retired_reference_question_items count=%s", retired)
+        logger.info("retired_bad_code_units count=%s", bad_claims)
+        logger.info("retired_data_only_code_units count=%s", data_only)
     finally:
         session.close()
 
@@ -141,6 +146,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "metadata_suggestions", "evidence_ref", "TEXT", "TEXT")
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "code_links", "checked_at", "TIMESTAMPTZ", "DATETIME")
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)

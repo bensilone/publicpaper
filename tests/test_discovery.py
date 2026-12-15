@@ -1183,13 +1183,14 @@ def test_question_pool_is_balanced_and_a_unit_is_not_repeated(client):
     try:
         added = refill_question_pool(session, target=4)
         session.commit()
-        assert added == 4
+        assert added == 2
         assert refill_question_pool(session, target=4) == 0
         by_field = {}
         for item in session.scalars(select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))):
             field = session.get(Paper, item.paper_id).field
             by_field[field] = by_field.get(field, 0) + 1
-        assert by_field == {"biology": 2, "psychology": 2}
+        # target 4 gives a quota of 1. A field does not take the slots another field cannot fill.
+        assert by_field == {"biology": 1, "psychology": 1}
     finally:
         session.close()
     client.app.state.settings.discovery_rate = 1
@@ -1302,6 +1303,211 @@ def test_question_pool_tops_up_a_field_below_quota(client, caplog):
             )
             is None
         )
+    finally:
+        session.close()
+
+
+def test_promoted_paper_keeps_an_engineering_topic(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.fields import field_from_text
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "Patients in the trial reported their health after the device was fitted. "
+        "The health scores were recorded at the clinic and again at home. "
+        "A larger group of patients would show whether the same health change holds."
+    )
+    assert field_from_text(f"A fan for drying tea {abstract}") == "medicine"
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/tea-fan",
+            title="Optimization of a centrifugal fan for drying tea",
+            year=2021,
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topic_subfield="Mechanical Engineering",
+            source="europepmc",
+            source_url="https://example.test/tea-fan",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        paper = _paper_from_abstract(session, row, abstract)
+        assert paper.field == "engineering"
+        assert row.field == "engineering"
+    finally:
+        session.close()
+
+
+def test_a_primary_only_row_keeps_its_stored_field(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.fields import decide_field
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "The culture grew in three flasks over two weeks. "
+        "The second flask was sampled every day. "
+        "The third flask was left untouched until the end."
+    )
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/biosurfactant",
+            title="Exploring Biosurfactant Production from Halophilic Bacteria",
+            year=2021,
+            field="chemistry",
+            topic_field_id="23",
+            topic_field="Environmental Science",
+            topic_subfield="Pollution",
+            source="europepmc",
+            source_url="https://example.test/biosurfactant",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        guessed = decide_field(row=row, title=row.title, abstract=abstract, current=row.field)
+        assert guessed["field"] == "other"
+        paper = _paper_from_abstract(session, row, abstract)
+        assert paper.field == "chemistry"
+        assert row.field == "chemistry"
+        covid = CorpusPaper(
+            id=new_id(),
+            doi="10.9/covid-excess",
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            year=2021,
+            field="math",
+            topic_field_id="26",
+            topic_field="Mathematics",
+            topic_subfield="Modeling and Simulation",
+            source="europepmc",
+            source_url="https://example.test/covid",
+            abstract_text=abstract,
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(covid)
+        session.commit()
+        covid_paper = _paper_from_abstract(session, covid, abstract)
+        assert covid_paper.field == "math"
+        assert covid.field == "math"
+    finally:
+        session.close()
+
+
+def test_top3_promotion_uses_the_topic_decision_and_does_not_write_back(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "The device ran for three hours in the test cell. "
+        "The second run used the same load. "
+        "The third run was stopped early."
+    )
+    close = [
+        {
+            "display_name": "Fans",
+            "score": 0.55,
+            "field": {"display_name": "Engineering"},
+            "subfield": {"display_name": "Mechanical Engineering"},
+        },
+        {
+            "display_name": "Surgery",
+            "score": 0.50,
+            "field": {"display_name": "Medicine"},
+            "subfield": {"display_name": "Surgery"},
+        },
+    ]
+    led = [
+        {
+            "display_name": "Surgery",
+            "score": 0.90,
+            "field": {"display_name": "Medicine"},
+            "subfield": {"display_name": "Surgery"},
+        },
+        {
+            "display_name": "Fans",
+            "score": 0.40,
+            "field": {"display_name": "Engineering"},
+            "subfield": {"display_name": "Mechanical Engineering"},
+        },
+    ]
+    session = client.app.state.Session()
+    try:
+        tied = CorpusPaper(
+            id=new_id(),
+            doi="10.9/top3-tie",
+            title="A fan tested beside a surgical ward",
+            year=2021,
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topics_json=close,
+            source="europepmc",
+            source_url="https://example.test/top3-tie",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        clear = CorpusPaper(
+            id=new_id(),
+            doi="10.9/top3-lead",
+            title="A fan tested beside a surgical ward",
+            year=2021,
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topics_json=led,
+            source="europepmc",
+            source_url="https://example.test/top3-lead",
+            abstract_text=abstract,
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all([tied, clear])
+        session.commit()
+        tied_paper = _paper_from_abstract(session, tied, abstract)
+        clear_paper = _paper_from_abstract(session, clear, abstract)
+        assert tied_paper.field == "engineering"
+        assert tied.field == "engineering"
+        assert clear_paper.field == "medicine"
+        assert clear.field == "engineering"
+    finally:
+        session.close()
+
+
+def test_a_field_already_at_quota_does_not_grow(client):
+    from publicpapers.discovery import ensure_question_item, refill_question_pool
+    from publicpapers.models import Paper
+
+    prose = "Results. " + ("The treated group improved after adjustment for age and site. " * 8)
+    for index in range(6):
+        add_paper(client, doi=f"10.9/over-med-{index}", field="medicine", texts=[("statistic", prose)])
+    session = client.app.state.Session()
+    try:
+        first = session.scalar(select(Paper).where(Paper.doi == "10.9/over-med-0"))
+        ensure_question_item(session, first, prose)
+        session.commit()
+        added = refill_question_pool(session, target=40)
+        session.commit()
+        # Quota is 40 // 10 = 4. One unit already exists, so three more, not five.
+        assert added == 3
+        assert refill_question_pool(session, target=40) == 0
     finally:
         session.close()
 

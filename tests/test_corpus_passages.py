@@ -127,6 +127,23 @@ def test_captions_preamble_and_claims():
     assert not chosen.lower().startswith("improved after")
 
 
+def test_a_passage_does_not_start_with_a_section_label():
+    body = "The treated group improved after adjustment for age and site. " * 8
+    introduced = select_question_passage([("statistic", "Introduction " + body)])
+    assert introduced is not None
+    assert not introduced.lower().startswith("introduction")
+    assert introduced.startswith("The treated")
+    highlights = select_question_passage(
+        [("statistic", "Highlights What are the main findings? " + body)]
+    )
+    assert highlights is not None
+    assert not highlights.lower().startswith("highlight")
+    assert not highlights.lower().startswith("what are the main")
+    showed = select_question_passage([("statistic", "Results showed " + body)])
+    assert showed is not None
+    assert showed.lower().startswith("results showed")
+
+
 def test_real_utf8_is_not_rewritten_and_mojibake_still_is():
     intact = (
         "Nguy\u1ec5n V\u0103n D\u00e2n",

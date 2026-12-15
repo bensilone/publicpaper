@@ -46,7 +46,10 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bimmun"), "biology"),
     (re.compile(r"\bgenom"), "biology"),
     (re.compile(r"\bphysiolog|\blactate\b|\bvo2\b|\boxygen uptake\b"), "biology"),
-    (re.compile(r"\bbiolog|\bbiomed|\bgenetic|\bbioinformatic|\bbiochem"), "biology"),
+    (re.compile(
+        r"\bbiolog|\bbiomed|\bgenetic|\bbioinformatic|\bbiochem|"
+        r"\bcyanobacter|\bpenicillium\b"
+    ), "biology"),
     (re.compile(
         r"\bmedic|\bhealth\b|\bclinical\b|\bpatients?\b|\bsurger|"
         r"\bblood\b|"
@@ -56,6 +59,7 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
         r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b|"
         r"\bhypertension\b|\bparkinson|\bretinopath|\bdiabet|"
+        r"\bexcess mortality\b|\bcovid-19 pandemic\b|"
         r"\bquality of life\b|\bhealth[- ]care\b|\bhealthcare\b|"
         r"\badolescents?\b|\bcohort\b|\bcommunity\b"
     ), "medicine"),
@@ -693,14 +697,23 @@ def _topic_weight(topic: dict, index: int) -> float:
     return 0.5 / index
 
 
-def _method_primary(topic: dict, classified: str | None) -> bool:
-    """Statistics and physics methods yield. A pure math primary does not.
+_MORTALITY_PHRASE = re.compile(r"\bexcess mortality\b|\bcovid-19\b", re.I)
 
-    Statistics is classified as math when it is the only topic. It still yields
-    when a later discipline topic is present.
+
+def _math_method_subfield(topic: dict) -> bool:
+    """Statistics and Modeling and Simulation are methods filed under Mathematics."""
+    subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+    return "statistic" in subfield or "modeling and simulation" in subfield
+
+
+def _method_primary(topic: dict, classified: str | None) -> bool:
+    """Statistics, modeling, and physics methods yield. A pure math primary does not.
+
+    Statistics and Modeling and Simulation are classified as math when they are
+    the only topic. They still yield when a later discipline topic is present.
     """
     subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
-    if "statistic" in subfield or "theoretical computer science" in subfield:
+    if _math_method_subfield(topic) or "theoretical computer science" in subfield:
         return True
     if classified == "math":
         return False
@@ -780,10 +793,13 @@ def explain_field(
 ) -> dict:
     """Proposed field, score by field, and the top three topics.
 
-    A statistics or physics primary yields to a later life, health, social,
-    chemistry, or psychology topic. A pure math primary stays. A title phrase
-    adds ``_KEYWORD_WEIGHT`` only when the top two topic fields are within
-    ``_FIELD_MARGIN``, or when the work has no topics and no stored field.
+    A statistics, modeling, or physics primary yields to a later life, health,
+    social, chemistry, or psychology topic. A pure math primary stays. A stored
+    math field whose primary is Statistics or Modeling and Simulation yields to
+    an "excess mortality" or "COVID-19" phrase when no later discipline topic
+    is present. A title phrase adds ``_KEYWORD_WEIGHT`` only when the top two
+    topic fields are within ``_FIELD_MARGIN``, or when the work has no topics
+    and no stored field.
     Overriding a stored field also needs the phrase to agree with a topic
     subfield. Arts and Humanities is social science only when Psychology and
     Neuroscience are absent from the top three. When ``current`` is set, the
@@ -803,12 +819,22 @@ def explain_field(
         scored.append((field, weight, topic))
         if field:
             scores[field] = scores.get(field, 0.0) + weight
+    later_discipline = any(field in _DISCIPLINE for field, _weight, _topic in scored[1:])
     if scored and _method_primary(topics[0], scored[0][0]):
         primary_field = scored[0][0]
-        if primary_field and any(field in _DISCIPLINE for field, _weight, _topic in scored[1:]):
+        if primary_field and later_discipline:
             scores[primary_field] = scores.get(primary_field, 0.0) - scored[0][1]
             if scores[primary_field] <= 0:
                 scores.pop(primary_field, None)
+    if (
+        current == "math"
+        and topics
+        and _math_method_subfield(topics[0])
+        and not later_discipline
+        and _MORTALITY_PHRASE.search(text)
+    ):
+        scores.pop("math", None)
+        scores["medicine"] = max(scores.get("medicine", 0.0), 1.0)
     if _art_experiment(text) and scores.get("social_science"):
         scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     elif _art_experiment(text) and not scores and (not current or current in {None, "", "social_science"}):

@@ -4,7 +4,7 @@ import httpx
 
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.metadata import match_openalex_works, openalex_batch
-from publicpapers.fields import _KEYWORD_WEIGHT, explain_field, field_from_openalex, keyword_field
+from publicpapers.fields import _KEYWORD_WEIGHT, decide_field, explain_field, field_from_openalex, keyword_field
 
 
 def _topic(domain, field, subfield, name, *, score=None, field_id="", topic_id=""):
@@ -475,6 +475,168 @@ def test_refresh_asks_for_misfiles_and_skips_stored_top3(client):
         session.close()
 
 
+def test_public_papers_are_requested_before_corpus_rows(client):
+    from publicpapers.jobs.papers import _refresh_dois
+    from publicpapers.models import CorpusPaper, Paper
+    from publicpapers.service import new_id, utcnow
+
+    session = client.app.state.Session()
+    try:
+        stamped = Paper(
+            id=new_id(),
+            doi="10.9/paper-stamped",
+            title="Judging AI-generated paintings",
+            authors=[],
+            year=2024,
+            field="biology",
+            field_source="openalex",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:stamped",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        plain = Paper(
+            id=new_id(),
+            doi="10.9/paper-plain",
+            title="An embedded lamp",
+            authors=[],
+            year=2024,
+            field="medicine",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:plain",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add_all([stamped, plain])
+        for index in range(4):
+            session.add(
+                CorpusPaper(
+                    id=new_id(),
+                    doi=f"10.9/corpus-missing-{index}",
+                    title="Needs a topic",
+                    year=2020,
+                    field="biology",
+                    source="europepmc",
+                    source_url=f"https://example.test/c{index}",
+                    sample_key=index + 1,
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+        session.commit()
+        first = _refresh_dois(session, 1, set())
+        assert first == ["10.9/paper-stamped"]
+        both = _refresh_dois(session, 2, set())
+        assert both == ["10.9/paper-stamped", "10.9/paper-plain"]
+        assert all(not doi.startswith("10.9/corpus-missing") for doi in both)
+    finally:
+        session.close()
+
+
+def test_a_later_pass_does_not_restore_a_field_it_just_corrected(client):
+    from datetime import datetime, timezone
+
+    from publicpapers.jobs.papers import reclassify_stored
+    from publicpapers.models import CorpusPaper, MetadataChange, Paper
+    from publicpapers.service import new_id, utcnow
+
+    when = datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)
+    session = client.app.state.Session()
+    try:
+        chemistry = Paper(
+            id=new_id(),
+            doi="10.1039/d6ra07734j",
+            title="A copper catalyst for the coupling",
+            authors=[],
+            year=2024,
+            field="medicine",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:rsc",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        choice = Paper(
+            id=new_id(),
+            doi="10.1371/journal.pone.0342733",
+            title="A neural network classifier for the images",
+            authors=[],
+            year=2024,
+            field="social_science",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:pone",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add_all([chemistry, choice])
+        session.flush()
+        for paper, new_value in ((chemistry, "chemistry"), (choice, "computer_science")):
+            session.add(
+                CorpusPaper(
+                    id=new_id(),
+                    doi=paper.doi,
+                    title=paper.title,
+                    year=2024,
+                    field=paper.field,
+                    source="europepmc",
+                    source_url="https://example.test/" + paper.doi,
+                    paper_id=paper.id,
+                    sample_key=1,
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+            session.add(
+                MetadataChange(
+                    id=new_id(),
+                    item_id=None,
+                    paper_id=paper.id,
+                    suggestion_id=None,
+                    kind="wrong_field",
+                    old_value="medicine",
+                    new_value=new_value,
+                    suggester_login=None,
+                    confirmer_count=0,
+                    suggested_at=when,
+                    applied_at=when,
+                    source="reclassify",
+                )
+            )
+        session.commit()
+        chemistry_work = {
+            "topics": [
+                _topic("Physical Sciences", "Chemistry", "Organic Chemistry", "Catalysis", score=0.95)
+            ]
+        }
+        cs_work = {
+            "topics": [
+                _topic(
+                    "Physical Sciences",
+                    "Computer Science",
+                    "Artificial Intelligence",
+                    "Neural networks",
+                    score=0.95,
+                )
+            ]
+        }
+        works = {chemistry.doi: chemistry_work, choice.doi: cs_work}
+        assert reclassify_stored(session, works) == 2
+        session.commit()
+        session.expire_all()
+        assert session.get(Paper, chemistry.id).field == "chemistry"
+        assert session.get(Paper, choice.id).field == "computer_science"
+        assert reclassify_stored(session, works) == 0
+    finally:
+        session.close()
+
+
 def test_parent_field_beats_a_biological_subfield_name():
     cases = [
         (
@@ -559,6 +721,71 @@ def test_parent_field_beats_a_biological_subfield_name():
         )
         == "math"
     )
+    modeling = _topic(
+        "Physical Sciences", "Mathematics", "Modeling and Simulation", "A simulation method", score=0.9
+    )
+    assert field_from_openalex(_work(modeling)) == "math"
+    assert (
+        field_from_openalex(
+            _work(modeling, _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.4))
+        )
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(
+            _work(modeling),
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            current="math",
+        )
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(
+            _work(_topic("Physical Sciences", "Mathematics", "Algebra and Number Theory", "Homotopy", score=0.9)),
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            current="math",
+        )
+        == "math"
+    )
+    assert (
+        field_from_openalex(
+            _work(
+                _topic(
+                    "Physical Sciences",
+                    "Energy",
+                    "Renewable Energy, Sustainability and the Environment",
+                    "Co-flocculation",
+                    score=0.9,
+                )
+            ),
+            title="Cyanobacterium-Penicillium co-flocculation under erythromycin treatment",
+            current="engineering",
+        )
+        == "engineering"
+    )
+    class _Stored:
+        def __init__(self, **values):
+            self.topics_json = None
+            self.topic_subfield_id = ""
+            self.abstract_text = ""
+            self.__dict__.update(values)
+
+    covid = _Stored(
+        title="Beyond death counts: how COVID-19 affected excess mortality",
+        field="math",
+        topic_field_id="26",
+        topic_field="Mathematics",
+        topic_subfield="Modeling and Simulation",
+    )
+    assert decide_field(row=covid, current="math")["field"] == "medicine"
+    culture = _Stored(
+        title="Cyanobacterium-Penicillium co-flocculation under erythromycin treatment",
+        field="engineering",
+        topic_field_id="21",
+        topic_field="Energy",
+        topic_subfield="Renewable Energy, Sustainability and the Environment",
+    )
+    assert decide_field(row=culture, current="engineering")["field"] == "engineering"
     assert (
         field_from_openalex(
             _work(
@@ -785,8 +1012,14 @@ def test_a_primary_does_not_move_into_other_math_or_physics(client):
                 "Biomedical Engineering",
                 journal="International Journal of Molecular Sciences",
             ),
-        ]
-        moves = [
+            _corpus(
+                "10.3390/metabo16010057",
+                "Urinary profiling by GC\u2013MS after a drug exposure",
+                "biology",
+                "22",
+                "Engineering",
+                "Biomedical Engineering",
+            ),
             _corpus(
                 "10.9/ranula",
                 "Plunging ranula in a hospitalized patient",
@@ -804,15 +1037,13 @@ def test_a_primary_does_not_move_into_other_math_or_physics(client):
                 "Biomedical Engineering",
             ),
         ]
-        session.add_all(held + moves)
+        session.add_all(held)
         session.commit()
-        assert reclassify_stored(session, {}) == len(moves)
+        assert reclassify_stored(session, {}) == 0
         session.commit()
         session.expire_all()
         for row in held:
             assert session.get(CorpusPaper, row.id).field == row.field, row.doi
-        assert session.get(CorpusPaper, moves[0].id).field == "medicine"
-        assert session.get(CorpusPaper, moves[1].id).field == "engineering"
         assert reclassify_stored(session, {}) == 0
         dois = _refresh_dois(session, 2000, set())
         for doi in (
@@ -822,9 +1053,10 @@ def test_a_primary_does_not_move_into_other_math_or_physics(client):
             "10.9/optics-biology",
             "10.1038/s41467-025-67515-9",
             "10.3390/ijms27020982",
+            "10.3390/metabo16010057",
+            "10.9/ranula",
+            "10.9/scaffold",
         ):
             assert doi in dois, doi
-        assert "10.9/ranula" not in dois
-        assert "10.9/scaffold" not in dois
     finally:
         session.close()

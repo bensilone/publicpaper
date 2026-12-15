@@ -988,11 +988,18 @@ def item_lookup(session: Session, item_id: str) -> dict:
             raise ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
         raise ApiError(404, "item_not_found", "No item has that id.") from exc
     paper = session.get(Paper, item.paper_id)
+    if item.retired_at is not None:
+        status = "retired"
+    elif item.confirmed_at is not None:
+        status = "confirmed"
+    else:
+        status = "open"
     body = {
         "item_id": item.id,
         "paper_id": item.paper_id,
         "kind": item.kind,
         "field": None if paper is None or not paper.public else paper.field,
+        "status": status,
     }
     if (
         item.confirmed_at is not None
@@ -1003,6 +1010,15 @@ def item_lookup(session: Session, item_id: str) -> dict:
     ):
         body["confirmed_label"] = item.confirmed_label
     return body
+
+
+def _displayed_item_text(item: Item) -> str:
+    """The snippet a bot reads. A code claim is the printed sentence, not the tags."""
+    if item.kind != "code_consistency":
+        return item.text
+    from publicpapers.checks.code_links import plain_unit_text
+
+    return plain_unit_text(item.text or "")
 
 
 def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
@@ -1016,7 +1032,7 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
             "field": None if paper is None or not paper.public else paper.field,
             # The paper that contains this snippet, not the year printed inside a reference.
             "citing_paper_year": None if paper is None or not paper.public else paper.year,
-            "text": item.text,
+            "text": _displayed_item_text(item),
         },
     }
 

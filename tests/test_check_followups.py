@@ -159,7 +159,8 @@ def test_nbsp_mojibake_and_a_stripped_dash_repair_once():
     fixed = repaired_or_none(table)
     assert fixed == "Table 2 eligibility flow"
     assert repaired_or_none(fixed) is None
-    assert repaired_or_none("GC\u00e2MS and 1.74 \u00e2") == "GC-MS and 1.74"
+    assert repaired_or_none("GC\u00e2MS and 1.74 \u00e2") is None
+    assert repaired_or_none("GC\u00e2MS and 1.74 \u00e2 \u00c3") == "GC-MS and 1.74 \u00c3"
     assert repaired_or_none("Table\u00c2\u00a02") == "Table 2"
     quote = "Table\u00a02. 48 of 120 (40.0%)."
     data = normalize_extraction(

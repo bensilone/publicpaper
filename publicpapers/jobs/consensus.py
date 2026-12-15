@@ -120,7 +120,7 @@ def run_consensus(
     resolved = resolve_open_suggestions(session, settings)
     session.commit()
     from publicpapers.checks.code_links import recheck_code_links
-    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool
+    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool, repair_garbled_units
 
     recheck_code_links(session)
     try:
@@ -131,6 +131,14 @@ def run_consensus(
         log.warning("question_pool abstract backfill skipped: %s", type(exc).__name__)
         copied = 0
     log.info("question_pool abstracts_copied=%s", copied)
+    try:
+        repaired, garbled = repair_garbled_units(session)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        log.warning("garbled unit repair skipped: %s", type(exc).__name__)
+        repaired, garbled = 0, 0
+    log.info("repaired_garbled_units repaired=%s retired=%s", repaired, garbled)
     try:
         with session.begin_nested():
             added = refill_question_pool(

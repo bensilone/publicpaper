@@ -18,6 +18,25 @@ def _education_topic(*, display: str, field: str, subfield: str, domain: str, fi
     }
 
 
+def test_education_and_arts_are_not_medicine_or_biology():
+    assert field_from_text("A math-education data sheet for classroom students") == "social_science"
+    assert field_from_text("Art education and the visual arts curriculum") == "social_science"
+    assert field_from_text("Clinical patients in hospital with diabetes") == "medicine"
+    assert (
+        field_from_openalex(
+            {
+                "primary_topic": _education_topic(
+                    display="Art education",
+                    field="Agricultural and Biological Sciences",
+                    subfield="Ecology",
+                    domain="Life Sciences",
+                )
+            }
+        )
+        == "social_science"
+    )
+
+
 def test_education_openalex_and_titles_are_not_math():
     timss = {
         "primary_topic": _education_topic(

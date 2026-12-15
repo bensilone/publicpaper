@@ -926,10 +926,17 @@ def _probe_public_item(
     for _ in range(8):
         rows = _sample_candidates(session, filters, kind, 1)
         if not rows:
-            return None
+            break
         if _item_is_assignable(session, rows[0], contributor, settings, now):
             return rows[0]
     for row in _sample_candidates(session, filters, kind, 32):
+        if _item_is_assignable(session, row, contributor, settings, now):
+            return row
+    # Items created before sample_key existed are still one selectable kind.
+    loose = [clause for clause in filters if "sample_key" not in str(clause)]
+    for row in session.scalars(
+        select(Item).join(Paper, Paper.id == Item.paper_id).where(*loose, Item.kind == kind).limit(32)
+    ):
         if _item_is_assignable(session, row, contributor, settings, now):
             return row
     return None
@@ -1014,6 +1021,36 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
     }
 
 
+def _rotate_question_field(session: Session, contributor: Contributor, items: list[Item]) -> Item | None:
+    """Prefer the field this account has been served least, inside its interests."""
+    papers = {
+        paper.id: paper
+        for paper in session.scalars(select(Paper).where(Paper.id.in_([item.paper_id for item in items])))
+    }
+    interests = [field for field in (contributor.fields or []) if field in FIELDS]
+    grouped: dict[str, list[Item]] = {}
+    for item in items:
+        paper = papers.get(item.paper_id)
+        field = paper.field if paper is not None else "other"
+        if interests and field not in interests:
+            continue
+        grouped.setdefault(field, []).append(item)
+    if not grouped:
+        return items[0]
+    counts = {
+        field: int(count)
+        for field, count in session.execute(
+            select(Paper.field, func.count())
+            .join(Item, Item.paper_id == Paper.id)
+            .join(Lease, Lease.item_id == Item.id)
+            .where(Lease.contributor_id == contributor.id, Item.kind == "question_extraction")
+            .group_by(Paper.field)
+        )
+    }
+    field = min(grouped, key=lambda name: (counts.get(name, 0), name))
+    return random.choice(grouped[field])
+
+
 def _choose_discovery_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item | None:
     """Reproduction first, then a lead, then a question. Random inside the account's fields."""
     from publicpapers.discovery import ensure_question_item, reproduction_blocked
@@ -1047,11 +1084,19 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
         if not rows:
             rows = list(session.scalars(base.where(Item.sample_key.is_(None)).limit(40)))
         random.shuffle(rows)
+        assignable: list[Item] = []
         for item in rows:
             if kind == "reproduction" and reproduction_blocked(session, item, contributor):
                 continue
             if _item_is_assignable(session, item, contributor, settings, now):
-                return item
+                assignable.append(item)
+        if not assignable:
+            continue
+        if kind == "question_extraction":
+            chosen = _rotate_question_field(session, contributor, assignable)
+            if chosen is not None:
+                return chosen
+        return assignable[0]
     papers = list(
         session.scalars(
             select(Paper).where(Paper.public.is_(True), Paper.source != "calibration").limit(40)

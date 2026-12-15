@@ -112,7 +112,7 @@ _OPENALEX_FIELD = {
     "education": "social_science",
     "economics, econometrics and finance": "social_science",
     "business, management and accounting": "social_science",
-    "arts and humanities": "other",
+    "arts and humanities": "social_science",
     "computer science": "computer_science",
     "engineering": "engineering",
     # Energy had no closer field than "other". It is engineering.
@@ -132,6 +132,11 @@ _CLINICAL = re.compile(
 _SCHOOL = re.compile(
     r"\bstudents?\b|\bschools?\b|\btimss\b|\bpisa\b|\bcurriculum\b|"
     r"\bteachers?\b|\bclassrooms?\b|\bachievement tests?\b"
+)
+_EDU_ARTS = re.compile(
+    r"\beducation\b|\bpedagog|\bcurriculum\b|\bteachers?\b|\bclassrooms?\b|"
+    r"\bstudents?\b|\bschools?\b|\bart education\b|\bvisual arts\b|"
+    r"\barts and humanities\b|\bhumanities\b"
 )
 
 
@@ -154,6 +159,11 @@ def field_from_text(blob: str) -> str | None:
     if "psychology" in hits and "social_science" in hits:
         if re.search(r"psycholog", text) and _SCHOOL.search(text) is None:
             hits.discard("social_science")
+    # Education and the arts are social science, not medicine or biology,
+    # unless the title is also clinical.
+    if "social_science" in hits and _EDU_ARTS.search(text) and _CLINICAL.search(text) is None:
+        hits.discard("medicine")
+        hits.discard("biology")
     for field in _FIELD_RANK:
         if field in hits:
             return field
@@ -383,6 +393,11 @@ def _classify_topic(topic: dict) -> str | None:
     """One OpenAlex topic, from its domain, subfield, and its own label."""
     sub_block = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
     field_block = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    display = str(topic.get("display_name") or "")
+    topic_blob = " ".join((display, _label(sub_block), _label(field_block)))
+    # Education and the arts stay out of the medicine and biology pools.
+    if _EDU_ARTS.search(topic_blob) and _CLINICAL.search(topic_blob) is None:
+        return "social_science"
     # Bioinformatics and chemical engineering keep their existing fields even
     # when the numeric id sits under Computer Science or Engineering.
     named_sub = _from_subfield(_label(sub_block))

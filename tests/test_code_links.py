@@ -486,3 +486,110 @@ def test_a_data_only_record_creates_no_unit_and_old_units_are_retired(client):
     finally:
         session.close()
         reset_pin_pause()
+
+
+def test_explanation_allows_filenames_versions_and_dois():
+    from publicpapers.checks.code_links import evaluate_code_claim
+    from publicpapers.checks.errors import ExtractionError
+
+    text = unit_instructions(claim=CLAIM, host="github", url="https://github.com/acme/fit", version=SHA)
+    body = {
+        "verdict": "consistent",
+        "file": "src/model.py",
+        "line_start": 4,
+        "line_end": 8,
+    }
+    for explanation in (
+        "The file configs.py sets the fitted parameter count to 12.",
+        "See e.g. the fitted parameter count in the configuration.",
+        "The fitted constant is 3.14 in the configuration file.",
+        "The record 10.1234/abc states the fitted parameter count.",
+        "Fig. 3 shows the fitted parameter count in the file.",
+    ):
+        label, _evidence = evaluate_code_claim({**body, "explanation": explanation}, text)
+        assert label == "consistent", explanation
+    try:
+        evaluate_code_claim(
+            {**body, "explanation": "The file sets the count. It also sets another count."},
+            text,
+        )
+    except ExtractionError as exc:
+        assert exc.code == "bad_explanation"
+    else:
+        raise AssertionError("two sentences were accepted")
+
+
+def test_table_headers_and_figure_leads_are_not_claims():
+    header = (
+        "Combination Island, locality Loci shared Configuration Critical value 12 "
+        "and another Configuration column"
+    )
+    figure = (
+        "Figure 15 Results from a post-course survey of 80 participants "
+        "about the fitted configuration."
+    )
+    assert claim_is_usable(header) is False
+    assert claim_is_usable(figure) is False
+    assert claim_sentences(figure) == []
+
+
+def test_a_library_repo_does_not_receive_the_papers_claim(client):
+    reset_pin_pause()
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/two-repos")
+        text = (
+            f"{CLAIM} We used RDKit https://github.com/rdkit/rdkit. "
+            f"Code availability: the fitted configuration is at https://github.com/author/model."
+        )
+        created = attach_code_links(session, paper, text, client=_Http(_github), token="gh-test")
+        session.commit()
+        texts = list(session.scalars(select(Item.text).where(Item.paper_id == paper.id, Item.kind == "code_consistency")))
+    finally:
+        session.close()
+        reset_pin_pause()
+    assert created >= 1
+    assert all("rdkit/rdkit" not in item_text for item_text in texts)
+    assert any("author/model" in item_text for item_text in texts)
+
+
+def test_code_consistency_alone_is_assignable(client):
+    reset_pin_pause()
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/code-only")
+        attach_code_links(
+            session,
+            paper,
+            f"{CLAIM} https://github.com/author/model",
+            client=_Http(_github),
+            token="gh-test",
+        )
+        item = session.scalar(select(Item).where(Item.paper_id == paper.id, Item.kind == "code_consistency"))
+        item.sample_key = None
+        session.commit()
+    finally:
+        session.close()
+        reset_pin_pause()
+    make_user(client, "code-only")
+    client.app.state.settings.discovery_rate = 0
+    client.app.state.settings.corpus_open_rate = 0
+    client.put(
+        "/api/me/preferences",
+        headers=auth("code-only"),
+        json={"kinds": ["code_consistency"]},
+    )
+    response = client.post("/api/assignments", headers=auth("code-only"), json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["item"]["kind"] == "code_consistency"
+
+
+def test_label_endpoint_names_an_unknown_key(client):
+    make_user(client, "label-extra")
+    response = client.post(
+        "/api/submissions/not-a-real-id/label",
+        headers=auth("label-extra"),
+        json={"label": "consistent", "reason": "because"},
+    )
+    assert response.status_code == 422
+    assert "reason" in response.json()["message"]

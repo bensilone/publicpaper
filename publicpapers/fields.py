@@ -326,11 +326,39 @@ def _bucket_from_openalex_id(ident: str) -> str | None:
     return _FIELD_ID_BUCKET.get(number)
 
 
-def _from_subfield(name: str) -> str | None:
-    """Map an OpenAlex subfield or topic label. Statistics is not mathematics."""
+# A health parent keeps medicine even when the subfield name looks biological.
+_HEALTH_FIELD_NAMES = frozenset(
+    {
+        "medicine",
+        "nursing",
+        "health professions",
+        "dentistry",
+        "pharmacology, toxicology and pharmaceutics",
+        "veterinary",
+    }
+)
+# Biomedical and bioengineering words are biology only under these parents.
+_LIFE_FIELD_NAMES = frozenset(
+    {
+        "biochemistry, genetics and molecular biology",
+        "immunology and microbiology",
+    }
+)
+
+
+def _from_subfield(name: str, *, parent_name: str = "") -> str | None:
+    """Map an OpenAlex subfield or topic label.
+
+    Statistics under Mathematics stays mathematics. Biomedical engineering
+    stays engineering unless the parent field is biochemistry or immunology.
+    A ``(medical)`` or ``(clinical)`` suffix is medicine.
+    """
     key = name.strip().casefold()
     if not key:
         return None
+    parent = parent_name.strip().casefold()
+    if re.search(r"\(medical\)|\(clinical\)", key):
+        return "medicine"
     if key in _PURE_MATH_SUBFIELDS:
         return "math"
     if key in _PURE_PHYSICS_SUBFIELDS:
@@ -348,11 +376,13 @@ def _from_subfield(name: str) -> str | None:
         key,
     ):
         return "social_science"
-    if re.search(
+    biological = (
         r"biochem|molecular biology|cell biology|genetic|physiolog|biophysic|"
-        r"microbiolog|immunolog|bioengineer|biotechnolog|biomedical|bioinformatic|enzyme",
-        key,
-    ):
+        r"microbiolog|immunolog|biotechnolog|bioinformatic|enzyme"
+    )
+    if parent in _LIFE_FIELD_NAMES:
+        biological += r"|bioengineer|biomedical"
+    if re.search(biological, key):
         return "biology"
     if re.search(
         r"surgery|orthopedic|epidemiolog|radiolog|psychiatr|public health|"
@@ -361,7 +391,11 @@ def _from_subfield(name: str) -> str | None:
         key,
     ):
         return "medicine"
-    if "statistic" in key or "theoretical computer science" in key:
+    if "statistic" in key:
+        if parent in {"mathematics", "math"}:
+            return "math"
+        return "other"
+    if "theoretical computer science" in key:
         return "other"
     if "chemical engineering" in key:
         return "chemistry"
@@ -393,24 +427,24 @@ def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
     must not turn an engineering or statistics topic into medicine or biology.
     """
     del domain
-    sub = _from_subfield(subfield)
-    parent = _OPENALEX_FIELD.get(field.strip().casefold())
+    field_name = field.strip().casefold()
+    if field_name in _HEALTH_FIELD_NAMES:
+        parent = "medicine"
+    else:
+        parent = _OPENALEX_FIELD.get(field_name)
+    sub = _from_subfield(subfield, parent_name=field_name)
+    if parent == "medicine" and sub in {None, "biology", "medicine", "other"}:
+        return "medicine"
     if sub in {"medicine", "biology", "psychology", "social_science", "chemistry", "computer_science", "engineering"}:
         return sub
-    if sub == "other" and parent == "math":
-        return "other"
-    if parent in {"math", "physics"}:
-        if sub == "math" and parent == "math":
-            return "math"
-        if sub == "physics" and parent == "physics":
-            return "physics"
-        if sub is None and parent == "math" and subfield.strip() == "":
-            return "math"
-        if sub is None and parent == "physics" and subfield.strip() == "":
-            return "physics"
-        if sub in {"math", "physics"}:
+    if parent == "physics":
+        if sub in _CONCRETE and sub != "physics":
             return sub
-        return "other"
+        return "physics"
+    if parent == "math":
+        if sub == "other":
+            return "other"
+        return "math"
     if parent:
         return parent
     if sub in {"math", "physics"}:
@@ -459,7 +493,11 @@ def _classify_topic(topic: dict) -> str | None:
         return "social_science"
     # Bioinformatics and chemical engineering keep their existing fields even
     # when the numeric id sits under Computer Science or Engineering.
-    named_sub = _from_subfield(_label(sub_block))
+    # A biology-looking subfield does not override a medicine or engineering parent.
+    field_name = _label(field_block)
+    named_sub = _from_subfield(_label(sub_block), parent_name=field_name)
+    if field_name in _HEALTH_FIELD_NAMES and named_sub in {None, "biology", "medicine", "other"}:
+        return "medicine"
     if named_sub in {"biology", "medicine", "chemistry"}:
         return named_sub
     levels = _classify_levels(
@@ -656,13 +694,19 @@ def _topic_weight(topic: dict, index: int) -> float:
 
 
 def _method_primary(topic: dict, classified: str | None) -> bool:
-    """Statistics and physics methods yield. A pure math primary does not."""
+    """Statistics and physics methods yield. A pure math primary does not.
+
+    Statistics is classified as math when it is the only topic. It still yields
+    when a later discipline topic is present.
+    """
+    subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+    if "statistic" in subfield or "theoretical computer science" in subfield:
+        return True
     if classified == "math":
         return False
     if classified in {"other", "physics"}:
         return True
-    subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
-    return "statistic" in subfield or "theoretical computer science" in subfield
+    return False
 
 
 def _topic_ref(topic: dict) -> str:
@@ -683,6 +727,23 @@ def _topic_is_psych_or_neuro(topic: dict) -> bool:
     sub = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
     blob = f"{field} {sub}"
     return "psychology" in blob or "neuroscience" in blob
+
+
+def _language_or_arts(topics: list[dict]) -> bool:
+    for topic in topics:
+        field = _label(topic.get("field") if isinstance(topic.get("field"), dict) else {})
+        sub = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+        if field == "arts and humanities" or "language" in sub or "linguistic" in sub:
+            return True
+    return False
+
+
+def personality_anxiety(text: str) -> bool:
+    """Personality and anxiety wording that is psychology, not linguistics."""
+    blob = text or ""
+    if re.search(r"\banxiety sensitivity\b|\bspeaking anxiety\b|\bbig five\b", blob, re.I):
+        return True
+    return bool(re.search(r"\bpersonality\b", blob, re.I) and re.search(r"\banxiety\b", blob, re.I))
 
 
 def _art_experiment(text: str) -> bool:
@@ -752,6 +813,8 @@ def explain_field(
         scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     elif _art_experiment(text) and not scores and (not current or current in {None, "", "social_science"}):
         scores["psychology"] = 1.0
+    elif personality_anxiety(text) and _language_or_arts(topics) and scores.get("social_science"):
+        scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     bonus = keyword_field(text)
     if _keyword_applies(scores, topics, bonus, current):
         scores[bonus] = scores.get(bonus, 0.0) + _KEYWORD_WEIGHT

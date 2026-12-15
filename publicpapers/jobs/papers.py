@@ -268,6 +268,11 @@ def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: in
                 hit = keyword_field(" ".join(part for part in (row.title or "", getattr(row, "abstract_text", "") or "") if part))
                 if not hit or hit == (row.field or ""):
                     continue
+            elif kind == "top3":
+                parent = _field_from_topic_id(row.topic_field_id)
+                detailed = _mapping_field(row)
+                if not parent or not detailed or detailed == parent or (row.field or "") != parent:
+                    continue
             else:
                 mapped = _mapping_field(row)
                 if not mapped or mapped == (row.field or ""):
@@ -296,7 +301,7 @@ def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
         dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
     if len(dois) < cap:
         dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
-    for kind in ("keyword", "mapping"):
+    for kind in ("keyword", "mapping", "top3"):
         if len(dois) >= cap:
             break
         _take_disagreements(session, CorpusPaper, dois, seen, cap, kind=kind)
@@ -704,6 +709,41 @@ def _apply_override(row, paper, locked: str, moves, doi: str) -> int:
     return 1 if changed else 0
 
 
+def _primary_only(row, paper) -> bool:
+    """True when the only stored topic is the primary, with no top-3 list."""
+    saw = False
+    for item in (row, paper):
+        if item is None:
+            continue
+        if _has_topics_json(item):
+            return False
+        if work_from_row(item):
+            saw = True
+    return saw
+
+
+def _hold_primary_only(row, paper, title: str, proposed: str) -> bool:
+    """Do not let one stored primary leave the field its parent id already has.
+
+    A personality-and-anxiety title may still move that row to psychology.
+    """
+    if not proposed or not _primary_only(row, paper):
+        return False
+    parent = _authoritative_field(row, paper)
+    if not parent or proposed == parent:
+        return False
+    stored = []
+    if row is not None:
+        stored.append(row.field or "")
+    if paper is not None:
+        stored.append(paper.field or "")
+    if not stored or any(field != parent for field in stored):
+        return False
+    from publicpapers.fields import personality_anxiety
+
+    return not (proposed == "psychology" and personality_anxiety(title))
+
+
 def reclassify_stored(
     session,
     works_by_doi: dict[str, dict] | None = None,
@@ -754,6 +794,12 @@ def reclassify_stored(
             )
             mapped = decision.get("field")
             if mapped:
+                if _hold_primary_only(row, paper, title, mapped):
+                    _mark_openalex(row)
+                    _mark_openalex(paper)
+                    if doi:
+                        openalex_dois.add(doi)
+                    continue
                 agreed = (row.field or "") == mapped and row.field_source == _OPENALEX_SOURCE
                 if paper is not None:
                     agreed = agreed and (paper.field or "") == mapped and paper.field_source == _OPENALEX_SOURCE
@@ -854,6 +900,9 @@ def reclassify_stored(
             )
             mapped = decision.get("field")
             if mapped:
+                if _hold_primary_only(None, paper, paper.title or "", mapped):
+                    _mark_openalex(paper)
+                    continue
                 if (paper.field or "") != mapped or paper.field_source != _OPENALEX_SOURCE:
                     changed += _assign_openalex(session, None, paper, mapped, moves, doi)
                 continue

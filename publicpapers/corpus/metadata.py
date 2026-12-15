@@ -152,12 +152,68 @@ def _crossref_missing(http: PoliteClient, missing: list[CorpusDraft], mailto: st
         draft.enrichment_pending = True
 
 
+def work_alias_dois(work: dict) -> set[str]:
+    """Normalized DOIs on a work: its doi field and any DOI aliases in ids."""
+    found: set[str] = set()
+    primary = norm_doi(str(work.get("doi") or ""))
+    if primary.startswith("10."):
+        found.add(primary)
+    ids = work.get("ids")
+    values = []
+    if isinstance(ids, dict):
+        values.extend(ids.values())
+    elif isinstance(ids, list):
+        values.extend(ids)
+    for value in values:
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            doi = norm_doi(str(item or ""))
+            if doi.startswith("10."):
+                found.add(doi)
+    return found
+
+
+def match_openalex_works(
+    requested: list[str],
+    results: list,
+    *,
+    single: bool = False,
+) -> dict[str, dict]:
+    """Attach each work to requested DOIs that appear on that work.
+
+    List position is ignored. A work whose DOI is not one of the requested
+    DOIs, and is not an alias of one, is dropped. A single-DOI lookup may
+    keep its one result when the canonical DOI differs from the preprint
+    that was asked for.
+    """
+    wanted = [norm_doi(doi) for doi in requested if norm_doi(doi)]
+    wanted_set = set(wanted)
+    found: dict[str, dict] = {}
+    for work in results:
+        if not isinstance(work, dict):
+            continue
+        hits = work_alias_dois(work) & wanted_set
+        for doi in hits:
+            found[doi] = work
+    if single and len(requested) == 1 and wanted and wanted[0] not in found:
+        only = [work for work in results if isinstance(work, dict)]
+        if len(only) == 1:
+            found[wanted[0]] = only[0]
+    return found
+
+
 def openalex_batch(
-    http: PoliteClient, dois: list[str], mailto: str, api_key: str
+    http: PoliteClient,
+    dois: list[str],
+    mailto: str,
+    api_key: str,
+    *,
+    single: bool = False,
 ) -> tuple[dict[str, dict], float | None]:
     """One works list call for many DOIs. The filter is one credit, not one per DOI.
 
     The second value is x-ratelimit-remaining when the response includes it.
+    Results are matched to the requested DOIs, never by position.
     """
     if not dois:
         return {}, None
@@ -177,13 +233,8 @@ def openalex_batch(
     payload = response.json()
     if not isinstance(payload, dict):
         raise UpstreamError("not_json_object")
-    found: dict[str, dict] = {}
-    for work in payload.get("results") or []:
-        if not isinstance(work, dict):
-            continue
-        doi = norm_doi(str(work.get("doi") or ""))
-        if doi:
-            found[doi] = work
+    results = payload.get("results") if isinstance(payload, dict) else None
+    found = match_openalex_works(dois, results or [], single=single or len(dois) == 1)
     return found, credit_remaining(response.headers)
 
 

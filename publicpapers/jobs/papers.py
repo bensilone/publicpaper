@@ -13,7 +13,13 @@ from publicpapers.config import get_settings
 from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.metadata import openalex_batch, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.fields import field_from_openalex, field_from_stored_topic, reclassify_field, topic_ids_from_work
+from publicpapers.fields import (
+    explain_field,
+    field_from_openalex,
+    field_from_stored_topic,
+    reclassify_field,
+    topic_ids_from_work,
+)
 from publicpapers.suggestions import close_satisfied_field_suggestions, note_reclassified_field
 from publicpapers.intake.fetch import UpstreamError
 from publicpapers.models import CorpusPaper, MetadataChange, Paper
@@ -54,9 +60,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Count 14 Dec medicine reclassify rows by why they would not be restored. Writes nothing.",
     )
+    reclassify_parser.add_argument(
+        "--diagnose-fields",
+        default="",
+        help="Comma-separated paper ids. Print the current field, the proposed field, and the top topics. Writes nothing.",
+    )
     args = parser.parse_args(argv)
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
+    if args.diagnose_fields:
+        return diagnose_fields([part.strip() for part in args.diagnose_fields.split(",") if part.strip()])
     if args.diagnose_restore:
         return diagnose_restore()
     return reclassify(dry_run=bool(args.dry_run), doi_cap=args.doi_cap)
@@ -114,8 +127,12 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
     if cap < 1:
         return []
     dois: list[str] = []
-    priority = case((model.field.in_(_KEYWORD_FIELDS), 0), else_=1)
-    columns = [model.id, model.doi, model.field]
+    priority = case(
+        (model.field_source == "needs_fetch", 0),
+        (model.field_source == "needs_topic", 1),
+        else_=2,
+    )
+    columns = [model.id, model.doi, model.field, model.field_source]
     if hasattr(model, "subject"):
         columns.append(model.subject)
     last_key = (-1, "")
@@ -129,7 +146,7 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
                 or_(
                     model.field_source.is_(None),
                     model.field_source == "needs_topic",
-                    and_(model.field_source == _OPENALEX_SOURCE, model.field.in_(_KEYWORD_FIELDS)),
+                    model.field_source == "needs_fetch",
                 ),
                 or_(priority > last_key[0], and_(priority == last_key[0], model.id > last_key[1])),
             )
@@ -139,7 +156,13 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
         if not batch:
             break
         last = batch[-1]
-        last_key = (0 if last.field in _KEYWORD_FIELDS else 1, last.id)
+        if last.field_source == "needs_fetch":
+            last_rank = 0
+        elif last.field_source == "needs_topic":
+            last_rank = 1
+        else:
+            last_rank = 2
+        last_key = (last_rank, last.id)
         added = False
         for row in batch:
             subject = getattr(row, "subject", None) or ""
@@ -176,6 +199,7 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
     http = PoliteClient(contact)
     found: dict[str, dict] = {}
     remaining: float | None = None
+    missed: list[str] = []
     try:
         for start in range(0, len(dois), _OPENALEX_BATCH):
             if remaining is not None and remaining <= floor:
@@ -194,9 +218,116 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
             if remaining is not None and remaining <= floor:
                 print("openalex refresh stopped: remaining credits at floor", flush=True)
                 break
+            for doi in chunk:
+                if doi not in found:
+                    missed.append(doi)
+        for doi in missed:
+            if remaining is not None and remaining <= floor:
+                print("openalex refresh stopped: remaining credits at floor", flush=True)
+                break
+            if not http.breaker_allow("api.openalex.org"):
+                print("openalex refresh stopped early", flush=True)
+                break
+            try:
+                works, remaining = openalex_batch(http, [doi], mailto, api_key, single=True)
+            except (RateLimited, UpstreamError, ValueError):
+                print("openalex refresh stopped early", flush=True)
+                break
+            found.update(works)
     finally:
         http.client.close()
+    _mark_fetch_misses(session, [doi for doi in dois if doi not in found])
     return found
+
+
+def _mark_fetch_misses(session, dois: list[str]) -> None:
+    """Rows a batch and a single-DOI lookup both missed. The next run asks again."""
+    if not dois:
+        return
+    wanted = set(dois)
+    for model in (CorpusPaper, Paper):
+        rows = session.scalars(select(model).where(model.doi.in_(list(wanted))))
+        for row in rows:
+            if norm_doi(row.doi or "") not in wanted:
+                continue
+            if row.topic_field_id or row.field_source == _OPENALEX_SOURCE:
+                continue
+            row.field_source = "needs_fetch"
+
+
+def _log_field_decision(doi: str, old: str, new: str, decision: dict) -> None:
+    """old, new, scores, and topic ids. No request headers and no keys."""
+    scores = ",".join(
+        f"{field}:{value:.2f}"
+        for field, value in sorted((decision.get("scores") or {}).items(), key=lambda item: (-item[1], item[0]))
+    )
+    topics = ",".join(
+        f"{topic.get('id') or '-'}:{topic.get('score')}" for topic in (decision.get("topics") or [])[:3]
+    )
+    print(f"field {doi} {old} -> {new} scores={scores} topics={topics}", flush=True)
+
+
+def diagnose_fields(tokens: list[str]) -> int:
+    """Print proposed fields for paper ids. Writes nothing."""
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    session = make_session_factory(engine)()
+    try:
+        for token in tokens:
+            paper = _paper_by_token(session, token)
+            if paper is None:
+                print(f"id={token} missing", flush=True)
+                continue
+            work = _work_from_stored(paper)
+            decision = explain_field(work, title=paper.title or "", current=paper.field or "")
+            scores = ",".join(
+                f"{field}:{value:.2f}"
+                for field, value in sorted((decision.get("scores") or {}).items(), key=lambda item: (-item[1], item[0]))
+            )
+            topics = ",".join(
+                f"{topic.get('id') or '-'}:{topic.get('name') or '-'}:{topic.get('score')}"
+                for topic in (decision.get("topics") or [])[:3]
+            ) or "-"
+            print(
+                f"id={paper.id} current={paper.field or '-'} proposed={decision.get('field') or '-'} "
+                f"scores={scores or '-'} topics={topics}",
+                flush=True,
+            )
+        session.rollback()
+    finally:
+        session.close()
+    return 0
+
+
+def _paper_by_token(session, token: str):
+    exact = session.get(Paper, token)
+    if exact is not None:
+        return exact
+    rows = list(session.scalars(select(Paper).where(Paper.id.startswith(token)).limit(2)))
+    if len(rows) == 1:
+        return rows[0]
+    return None
+
+
+def _work_from_stored(paper) -> dict:
+    """The one topic stored on the paper, if a reclassify pass saved it."""
+    if not any(getattr(paper, attr, None) for attr in _TOPIC_ATTRS):
+        return {}
+    return {
+        "primary_topic": {
+            "id": paper.topic_field_id or "",
+            "display_name": paper.topic_subfield or paper.topic_field or "",
+            "field": {
+                "id": f"https://openalex.org/fields/{paper.topic_field_id}" if paper.topic_field_id else "",
+                "display_name": paper.topic_field or "",
+            },
+            "subfield": {
+                "id": f"https://openalex.org/subfields/{paper.topic_subfield_id}" if paper.topic_subfield_id else "",
+                "display_name": paper.topic_subfield or "",
+            },
+        }
+    }
 
 
 def _remember(moves: list[tuple[str, str, str]] | None, doi: str, old: str, new: str) -> None:
@@ -323,8 +454,9 @@ def _stored_field(row) -> str | None:
 def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple[str, str, str]] | None = None) -> int:
     """Set fields from OpenAlex works. The same works a second time change nothing.
 
-    A topic that maps to a field is recorded as the source. Title keywords do
-    not replace that field on a later pass.
+    A topic that maps to a field is recorded as the source. A title keyword
+    can outweigh one weak topic. A stored field stays when the new score does
+    not lead by a clear margin.
     """
     wanted = {norm_doi(doi): work for doi, work in works_by_doi.items() if norm_doi(doi) and isinstance(work, dict)}
     if not wanted:
@@ -337,9 +469,6 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         work = wanted.get(doi)
         if work is None:
             continue
-        new = field_from_openalex(work)
-        if not new:
-            continue
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
         if paper is not None:
             seen.add(paper.id)
@@ -349,12 +478,19 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
             continue
         old_row = row.field or ""
         old_paper = None if paper is None else (paper.field or "")
+        title = " ".join(part for part in ((row.title or ""), (paper.title if paper is not None else "")) if part)
+        decision = explain_field(work, title=title, current=old_paper or old_row)
+        new = decision["field"]
+        if not new:
+            continue
         _store_topic(row, work)
         _store_topic(paper, work)
         _mark_openalex(row)
         _mark_openalex(paper)
         row_changed = new != old_row
         paper_changed = paper is not None and new != old_paper
+        if row_changed or paper_changed:
+            _log_field_decision(doi, old_paper or old_row, new, decision)
         if not row_changed and not paper_changed:
             continue
         if row_changed:
@@ -383,14 +519,16 @@ def apply_topic_fields(session, works_by_doi: dict[str, dict], moves: list[tuple
         if paper.field_override:
             changed += _apply_override(None, paper, paper.field_override, moves, doi)
             continue
-        new = field_from_openalex(work)
+        old = paper.field or ""
+        decision = explain_field(work, title=paper.title or "", current=old)
+        new = decision["field"]
         if not new:
             continue
-        old = paper.field or ""
         _store_topic(paper, work)
         _mark_openalex(paper)
         if new == old:
             continue
+        _log_field_decision(doi, old, new, decision)
         paper.field = new
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)

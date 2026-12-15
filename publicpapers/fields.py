@@ -386,21 +386,19 @@ def _from_domain(name: str) -> str | None:
 
 
 def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
-    """Domain and subfield override a Mathematics or Physics parent field.
+    """Subfield and field decide. The domain does not.
 
-    OpenAlex files Statistics and Probability under Mathematics, and files
-    Mathematics under Physical Sciences. A social or clinical paper whose
-    primary topic is a statistics method was therefore labeled math.
+    OpenAlex files Statistics under Mathematics, and Mathematics under
+    Physical Sciences. Health Sciences and Life Sciences are domains, so they
+    must not turn an engineering or statistics topic into medicine or biology.
     """
+    del domain
     sub = _from_subfield(subfield)
-    dom = _from_domain(domain)
     parent = _OPENALEX_FIELD.get(field.strip().casefold())
     if sub in {"medicine", "biology", "psychology", "social_science", "chemistry", "computer_science", "engineering"}:
         return sub
-    if dom in {"medicine", "biology", "social_science"} and parent in {None, "math", "physics", "other"}:
-        return dom
     if sub == "other" and parent == "math":
-        return dom or "other"
+        return "other"
     if parent in {"math", "physics"}:
         if sub == "math" and parent == "math":
             return "math"
@@ -412,12 +410,12 @@ def _classify_levels(*, field: str, subfield: str, domain: str) -> str | None:
             return "physics"
         if sub in {"math", "physics"}:
             return sub
-        return dom or "other"
+        return "other"
     if parent:
         return parent
     if sub in {"math", "physics"}:
         return sub
-    return dom
+    return None
 
 
 _CONCRETE = {
@@ -575,29 +573,165 @@ def field_from_stored_topic(
     return _OPENALEX_FIELD.get(label.casefold())
 
 
-def field_from_openalex(work: dict | None) -> str | None:
-    """Field from the OpenAlex topic list.
+# Title and abstract signals. One hit adds weight; it does not scan topic names.
+# Strong signals beat a single full-weight topic. A second agreeing topic still wins.
+_KEYWORD_WEIGHT = 1.3
+_FIELD_MARGIN = 0.2
+_DISCIPLINE = {"medicine", "biology", "social_science", "chemistry", "psychology"}
+_KEYWORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\brfid\b|\bantennas?\b|\bwind[- ]turbine|\byaw\b|\bhardware reliability\b|"
+            r"\breliability test\b|\bfootwear\b|\bbiomechan|\bjoint kinetics\b",
+            re.I,
+        ),
+        "engineering",
+    ),
+    (
+        re.compile(r"\bfaers\b|\badverse events?\b|\brehab(?:ilitation)?\b|\bknee[- ]rehab\b", re.I),
+        "medicine",
+    ),
+    (
+        re.compile(
+            r"\bquestionnaire\b|\binsight scale\b|\bself[- ]reflection\b|"
+            r"\bart[- ]judgement\b|\bart[- ]judgment\b|\battention\b|\bperception\b|\breading\b",
+            re.I,
+        ),
+        "psychology",
+    ),
+    (
+        re.compile(
+            r"\bnlp\b|\bnatural language processing\b|\bforecasting\b|"
+            r"\btime[- ]series classification\b|\bclassification benchmark\b",
+            re.I,
+        ),
+        "computer_science",
+    ),
+    (re.compile(r"\beducation\b|\btimss\b|\bdata sheet\b", re.I), "social_science"),
+)
 
-    A pure mathematics primary stays mathematics, and a later mathematics
-    topic does not relabel a medicine, biology, or social-science primary.
-    Statistics, applied mathematics, and theoretical computer science are
-    filed under Mathematics, and a physics method is often the first topic
-    of a biology or archaeology paper. Those method primaries yield to a
-    later life, health, social, or chemistry topic.
+
+def keyword_field(text: str) -> str | None:
+    """One high-precision title or abstract hit, or None."""
+    blob = text or ""
+    for pattern, field in _KEYWORD_RULES:
+        if pattern.search(blob):
+            return field
+    return None
+
+
+def _topic_weight(topic: dict, index: int) -> float:
+    raw = topic.get("score")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value > 0:
+        return value
+    if index == 0:
+        return 1.0
+    return 0.5 / index
+
+
+def _method_primary(topic: dict, classified: str | None) -> bool:
+    """Statistics and physics methods yield. A pure math primary does not."""
+    if classified == "math":
+        return False
+    if classified in {"other", "physics"}:
+        return True
+    subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
+    return "statistic" in subfield or "theoretical computer science" in subfield
+
+
+def _topic_ref(topic: dict) -> str:
+    ident = str(topic.get("id") or "")
+    if ident:
+        return ident.rstrip("/").rsplit("/", 1)[-1]
+    field = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+    return _id_digits(sub.get("id")) or _id_digits(field.get("id"))
+
+
+def explain_field(
+    work: dict | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    current: str | None = None,
+) -> dict:
+    """Proposed field, score by field, and the top three topics.
+
+    A statistics or physics primary yields to a later life, health, social,
+    chemistry, or psychology topic. A pure math primary stays. Title keywords
+    add weight. When ``current`` is set, the stored field stays unless the
+    new one leads by ``_FIELD_MARGIN`` or the stored field is not among the
+    topics.
     """
-    if not work:
+    topics = _iter_topics(work or {})[:3]
+    scored: list[tuple[str | None, float, dict]] = []
+    scores: dict[str, float] = {}
+    for index, topic in enumerate(topics):
+        field = _classify_topic(topic)
+        weight = _topic_weight(topic, index)
+        scored.append((field, weight, topic))
+        if field:
+            scores[field] = scores.get(field, 0.0) + weight
+    if scored and _method_primary(topics[0], scored[0][0]):
+        primary_field = scored[0][0]
+        if primary_field and any(field in _DISCIPLINE for field, _weight, _topic in scored[1:]):
+            scores[primary_field] = scores.get(primary_field, 0.0) - scored[0][1]
+            if scores[primary_field] <= 0:
+                scores.pop(primary_field, None)
+    bonus = keyword_field(" ".join(part for part in (title, abstract) if part))
+    if bonus:
+        scores[bonus] = scores.get(bonus, 0.0) + _KEYWORD_WEIGHT
+    proposed = _choose_field(scores, current)
+    details = [
+        {
+            "id": _topic_ref(topic),
+            "name": str(topic.get("display_name") or ""),
+            "field": field or "",
+            "score": weight,
+        }
+        for field, weight, topic in scored
+    ]
+    return {"field": proposed, "scores": scores, "topics": details}
+
+
+def _choose_field(scores: dict[str, float], current: str | None) -> str | None:
+    if not scores:
         return None
-    topics = _iter_topics(work)
-    if not topics:
+    winner = max(scores, key=lambda field: (scores[field], field))
+    if scores[winner] <= 0:
         return None
-    primary = _classify_topic(topics[0])
-    if primary == "math" or primary in _CONCRETE:
-        return primary
-    for topic in topics[1:]:
-        later = _classify_topic(topic)
-        if later in _CONCRETE:
-            return later
-    return primary
+    if not current or current not in FIELDS:
+        return winner
+    held = scores.get(current, 0.0)
+    if winner == current:
+        return current
+    if held <= 0:
+        return winner
+    if scores[winner] >= held + _FIELD_MARGIN:
+        return winner
+    return current
+
+
+def field_from_openalex(
+    work: dict | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    current: str | None = None,
+) -> str | None:
+    """Field from the top OpenAlex topics, weighted by score, plus a title tie-break.
+
+    A pure mathematics primary stays mathematics. Statistics and a physics
+    method yield to a later life, health, social, chemistry, or psychology
+    topic. The OpenAlex domain is not a field.
+    """
+    if not work and not title and not abstract:
+        return None
+    return explain_field(work, title=title, abstract=abstract, current=current)["field"]
 
 
 def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:

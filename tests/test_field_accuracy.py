@@ -4,7 +4,7 @@ import httpx
 
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.metadata import match_openalex_works, openalex_batch
-from publicpapers.fields import _KEYWORD_WEIGHT, explain_field, field_from_openalex, keyword_field
+from publicpapers.fields import _KEYWORD_WEIGHT, decide_field, explain_field, field_from_openalex, keyword_field
 
 
 def _topic(domain, field, subfield, name, *, score=None, field_id="", topic_id=""):
@@ -721,6 +721,71 @@ def test_parent_field_beats_a_biological_subfield_name():
         )
         == "math"
     )
+    modeling = _topic(
+        "Physical Sciences", "Mathematics", "Modeling and Simulation", "A simulation method", score=0.9
+    )
+    assert field_from_openalex(_work(modeling)) == "math"
+    assert (
+        field_from_openalex(
+            _work(modeling, _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.4))
+        )
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(
+            _work(modeling),
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            current="math",
+        )
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(
+            _work(_topic("Physical Sciences", "Mathematics", "Algebra and Number Theory", "Homotopy", score=0.9)),
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            current="math",
+        )
+        == "math"
+    )
+    assert (
+        field_from_openalex(
+            _work(
+                _topic(
+                    "Physical Sciences",
+                    "Energy",
+                    "Renewable Energy, Sustainability and the Environment",
+                    "Co-flocculation",
+                    score=0.9,
+                )
+            ),
+            title="Cyanobacterium-Penicillium co-flocculation under erythromycin treatment",
+            current="engineering",
+        )
+        == "engineering"
+    )
+    class _Stored:
+        def __init__(self, **values):
+            self.topics_json = None
+            self.topic_subfield_id = ""
+            self.abstract_text = ""
+            self.__dict__.update(values)
+
+    covid = _Stored(
+        title="Beyond death counts: how COVID-19 affected excess mortality",
+        field="math",
+        topic_field_id="26",
+        topic_field="Mathematics",
+        topic_subfield="Modeling and Simulation",
+    )
+    assert decide_field(row=covid, current="math")["field"] == "medicine"
+    culture = _Stored(
+        title="Cyanobacterium-Penicillium co-flocculation under erythromycin treatment",
+        field="engineering",
+        topic_field_id="21",
+        topic_field="Energy",
+        topic_subfield="Renewable Energy, Sustainability and the Environment",
+    )
+    assert decide_field(row=culture, current="engineering")["field"] == "engineering"
     assert (
         field_from_openalex(
             _work(

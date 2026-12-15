@@ -1346,6 +1346,151 @@ def test_promoted_paper_keeps_an_engineering_topic(client):
         session.close()
 
 
+def test_a_primary_only_row_keeps_its_stored_field(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.fields import decide_field
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "The culture grew in three flasks over two weeks. "
+        "The second flask was sampled every day. "
+        "The third flask was left untouched until the end."
+    )
+    session = client.app.state.Session()
+    try:
+        row = CorpusPaper(
+            id=new_id(),
+            doi="10.9/biosurfactant",
+            title="Exploring Biosurfactant Production from Halophilic Bacteria",
+            year=2021,
+            field="chemistry",
+            topic_field_id="23",
+            topic_field="Environmental Science",
+            topic_subfield="Pollution",
+            source="europepmc",
+            source_url="https://example.test/biosurfactant",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(row)
+        session.commit()
+        guessed = decide_field(row=row, title=row.title, abstract=abstract, current=row.field)
+        assert guessed["field"] == "other"
+        paper = _paper_from_abstract(session, row, abstract)
+        assert paper.field == "chemistry"
+        assert row.field == "chemistry"
+        covid = CorpusPaper(
+            id=new_id(),
+            doi="10.9/covid-excess",
+            title="Beyond death counts: how COVID-19 affected excess mortality",
+            year=2021,
+            field="math",
+            topic_field_id="26",
+            topic_field="Mathematics",
+            topic_subfield="Modeling and Simulation",
+            source="europepmc",
+            source_url="https://example.test/covid",
+            abstract_text=abstract,
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add(covid)
+        session.commit()
+        covid_paper = _paper_from_abstract(session, covid, abstract)
+        assert covid_paper.field == "math"
+        assert covid.field == "math"
+    finally:
+        session.close()
+
+
+def test_top3_promotion_uses_the_topic_decision_and_does_not_write_back(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "The device ran for three hours in the test cell. "
+        "The second run used the same load. "
+        "The third run was stopped early."
+    )
+    close = [
+        {
+            "display_name": "Fans",
+            "score": 0.55,
+            "field": {"display_name": "Engineering"},
+            "subfield": {"display_name": "Mechanical Engineering"},
+        },
+        {
+            "display_name": "Surgery",
+            "score": 0.50,
+            "field": {"display_name": "Medicine"},
+            "subfield": {"display_name": "Surgery"},
+        },
+    ]
+    led = [
+        {
+            "display_name": "Surgery",
+            "score": 0.90,
+            "field": {"display_name": "Medicine"},
+            "subfield": {"display_name": "Surgery"},
+        },
+        {
+            "display_name": "Fans",
+            "score": 0.40,
+            "field": {"display_name": "Engineering"},
+            "subfield": {"display_name": "Mechanical Engineering"},
+        },
+    ]
+    session = client.app.state.Session()
+    try:
+        tied = CorpusPaper(
+            id=new_id(),
+            doi="10.9/top3-tie",
+            title="A fan tested beside a surgical ward",
+            year=2021,
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topics_json=close,
+            source="europepmc",
+            source_url="https://example.test/top3-tie",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        clear = CorpusPaper(
+            id=new_id(),
+            doi="10.9/top3-lead",
+            title="A fan tested beside a surgical ward",
+            year=2021,
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topics_json=led,
+            source="europepmc",
+            source_url="https://example.test/top3-lead",
+            abstract_text=abstract,
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all([tied, clear])
+        session.commit()
+        tied_paper = _paper_from_abstract(session, tied, abstract)
+        clear_paper = _paper_from_abstract(session, clear, abstract)
+        assert tied_paper.field == "engineering"
+        assert tied.field == "engineering"
+        assert clear_paper.field == "medicine"
+        assert clear.field == "engineering"
+    finally:
+        session.close()
+
+
 def test_a_field_already_at_quota_does_not_grow(client):
     from publicpapers.discovery import ensure_question_item, refill_question_pool
     from publicpapers.models import Paper

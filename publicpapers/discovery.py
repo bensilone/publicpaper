@@ -1100,21 +1100,29 @@ def _has_stored_topic(row) -> bool:
 
 
 def _promoted_field(row, abstract: str) -> str:
-    """Field for a new paper. A stored topic is not replaced by title words.
+    """Field for a new paper. A stored primary topic is kept as filed.
 
-    Title text is used only when the corpus row has no topic and no field.
-    The corpus row's own field is not written back.
+    A row with only a primary topic keeps ``row.field``. ``decide_field`` runs
+    only when top-3 topics are stored, and that result still goes through the
+    primary-only restraint. Title words are used only when the row has no
+    topic and no field. The corpus row's field is not written back.
     """
     from publicpapers.fields import decide_field, field_from_text
+    from publicpapers.jobs.papers import _has_topics_json, _primary_destination
 
-    if _has_stored_topic(row):
+    if _has_topics_json(row):
         decided = decide_field(
             row=row,
             title=row.title or "",
             abstract=abstract or "",
             current=row.field or None,
         )
-        return decided.get("field") or row.field or "other"
+        mapped = _primary_destination(row, None, row.title or "", decided.get("field"))
+        if mapped:
+            return mapped
+        return row.field or "other"
+    if _has_stored_topic(row):
+        return row.field or "other"
     if not (row.field or "").strip():
         guessed = field_from_text(f"{row.title or ''} {abstract or ''}")
         if guessed:

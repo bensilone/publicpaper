@@ -144,7 +144,8 @@ def field_from_text(blob: str) -> str | None:
     """Life, health, and social wording. Title words never assign math or physics.
 
     "math anxiety" and "statistics" are not mathematics. A paper is math or
-    physics only when field_from_openalex sees that primary topic.
+    physics when field_from_openalex sees that primary topic, or when the text
+    contains an arXiv category such as math.AP or hep-th.
     """
     text = blob.casefold()
     if "biograph" in text:
@@ -167,6 +168,25 @@ def field_from_text(blob: str) -> str | None:
     for field in _FIELD_RANK:
         if field in hits:
             return field
+    return _field_from_arxiv_category(text)
+
+
+def _field_from_arxiv_category(text: str) -> str | None:
+    """An arXiv category code, not the word physics or math in a title.
+
+    math.AP, cs.LG, and hep-th are categories. "Physical Review" and
+    "mathematical model" are not.
+    """
+    if re.search(r"\bmath\.[a-z]{2}\b", text):
+        return "math"
+    if re.search(r"\bcs\.[a-z]{2}\b", text):
+        return "computer_science"
+    if re.search(
+        r"\b(?:physics\.[a-z-]+|hep-(?:th|ph|ex|lat)|cond-mat(?:\.[a-z-]+)?|"
+        r"quant-ph|astro-ph(?:\.[a-z]{2})?|gr-qc|nucl-(?:th|ex))\b",
+        text,
+    ):
+        return "physics"
     return None
 
 

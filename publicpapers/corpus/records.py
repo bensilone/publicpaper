@@ -34,6 +34,7 @@ class CorpusDraft:
     topic_field: str | None = None
     topic_subfield: str | None = None
     enrichment_pending: bool = False
+    abstract: str | None = None
 
     @property
     def rich(self) -> bool:

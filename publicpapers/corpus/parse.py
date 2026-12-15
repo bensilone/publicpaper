@@ -325,6 +325,7 @@ def draft_from_xml(
         has_statistics=has_statistics,
         n_refs=n_refs,
         retracted=retracted,
+        abstract=(parsed.abstract or None),
     )
 
 
@@ -435,6 +436,7 @@ def draft_from_biorxiv(record: dict, *, server: str) -> CorpusDraft | None:
         has_statistics=False,
         n_refs=0,
         retracted=False,
+        abstract=(str(record.get("abstract") or "").strip()[:8000] or None),
     )
 
 

@@ -23,6 +23,7 @@ class ParsedPaper:
     license: str | None = None
     closed: bool = False
     subjects: list[str] = field(default_factory=list)
+    abstract: str = ""
     items: list[ParsedItem] = field(default_factory=list)
 
 
@@ -238,6 +239,21 @@ def _authors(root: ET.Element) -> list[str]:
     return names
 
 
+def _abstract(root: ET.Element) -> str:
+    """Plain abstract text. Graphical and teaser abstracts are left out."""
+    chunks: list[str] = []
+    for element in root.iter():
+        if local(element.tag) != "abstract":
+            continue
+        kind = str(element.attrib.get("abstract-type") or "").casefold()
+        if kind in {"graphical", "toc", "teaser"}:
+            continue
+        text = _text(element)
+        if text:
+            chunks.append(text)
+    return norm_ws(" ".join(chunks))[:8000]
+
+
 def _article_id(root: ET.Element, kind: str) -> str | None:
     for element in root.iter():
         if local(element.tag) != "article-id":
@@ -283,6 +299,7 @@ def parse_jats(xml: bytes) -> ParsedPaper:
         license=license_text,
         closed=closed,
         subjects=subjects,
+        abstract=_abstract(root),
     )
     seen: set[str] = set()
     for element in root.iter():

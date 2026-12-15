@@ -553,6 +553,73 @@ def test_a_library_repo_does_not_receive_the_papers_claim(client):
     assert any("author/model" in item_text for item_text in texts)
 
 
+def test_code_available_via_is_the_papers_own_repository(client):
+    reset_pin_pause()
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/via-own")
+        text = f"{CLAIM} The code is available via https://github.com/owner/repo."
+        created = attach_code_links(session, paper, text, client=_Http(_github), token="gh-test")
+        session.commit()
+        texts = list(
+            session.scalars(select(Item.text).where(Item.paper_id == paper.id, Item.kind == "code_consistency"))
+        )
+    finally:
+        session.close()
+        reset_pin_pause()
+    assert created == 1
+    assert any("https://github.com/owner/repo" in item_text for item_text in texts)
+    from publicpapers.checks.code_links import _is_dependency_link
+
+    library = normalize_code_url("https://github.com/rdkit/rdkit")
+    assert library is not None
+    assert _is_dependency_link(library, "The code is available via https://github.com/rdkit/rdkit.") is True
+
+
+def test_an_author_owned_repo_is_not_blocked_by_a_nearby_library_word():
+    from publicpapers.checks.code_links import _is_dependency_link
+
+    link = normalize_code_url("https://github.com/lovelace/solver")
+    assert link is not None
+    text = "The library with https://github.com/lovelace/solver implements the 12-parameter fit."
+    assert _is_dependency_link(link, text, authors=["Ada Lovelace"]) is False
+    assert _is_dependency_link(link, text, authors=[]) is True
+
+
+def test_boot_retires_a_dependency_unit(client, caplog):
+    import logging
+
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/retire-rdkit")
+        body = unit_instructions(
+            claim=CLAIM,
+            host="github",
+            url="https://github.com/rdkit/rdkit",
+            version=SHA,
+        )
+        item = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=1,
+            text=body,
+            is_hidden_test=False,
+        )
+        session.add(item)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        retire_unusable_code_units(session)
+        session.commit()
+        assert "retired_dependency_code_units count=1" in caplog.text
+        assert session.get(Item, item.id).retired_at is not None
+        caplog.clear()
+        retire_unusable_code_units(session)
+        assert "retired_dependency_code_units count=0" in caplog.text
+    finally:
+        session.close()
+
+
 def test_code_consistency_alone_is_assignable(client):
     reset_pin_pause()
     session = client.app.state.Session()

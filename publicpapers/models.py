@@ -72,6 +72,9 @@ class Paper(Base):
     public: Mapped[bool] = mapped_column(Boolean, default=True)
     content_hash: Mapped[str] = mapped_column(String(80))
     storage_key: Mapped[str] = mapped_column(String(255), default="")
+    # Plain-text abstract. Kept when the full text is not stored. Nullable on
+    # rows written before the column existed.
+    abstract_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     openalex_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Primary topic ids and names copied from OpenAlex. Reclassify uses these
     # instead of asking the network again.
@@ -293,6 +296,8 @@ class CorpusPaper(Base):
     pmid: Mapped[str | None] = mapped_column(String(16), unique=True, nullable=True)
     doi: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     title: Mapped[str] = mapped_column(Text, default="")
+    # Plain-text abstract. Kept when the XML itself is not redistributable.
+    abstract_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     journal: Mapped[str | None] = mapped_column(Text, nullable=True)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     field: Mapped[str] = mapped_column(String(32), default="other", index=True)

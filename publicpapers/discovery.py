@@ -81,6 +81,27 @@ _PROSE_FUNCTION = frozenset(
     "this that these those as or at into over after before than then we our their".split()
 )
 _MIN_PASSAGE = 400
+# A passage that is real prose but shorter than _MIN_PASSAGE can still be used
+# when nothing longer passes. It is not a table, a checklist, or raw markup.
+_FLOOR_PASSAGE = 180
+# Function-word share is a minimum. Digit share is a maximum, applied after
+# statistical spans are removed so they do not count as non-prose.
+_MIN_FUNCTION = 0.04
+_MAX_DIGIT = 0.40
+_MIN_WORD_RATIO = 0.45
+_STAT_SPAN = re.compile(
+    r"(?ix)"
+    r"(?:"
+    r"\b[A-Za-z]{1,6}\s*\(\s*(?:SD|SE|SEM|CI|IQR)\s*\)\s*=\s*[-+]?\d*\.?\d+\s*(?:\(\s*[-+]?\d*\.?\d+\s*\))?"
+    r"|[tF]\s*\(\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)?\s*\)\s*=\s*[-+]?\d*\.?\d+"
+    r"|\bp\s*[<>=≤≥]\s*\.?\d+"
+    r"|\b(?:chi(?:\s*[- ]?square)?|χ\s*2|χ²)\s*\([^)]{0,24}\)\s*=\s*[-+]?\d*\.?\d+"
+    r"|\b[rz]\s*=\s*[-+]?\d*\.?\d+"
+    r"|\b(?:95\s*%\s*)?CI\s*[\[\(]\s*[-+]?\d*\.?\d+\s*[,–\-]\s*[-+]?\d*\.?\d+\s*[\]\)]"
+    r"|\b[nN]\s*=\s*\d+"
+    r"|\b\d+(?:\.\d+)?\s*(?:%|percent)\b"
+    r")"
+)
 
 
 def _sentences(text: str) -> list[str]:
@@ -95,34 +116,145 @@ def _citation_sentence(sentence: str) -> bool:
     return False
 
 
-def passage_lacks_prose(text: str) -> bool:
-    """Tables, symbol lists, LaTeX, and garbled text are not passages to question."""
-    prose = text or ""
-    if "\ufffd" in prose or len(re.findall(r"[ÃÂ]", prose)) >= 4:
+def latex_to_plain(text: str) -> str:
+    """Drop LaTeX markup. Inline math becomes a space. Prose around it stays.
+
+    Citations, refs, and display environments are removed. A command that
+    wraps words keeps those words, so a section title is still readable.
+    """
+    raw = text or ""
+    if "\\" not in raw and "$" not in raw:
+        return " ".join(raw.split())
+    prose = raw.replace("\r", "\n")
+    prose = re.sub(r"(?<!\\)%[^\n]*", " ", prose)
+    prose = re.sub(
+        r"\\(?:cite|citep|citet|citealp|citeauthor|ref|eqref|autoref|pageref|label)[A-Za-z]*\*?\{[^{}]*\}",
+        " ",
+        prose,
+        flags=re.I,
+    )
+    prose = re.sub(
+        r"\\begin\{(?:equation|align|eqnarray|gather|multline|table|tabular|figure|lstlisting|verbatim|alignat)\*?\}"
+        r".*?\\end\{(?:equation|align|eqnarray|gather|multline|table|tabular|figure|lstlisting|verbatim|alignat)\*?}",
+        " ",
+        prose,
+        flags=re.S,
+    )
+    prose = re.sub(r"\$\$[^$]{0,160}\$\$", " ", prose)
+    prose = re.sub(r"\$[^$\n]{0,80}\$", " ", prose)
+    prose = re.sub(r"\\\(.+?\\\)", " ", prose)
+    prose = re.sub(r"\\\[.+?\\\]", " ", prose, flags=re.S)
+
+    def _keep_words(match: re.Match[str]) -> str:
+        args = re.findall(r"\{([^{}]*)\}", match.group(0))
+        words = " ".join(arg for arg in args if re.search(r"[A-Za-z]{3}", arg))
+        return f" {words} " if words else " "
+
+    prose = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})*", _keep_words, prose)
+    prose = prose.replace("~", " ").replace("{", " ").replace("}", " ").replace("\\", " ")
+    return " ".join(prose.split())
+
+
+def _mojibake(text: str) -> bool:
+    return "\ufffd" in text or len(re.findall(r"[ÃÂ]", text)) >= 4
+
+
+def _hard_nonprose(text: str) -> bool:
+    """Tables, key-resource lists, checklists, and symbol lists.
+
+    LaTeX is not rejected here. Callers convert it first, then reject whatever
+    markup is still left.
+    """
+    if text.count("|") >= 3:
         return True
-    if len(_LATEX.findall(prose)) >= 3:
+    folded = text.casefold()
+    if "key resource" in folded and re.search(r"\b(?:identifier|reagent|antibody)\b", folded):
         return True
-    sentences = [sentence for sentence in _sentences(prose) if len(sentence) >= 40 and not _citation_sentence(sentence)]
-    if len(sentences) < 2:
+    numbered = len(re.findall(r"\bitem\s+\d{1,2}\b|\b\d{1,2}[\).:]", text, re.I))
+    if numbered >= 3 and ("checklist" in folded or re.search(r"\bprisma\b", folded)):
         return True
-    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", prose)
-    tokens = re.findall(r"\S+", prose)
-    if not words or not tokens or len(words) / len(tokens) < 0.55:
+    tokens = text.split()
+    if len(tokens) >= 8:
+        short = sum(1 for token in tokens if len(token) <= 2)
+        words = re.findall(r"[A-Za-z]{3,}", text)
+        if short / len(tokens) > 0.55 and len(words) < 8:
+            return True
+    return False
+
+
+def _neutralize_stats(text: str) -> str:
+    """Statistical spans count as one neutral word, not as digits or symbols."""
+    return _STAT_SPAN.sub(" stat ", text)
+
+
+def _ratio_rejects(prose: str, *, function_min: float, digit_max: float, sentences_needed: int, sentence_floor: int) -> bool:
+    sentences = [
+        sentence
+        for sentence in _sentences(prose)
+        if len(sentence) >= sentence_floor and not _citation_sentence(sentence)
+    ]
+    if len(sentences) < sentences_needed:
+        return True
+    judged = _neutralize_stats(prose)
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", judged)
+    tokens = [token for token in re.findall(r"\S+", judged) if re.search(r"[A-Za-z0-9]", token)]
+    if not words or not tokens or len(words) / len(tokens) < _MIN_WORD_RATIO:
         return True
     function = sum(1 for word in words if word.casefold() in _PROSE_FUNCTION)
-    if function / len(words) < 0.08:
+    if function / len(words) < function_min:
         return True
-    if sum(character.isdigit() for character in prose) / max(len(prose), 1) > 0.25:
+    if sum(character.isdigit() for character in judged) / max(len(judged), 1) > digit_max:
         return True
-    symbols = sum(1 for character in prose if character in "{}[]<>\\|_=^~")
-    if symbols / max(len(prose), 1) > 0.08:
+    symbols = sum(1 for character in judged if character in "{}[]<>\\|_=^~")
+    if symbols / max(len(judged), 1) > 0.08:
         return True
     return False
 
 
+def passage_lacks_prose(text: str) -> bool:
+    """Tables, checklists, symbol lists, raw LaTeX, and garbled text are not passages.
+
+    A results paragraph that reports M (SD), t, and p is prose: those spans are
+    neutral. LaTeX is converted before the check. Markup that is still markup
+    after that conversion is rejected.
+    """
+    original = text or ""
+    if _mojibake(original):
+        return True
+    prose = latex_to_plain(original)
+    if _mojibake(prose) or _hard_nonprose(prose) or len(_LATEX.findall(prose)) >= 3:
+        return True
+    return _ratio_rejects(
+        prose,
+        function_min=_MIN_FUNCTION,
+        digit_max=_MAX_DIGIT,
+        sentences_needed=2,
+        sentence_floor=40,
+    )
+
+
+def passage_above_floor(text: str) -> bool:
+    """The shortest passage still worth a question when nothing stricter passes."""
+    original = text or ""
+    if _mojibake(original):
+        return False
+    prose = latex_to_plain(original)
+    if len(prose) < _FLOOR_PASSAGE or _mojibake(prose) or _hard_nonprose(prose) or len(_LATEX.findall(prose)) >= 3:
+        return False
+    if _FRONT.search(prose[:120]) or _FIGURE.match(prose):
+        return False
+    return not _ratio_rejects(
+        prose,
+        function_min=0.02,
+        digit_max=0.55,
+        sentences_needed=2,
+        sentence_floor=25,
+    )
+
+
 def passage_is_unusable(text: str) -> bool:
     """A bibliography entry, front matter, table, or a fragment too short to question."""
-    prose = " ".join((text or "").split())
+    prose = latex_to_plain(text or "")
     if len(prose) < _MIN_PASSAGE:
         return True
     head = prose[:120]
@@ -134,34 +266,66 @@ def passage_is_unusable(text: str) -> bool:
     return not any(len(sentence) >= 40 and not _citation_sentence(sentence) for sentence in sentences)
 
 
-def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
-    """Prose from results, discussion, limitations, future work, or conclusions.
+def abstract_sentence_count(text: str | None) -> int:
+    """Sentences in an abstract after LaTeX is converted to plain text."""
+    plain = latex_to_plain(text or "")
+    return len([sentence for sentence in _sentences(plain) if len(sentence) >= 20])
 
-    References, bibliography, acknowledgements, funding, author notes, and
-    figure-only fragments are left out.
+
+def _join_sentences(sentences: list[str], limit: int) -> str:
+    passage = ""
+    for sentence in sentences:
+        passage = f"{passage} {sentence}".strip()
+        if len(passage) >= limit:
+            break
+    return passage
+
+
+def _passage_score(text: str, *, preferred: bool) -> float:
+    sentences = [sentence for sentence in _sentences(text) if len(sentence) >= 25 and not _citation_sentence(sentence)]
+    return (100 if preferred else 0) + len(sentences) * 10 + min(len(text), 2500) / 50
+
+
+def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
+    """Prose from results, discussion, limitations, future work, conclusions, or an abstract.
+
+    References, bibliography, acknowledgements, funding, author notes, tables,
+    and figure-only fragments are left out. LaTeX is converted first. When no
+    passage clears the strict check, the best passage above a lower floor is used.
     """
     preferred: list[str] = []
     other: list[str] = []
     for kind, text in parts:
-        blob = " ".join((text or "").split())
+        blob = latex_to_plain(" ".join((text or "").split()))
         if not blob or kind == "reference" or _FRONT.search(blob[:160]) or _FIGURE.match(blob):
+            continue
+        if _mojibake(blob) or _hard_nonprose(blob) or len(_LATEX.findall(blob)) >= 3:
             continue
         bucket = preferred if _PREFER.search(blob) else other
         for sentence in _sentences(blob):
-            if len(sentence) < 40 or _citation_sentence(sentence):
+            if len(sentence) < 25 or _citation_sentence(sentence):
                 continue
             bucket.append(sentence)
-    chosen = preferred or other
-    if not chosen:
+    if not preferred and not other:
         return None
-    passage = ""
-    for sentence in chosen:
-        passage = f"{passage} {sentence}".strip()
-        if len(passage) >= _MIN_PASSAGE:
-            break
-    if passage_is_unusable(passage):
+    candidates: list[tuple[bool, str]] = []
+    if preferred:
+        candidates.append((True, _join_sentences(preferred, _MIN_PASSAGE)))
+        candidates.append((True, _join_sentences(preferred, _FLOOR_PASSAGE)))
+    if other:
+        candidates.append((False, _join_sentences(other, _MIN_PASSAGE)))
+    if preferred and other:
+        candidates.append((True, _join_sentences(preferred + other, _MIN_PASSAGE)))
+    usable = [(preferred_flag, passage) for preferred_flag, passage in candidates if passage and not passage_is_unusable(passage)]
+    pool = usable or [
+        (preferred_flag, passage)
+        for preferred_flag, passage in candidates
+        if passage and passage_above_floor(passage)
+    ]
+    if not pool:
         return None
-    return passage
+    _flag, best = max(pool, key=lambda row: _passage_score(row[1], preferred=row[0]))
+    return best
 
 
 def passage_from_item(text: str) -> str:
@@ -298,8 +462,7 @@ def retire_reference_question_items(session: Session) -> int:
         passage = passage_from_item(item.text)
         if not passage_is_unusable(passage):
             continue
-        if passage_lacks_prose(passage):
-            unprose += 1
+        lacked = passage_lacks_prose(passage)
         try:
             with session.begin_nested():
                 item.retired_at = now
@@ -321,6 +484,8 @@ def retire_reference_question_items(session: Session) -> int:
         except IntegrityError:
             continue
         retired += 1
+        if lacked:
+            unprose += 1
     logger.info("retired_unprose_question_items count=%s", unprose)
     return retired
 
@@ -423,14 +588,19 @@ def _pool_lock(session: Session) -> bool:
 
 
 def passage_for_paper(session: Session, paper: Paper, storage=None) -> str | None:
-    """A usable results or discussion passage from the stored full text, or from item text."""
+    """A usable passage from stored full text, from an abstract, or from item text.
+
+    The abstract is acceptable when the full text has no passage. Stored bytes
+    that are not JATS are treated as LaTeX or plain text. This does not fetch
+    a URL.
+    """
     if storage is not None and paper.storage_key:
         try:
             raw = storage.get_bytes(paper.storage_key)
         except Exception:
             raw = b""
         if raw:
-            found = _passage_from_jats(raw)
+            found = _passage_from_stored(raw)
             if found:
                 return found
     parts = list(
@@ -442,7 +612,27 @@ def passage_for_paper(session: Session, paper: Paper, storage=None) -> str | Non
             )
         ).all()
     )
-    return select_question_passage([(kind, text) for kind, text in parts])
+    found = select_question_passage([(kind, text) for kind, text in parts])
+    if found:
+        return found
+    abstract = getattr(paper, "abstract_text", None) or ""
+    if abstract_sentence_count(abstract) >= 3:
+        return select_question_passage([("statistic", f"Abstract. {abstract}")])
+    return None
+
+
+def _passage_from_stored(raw: bytes | str) -> str | None:
+    """A passage from JATS, or from LaTeX or plain text when the bytes are not XML."""
+    xml = raw.encode() if isinstance(raw, str) else raw
+    head = xml[:4000].lstrip().lower()
+    if head.startswith(b"<") or b"<article" in head or b"<sec" in head or b"<abstract" in head:
+        found = _passage_from_jats(xml)
+        if found:
+            return found
+    text = xml.decode("utf-8", "replace")
+    if not text.strip():
+        return None
+    return select_question_passage([("statistic", text[:20000])])
 
 
 def _passage_from_jats(raw: bytes | str) -> str | None:
@@ -457,6 +647,14 @@ def _passage_from_jats(raw: bytes | str) -> str | None:
         return None
     parts: list[tuple[str, str]] = []
     for element in root.iter():
+        if local(element.tag) == "abstract":
+            kind = str(element.attrib.get("abstract-type") or "").casefold()
+            if kind in {"graphical", "toc", "teaser"}:
+                continue
+            body = " ".join("".join(element.itertext()).split())
+            if body:
+                parts.append(("statistic", f"Abstract. {body}"))
+            continue
         if local(element.tag) not in {"sec", "section"}:
             continue
         title = ""
@@ -473,33 +671,67 @@ def _passage_from_jats(raw: bytes | str) -> str | None:
     return select_question_passage(parts)
 
 
-def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET, storage=None) -> int:
-    """Open one question unit per paper, balanced across fields, up to `target`.
-
-    A second run adds nothing once the pool is full or no further passage is usable.
-    On Postgres a concurrent run does not wait and does not write.
-    """
+def _open_question_counts(session: Session) -> dict[str, int]:
     from sqlalchemy import func
+
+    from publicpapers.fields import FIELDS
+
+    counts = {field: 0 for field in FIELDS}
+    for field, count in session.execute(
+        select(Paper.field, func.count())
+        .join(Item, Item.paper_id == Paper.id)
+        .where(
+            Item.kind == "question_extraction",
+            Item.retired_at.is_(None),
+            Item.is_hidden_test.is_(False),
+        )
+        .group_by(Paper.field)
+    ):
+        if field in counts:
+            counts[field] = int(count)
+    return counts
+
+
+def _log_question_pool(before: dict[str, int], after: dict[str, int], added_by: dict[str, int]) -> None:
+    from publicpapers.fields import FIELDS
+
+    for field in FIELDS:
+        logger.info(
+            "question_pool field=%s before=%s after=%s added=%s",
+            field,
+            before.get(field, 0),
+            after.get(field, 0),
+            added_by.get(field, 0),
+        )
+
+
+def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET, storage=None) -> int:
+    """Open one question unit per paper, up to `target`, topped up by field.
+
+    Each field aims at `target // N` open units. Only a field below that quota
+    is filled first. Slots a field cannot use are handed round-robin to fields
+    that still have a candidate. A second run adds nothing once every field is
+    at quota and no leftover slot remains, or no further passage is usable.
+    On Postgres a concurrent run does not wait and does not write.
+
+    Candidates are public papers with stored full text, an abstract of three
+    or more sentences, or an open statistic or table item. The previous query
+    required a statistic or table item, which is why the pool saw only those
+    papers (about 625 on the live corpus) and missed abstract-only records in
+    physics, math, and computer science.
+    """
+    from sqlalchemy import func, or_
 
     from publicpapers.fields import FIELDS
 
     if not _pool_lock(session):
         return 0
-    open_count = int(
-        session.scalar(
-            select(func.count())
-            .select_from(Item)
-            .where(
-                Item.kind == "question_extraction",
-                Item.retired_at.is_(None),
-                Item.is_hidden_test.is_(False),
-            )
-        )
-        or 0
-    )
-    if open_count >= target:
+    before = _open_question_counts(session)
+    added_by = {field: 0 for field in FIELDS}
+    if sum(before.values()) >= target:
+        _log_question_pool(before, before, added_by)
         return 0
-    need = target - open_count
+    quota = max(1, target // len(FIELDS))
     open_papers = select(Item.paper_id).where(
         Item.kind == "question_extraction",
         Item.retired_at.is_(None),
@@ -511,14 +743,22 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
     for field in FIELDS:
         ranked = session.execute(
             select(Paper.id, func.min(Item.sample_key))
-            .join(Item, Item.paper_id == Paper.id)
+            .outerjoin(
+                Item,
+                (Item.paper_id == Paper.id)
+                & (Item.retired_at.is_(None))
+                & (Item.kind.in_(("statistic", "table"))),
+            )
             .where(
                 Paper.public.is_(True),
                 Paper.source != "calibration",
                 Paper.field == field,
-                Item.kind.in_(("statistic", "table")),
-                Item.retired_at.is_(None),
                 Paper.id.not_in(open_papers),
+                or_(
+                    Paper.storage_key != "",
+                    func.length(func.coalesce(Paper.abstract_text, "")) >= 40,
+                    Item.id.is_not(None),
+                ),
             )
             .group_by(Paper.id)
         ).all()
@@ -532,15 +772,13 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
             return (1, key)
 
         ranked.sort(key=_rank)
-        ids = [row[0] for row in ranked[:need]]
+        ids = [row[0] for row in ranked[:target]]
         loaded = {
             paper.id: paper
             for paper in session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"])))
         }
         buckets[field] = [loaded[paper_id] for paper_id in ids if paper_id in loaded]
-    quota = max(1, target // len(FIELDS))
-    added_by = {field: 0 for field in FIELDS}
-    usable = {field: False for field in FIELDS}
+    open_now = dict(before)
 
     def _take(field: str) -> bool:
         while buckets[field]:
@@ -554,51 +792,29 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
             except IntegrityError:
                 logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
                 continue
-            usable[field] = True
             added_by[field] += 1
+            open_now[field] = open_now.get(field, 0) + 1
             return True
         return False
 
-    progressed = True
-    while progressed and sum(added_by.values()) < target:
-        progressed = False
-        for field in FIELDS:
-            if added_by[field] >= quota:
-                continue
-            if _take(field):
-                progressed = True
-            if sum(added_by.values()) >= target:
-                break
-    # A field with no usable paper gives its quota away. A short field does not.
-    empty = [field for field in FIELDS if not usable[field]]
-    borrow = quota * len(empty)
-    borrowed = 0
-    donors = [field for field in FIELDS if usable[field]]
-    progressed = True
-    while progressed and borrowed < borrow and sum(added_by.values()) < target and donors:
-        progressed = False
-        for field in donors:
-            if _take(field):
-                borrowed += 1
-                progressed = True
-            if borrowed >= borrow or sum(added_by.values()) >= target:
-                break
-    for field in FIELDS:
-        open_n = int(
-            session.scalar(
-                select(func.count())
-                .select_from(Item)
-                .join(Paper, Paper.id == Item.paper_id)
-                .where(
-                    Item.kind == "question_extraction",
-                    Item.retired_at.is_(None),
-                    Item.is_hidden_test.is_(False),
-                    Paper.field == field,
-                )
-            )
-            or 0
-        )
-        logger.info("question_pool field=%s open=%s added=%s", field, open_n, added_by[field])
+    def _fill(below_quota: bool) -> None:
+        progressed = True
+        while progressed and sum(open_now.values()) < target:
+            progressed = False
+            for field in FIELDS:
+                if below_quota and open_now.get(field, 0) >= quota:
+                    continue
+                if not buckets[field]:
+                    continue
+                if _take(field):
+                    progressed = True
+                if sum(open_now.values()) >= target:
+                    break
+
+    _fill(True)
+    _fill(False)
+    after = _open_question_counts(session)
+    _log_question_pool(before, after, added_by)
     return sum(added_by.values())
 
 

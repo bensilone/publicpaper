@@ -110,6 +110,7 @@ def accept_draft(
         topic_field=draft.topic_field,
         topic_subfield=draft.topic_subfield,
         retracted=draft.retracted,
+        abstract_text=(draft.abstract or None),
         enrichment_pending=bool(draft.enrichment_pending),
         content_hash=content_hash,
         created_at=now,

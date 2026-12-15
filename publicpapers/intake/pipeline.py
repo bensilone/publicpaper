@@ -78,6 +78,7 @@ def ingest_xml(
         topic_field=topic["topic_field"],
         topic_subfield=topic["topic_subfield"],
         byte_size=len(xml),
+        abstract_text=parsed.abstract or None,
         created_at=datetime.now(timezone.utc),
     )
     session.add(paper)

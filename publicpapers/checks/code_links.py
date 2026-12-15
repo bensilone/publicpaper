@@ -389,7 +389,7 @@ def attach_code_links(
     try:
         claims = claim_sentences(text)
         for link in detect_code_links(text):
-            if _is_dependency_link(link, text):
+            if _is_dependency_link(link, text, authors=list(paper.authors or [])):
                 continue
             version = _pin(link, http, token or _github_token())
             row = _upsert(session, paper, link, version)
@@ -416,19 +416,43 @@ def attach_code_links(
     return created
 
 
-def _is_dependency_link(link: DetectedLink, text: str) -> bool:
-    """A library the paper uses, not the repository that holds its own code."""
+def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = None) -> bool:
+    """A library the paper uses, not the repository that holds its own code.
+
+    The denylist is the main reject. A code or data availability statement, or
+    a repository whose owner matches an author or an organization named in the
+    paper, is the paper's own code. A nearby "with", "used", or "via" does not
+    override either of those.
+    """
     ident = (link.record_id or "").casefold()
     name = ident.split("/")[-1]
     if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES:
         return True
-    if _owns_code(text, link.url):
+    if _owns_code(text, link.url) or _owner_matches_paper(link, text, authors):
         return False
     index = text.casefold().find(link.url.casefold())
     if index < 0:
         return False
     window = text[max(0, index - 48) : index].casefold()
-    return re.search(r"\b(using|used|uses|via|library|package|import|with)\b", window) is not None
+    return re.search(r"\b(library|package|import)\b", window) is not None
+
+
+def _owner_matches_paper(link: DetectedLink, text: str, authors: list | None) -> bool:
+    """True when the repository owner is an author surname or an org in the paper."""
+    owner = (link.record_id or "").split("/")[0].casefold()
+    if len(owner) < 4:
+        return False
+    hay = (text or "").casefold().replace(link.url.casefold(), " ")
+    if re.search(rf"\b{re.escape(owner)}\b", hay):
+        return True
+    for author in authors or []:
+        parts = re.findall(r"[A-Za-z][A-Za-z'’-]+", str(author))
+        if not parts:
+            continue
+        surname = parts[-1].casefold()
+        if len(surname) >= 4 and (surname in owner or owner in surname):
+            return True
+    return False
 
 
 def _owns_code(text: str, url: str) -> bool:
@@ -438,7 +462,10 @@ def _owns_code(text: str, url: str) -> bool:
     window = text[max(0, index - 500) : index + len(url) + 80].casefold()
     return (
         re.search(
-            r"code availability|data availability|source code|our code|available at|we (?:deposited|released|provide)",
+            r"code availability|data availability|source code|our code|"
+            r"available at|available via|available from|available on|"
+            r"code is available|data (?:is|are) available|"
+            r"we (?:deposited|released|provide)",
             window,
         )
         is not None

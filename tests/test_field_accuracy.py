@@ -537,6 +537,76 @@ def test_public_papers_are_requested_before_corpus_rows(client):
         session.close()
 
 
+def test_a_public_paper_is_requested_before_a_corpus_misfile_backlog(client):
+    from datetime import datetime, timezone
+
+    from publicpapers.jobs.papers import _refresh_dois
+    from publicpapers.models import CorpusPaper, MetadataChange, Paper
+    from publicpapers.service import new_id, utcnow
+
+    when = datetime(2026, 12, 15, 1, 0, tzinfo=timezone.utc)
+    session = client.app.state.Session()
+    try:
+        public = Paper(
+            id=new_id(),
+            doi="10.9/public-no-topic",
+            title="A topic-less public paper",
+            authors=[],
+            year=2024,
+            field="medicine",
+            field_source="openalex",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:public-no-topic",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add(public)
+        corpus_ids = []
+        for index in range(5):
+            row = CorpusPaper(
+                id=new_id(),
+                doi=f"10.9/corpus-misfile-{index}",
+                title="A corpus row from the evening misfile set",
+                year=2020,
+                field="medicine",
+                source="europepmc",
+                source_url=f"https://example.test/misfile-{index}",
+                sample_key=index + 1,
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+            corpus_ids.append(row.id)
+            session.add(row)
+        session.flush()
+        for corpus_id in corpus_ids:
+            session.add(
+                MetadataChange(
+                    id=new_id(),
+                    item_id=None,
+                    paper_id=None,
+                    corpus_id=corpus_id,
+                    suggestion_id=None,
+                    kind="wrong_field",
+                    old_value="biology",
+                    new_value="medicine",
+                    suggester_login=None,
+                    confirmer_count=0,
+                    suggested_at=when,
+                    applied_at=when,
+                    source="reclassify",
+                )
+            )
+        session.commit()
+        # Five corpus misfiles and a cap of two. The public paper still fits.
+        dois = _refresh_dois(session, 2, set())
+        assert "10.9/public-no-topic" in dois
+        assert len(dois) == 2
+    finally:
+        session.close()
+
+
 def test_a_later_pass_does_not_restore_a_field_it_just_corrected(client):
     from datetime import datetime, timezone
 
@@ -635,6 +705,44 @@ def test_a_later_pass_does_not_restore_a_field_it_just_corrected(client):
         assert reclassify_stored(session, works) == 0
     finally:
         session.close()
+
+
+def test_ergonomics_is_not_social_science():
+    """OpenAlex filed these under Social Sciences. Engineering or medicine fits."""
+    ergonomics = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Human Factors",
+        score=0.82,
+        field_id="https://openalex.org/fields/33",
+    )
+    activity = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Vision and Pattern Recognition",
+        "Context-aware activity recognition systems",
+        score=0.41,
+        field_id="https://openalex.org/fields/17",
+    )
+    assert _propose("", ergonomics, activity, current="social_science") == "engineering"
+    musculoskeletal = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Musculoskeletal Disorders",
+        score=0.9,
+        field_id="https://openalex.org/fields/33",
+    )
+    assert _propose("", musculoskeletal, current="social_science") == "medicine"
+    assert (
+        _propose(
+            "",
+            _topic("Social Sciences", "Social Sciences", "Sociology and Political Science", "Social theory", score=0.9),
+            current="social_science",
+        )
+        == "social_science"
+    )
 
 
 def test_parent_field_beats_a_biological_subfield_name():

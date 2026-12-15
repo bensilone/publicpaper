@@ -486,6 +486,20 @@ def _iter_topics(work: dict) -> list[dict]:
     return [primary, *rest]
 
 
+def _ergonomics_field(name: str) -> str | None:
+    """Human-factors ergonomics is engineering. A musculoskeletal topic is medicine.
+
+    OpenAlex moved these topics under Social Sciences in November 2026. The
+    earlier home for ergonomics and human factors was biomedical engineering.
+    """
+    key = name.casefold()
+    if "ergonomic" not in key:
+        return None
+    if re.search(r"musculoskeletal|rehabilitat", key):
+        return "medicine"
+    return "engineering"
+
+
 def _classify_topic(topic: dict) -> str | None:
     """One OpenAlex topic, from its domain, subfield, and its own label."""
     sub_block = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
@@ -495,6 +509,10 @@ def _classify_topic(topic: dict) -> str | None:
     # Education and the arts stay out of the medicine and biology pools.
     if _EDU_ARTS.search(topic_blob) and _CLINICAL.search(topic_blob) is None:
         return "social_science"
+    # Ergonomics outranks the Social Sciences parent OpenAlex assigned in 2026.
+    ergonomics = _ergonomics_field(display) or _ergonomics_field(_label(sub_block))
+    if ergonomics:
+        return ergonomics
     # Bioinformatics and chemical engineering keep their existing fields even
     # when the numeric id sits under Computer Science or Engineering.
     # A biology-looking subfield does not override a medicine or engineering parent.

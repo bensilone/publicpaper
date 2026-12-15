@@ -118,6 +118,10 @@ def run_consensus(
 
     log.info("consensus phase=suggestions")
     resolved = resolve_open_suggestions(session, settings)
+    from publicpapers.discovery import refill_question_pool
+
+    added = refill_question_pool(session, storage=storage)
+    log.info("question_pool added=%s", added)
     _save_watermark(session, mark)
     session.commit()
     elapsed = time.perf_counter() - clock

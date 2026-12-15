@@ -1040,65 +1040,17 @@ def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
         label="not_applicable",
     )
     assert parked.status_code == 200, parked.text
-    published = client.post(
+    mismatched = client.post(
         f"/api/submissions/{parked.json()['submission_id']}/label",
         headers=auth("aq-last"),
         json={"label": "reproduced"},
     )
-    assert published.status_code == 200, published.text
-    published_rows = client.get("/api/discoveries").json()["findings"]
-    assert len(published_rows) == 1
-    finding_id = published_rows[0]["id"]
-    shown = client.get(f"/discoveries/{finding_id}")
-    assert shown.status_code == 200
-    assert CLAIM in shown.text
-    session = client.app.state.Session()
-    try:
-        credits = session.scalar(
-            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
-        )
-    finally:
-        session.close()
-    withdrawn = client.post(
-        f"/api/submissions/{parked.json()['submission_id']}/label",
-        headers=auth("aq-last"),
-        json={"label": "not_applicable"},
-    )
-    assert withdrawn.status_code == 200, withdrawn.text
-    assert client.get("/api/discoveries").json()["findings"] == []
-    assert f"lead_unpublished_after_amendment lead={finding_id}" in caplog.text
-    hidden = client.get(f"/discoveries/{finding_id}")
-    assert hidden.status_code == 404
-    assert "This finding is no longer published." in hidden.text
-    assert "fraud" not in hidden.text.casefold()
-    missing = client.get(f"/api/discoveries/{finding_id}")
-    assert missing.status_code == 404
-    assert missing.json()["message"] == "This finding is no longer published."
-    assert client.get("/discoveries").status_code == 200
-    assert CLAIM not in client.get("/discoveries").text
-    assert client.get("/findings").status_code == 200
-    restored = client.post(
-        f"/api/submissions/{parked.json()['submission_id']}/label",
-        headers=auth("aq-last"),
-        json={"label": "reproduced"},
-    )
-    assert restored.status_code == 200, restored.text
+    assert mismatched.status_code == 422
+    assert mismatched.json()["error"] == "bad_label"
+    assert "not_applicable" in mismatched.json()["message"]
+    make_user(client, "aq-seventh")
+    assert lease_and_submit(client, "aq-seventh", reproduction_id, body, CLAIM, label="reproduced").status_code == 200
     assert len(client.get("/api/discoveries").json()["findings"]) == 1
-    assert client.get(f"/discoveries/{finding_id}").status_code == 200
-    session = client.app.state.Session()
-    try:
-        from publicpapers.discovery import sync_reproduction_state
-
-        item = session.get(Item, reproduction_id)
-        sync_reproduction_state(session, item)
-        session.commit()
-        again = session.scalar(
-            select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
-        )
-        assert again == credits
-        assert session.scalar(select(Lead).where(Lead.status == "public")) is not None
-    finally:
-        session.close()
 
 
 def test_amending_a_question_label_updates_the_queue(client):
@@ -1154,6 +1106,58 @@ def test_amending_a_question_label_updates_the_queue(client):
         assert open_discovery is not None
     finally:
         session.close()
+
+
+def test_discovery_status_is_counts_only(client):
+    body = client.get("/api/discovery/status").json()
+    assert body["question_extraction_open"] == 0
+    assert body["questions_awaiting_agreement"] == 0
+    assert body["questions_confirmed"] == 0
+    assert body["discovery_open"] == 0
+    assert body["leads"] == {"private": 0, "public": 0, "retired": 0}
+    assert "question" not in body
+    _question_item(client, doi="10.9/status-q")
+    again = client.get("/api/discovery/status").json()
+    assert again["question_extraction_open"] == 1
+    assert "Passage" not in str(again)
+
+
+def test_question_pool_is_balanced_and_a_unit_is_not_repeated(client):
+    from publicpapers.discovery import refill_question_pool
+    from publicpapers.models import Paper
+
+    prose = "Results. " + ("The treated group improved after adjustment for age and site. " * 8)
+    for field, doi in (
+        ("biology", "10.9/pool-bio-1"),
+        ("biology", "10.9/pool-bio-2"),
+        ("psychology", "10.9/pool-psy-1"),
+        ("psychology", "10.9/pool-psy-2"),
+    ):
+        add_paper(client, doi=doi, field=field, texts=[("statistic", prose)])
+    session = client.app.state.Session()
+    try:
+        added = refill_question_pool(session, target=4)
+        session.commit()
+        assert added == 4
+        assert refill_question_pool(session, target=4) == 0
+        by_field = {}
+        for item in session.scalars(select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))):
+            field = session.get(Paper, item.paper_id).field
+            by_field[field] = by_field.get(field, 0) + 1
+        assert by_field == {"biology": 2, "psychology": 2}
+    finally:
+        session.close()
+    client.app.state.settings.discovery_rate = 1
+    client.app.state.settings.corpus_open_rate = 0
+    client.app.state.settings.test_item_rate = 0
+    make_user(client, "pool-reader")
+    first = client.post("/api/assignments", headers=auth("pool-reader"), json={})
+    assert first.status_code == 200, first.text
+    assert first.json()["item"]["kind"] == "question_extraction"
+    client.post(f"/api/assignments/{first.json()['lease_id']}/release", headers=auth("pool-reader"), json={})
+    second = client.post("/api/assignments", headers=auth("pool-reader"), json={})
+    assert second.status_code == 200, second.text
+    assert second.json()["item"]["id"] != first.json()["item"]["id"]
 
 
 def test_new_pages_do_not_use_forbidden_words():

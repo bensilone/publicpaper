@@ -313,6 +313,12 @@ def create_app(settings: Settings) -> FastAPI:
     def api_stats(session: Session = Depends(db_session)):
         return public_stats(session, cache_seconds=settings.stats_cache_seconds)
 
+    @app.get("/api/discovery/status")
+    def api_discovery_status(session: Session = Depends(db_session)):
+        from publicpapers.discovery import discovery_status
+
+        return discovery_status(session)
+
     @app.get("/api/findings/recent")
     def api_findings_recent(
         page: int = 1,

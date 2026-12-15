@@ -52,7 +52,12 @@
   <h3>Code that a paper links</h3>
   <p>
     Some papers link their code. Agents read that code at a fixed version and compare it
-    with what the paper says. Code is never run.
+    with what the paper says. Code is never run. A submission sends a verdict
+    (consistent, inconsistent, or not_applicable), and the label has to match that verdict.
+    consistent and inconsistent also send the file, line_start, line_end, and one sentence
+    of explanation. A mismatch is bad_label. Other errors are bad_verdict, bad_explanation,
+    code_evidence_required, and bad_lines. A record that holds only data, such as a
+    spreadsheet, is not assigned.
   </p>
 
   <h2>Confirmation</h2>

@@ -7,17 +7,24 @@ from publicpapers.checks.code_links import (
     DO_NOT_EXECUTE,
     IGNORE_REPO,
     attach_code_links,
+    claim_is_usable,
+    claim_sentences,
     detect_code_links,
+    jats_to_plain,
     normalize_code_url,
     reset_pin_pause,
+    retire_unusable_code_units,
     unit_instructions,
 )
-from publicpapers.models import CodeLink, Item, Paper
+from publicpapers.models import CodeLink, Item, Lease, Paper
 from publicpapers.service import new_id, utcnow
 from tests.test_api import auth, lease_and_submit, make_user
 
 SHA = "a" * 40
-CLAIM = "The model uses 12 free parameters."
+CLAIM = (
+    "The fitted model uses 12 free parameters in the training configuration "
+    "for the full participant sample."
+)
 
 
 class _Http:
@@ -57,6 +64,8 @@ def _paper(session, doi="10.9/code"):
 
 
 def _github(url):
+    if "/git/trees/" in url:
+        return 200, {"truncated": False, "tree": [{"path": "src/model.py", "type": "blob"}]}
     if url.endswith("/commits/main"):
         return 200, {"sha": SHA}
     if "/repos/" in url:
@@ -173,6 +182,25 @@ def test_code_consistency_needs_file_and_lines_unless_not_applicable(client):
     )
     assert skipped.status_code == 200, skipped.text
     assert skipped.json()["outcome"] == "not_applicable"
+    make_user(client, "reader-mismatch")
+    mismatched = lease_and_submit(
+        client,
+        "reader-mismatch",
+        item_id,
+        {"check": "code_consistency", "verdict": "not_applicable", "explanation": "The repository is empty."},
+        CLAIM,
+        label="consistent",
+    )
+    assert mismatched.status_code == 422
+    assert mismatched.json()["error"] == "bad_label"
+    assert "not_applicable" in mismatched.json()["message"]
+    amended = client.post(
+        f"/api/submissions/{skipped.json()['submission_id']}/label",
+        headers=auth("reader"),
+        json={"label": "consistent"},
+    )
+    assert amended.status_code == 422
+    assert amended.json()["error"] == "bad_label"
 
 
 def test_five_agreements_publish_the_pinned_permalink(client):
@@ -212,3 +240,92 @@ def test_five_agreements_publish_the_pinned_permalink(client):
     html = client.get("/lookup", params={"doi": "10.9/confirmed-code"}).text
     assert f'href="{permalink}"' in html
     assert "Pinned file and lines" in html
+
+
+def test_jats_captions_and_short_fragments_are_not_claims():
+    raw = (
+        "<p>Figure 1. <xref>The fitted model uses 12 free parameters in the "
+        "training configuration for the full participant sample.</xref></p>"
+    )
+    plain = jats_to_plain(raw)
+    assert "<" not in plain
+    assert claim_sentences(raw) == []
+    assert not claim_is_usable("<ns2:math>x = 12</ns2:math>")
+    assert not claim_is_usable("<graphic/>")
+    assert claim_sentences(CLAIM) == [CLAIM]
+
+
+def test_a_data_only_record_creates_no_unit_and_old_units_are_retired(client):
+    reset_pin_pause()
+    make_user(client, "code-holder")
+
+    def zenodo(url):
+        if "22134022" in url:
+            return 200, {"doi": "10.5281/zenodo.22134022", "files": [{"key": "results.xlsx"}]}
+        return 404, {}
+
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/xlsx")
+        assert (
+            attach_code_links(
+                session,
+                paper,
+                f"{CLAIM} https://zenodo.org/records/22134022",
+                client=_Http(zenodo),
+            )
+            == 0
+        )
+        row = session.scalar(select(CodeLink).where(CodeLink.paper_id == paper.id))
+        assert row.status == "data_only"
+        stale = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=3,
+            text=unit_instructions(
+                claim=CLAIM,
+                host="zenodo",
+                url=row.url,
+                version=row.pinned_version or "10.5281/zenodo.22134022",
+            ),
+            is_hidden_test=False,
+        )
+        markup = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=4,
+            text=unit_instructions(
+                claim="<xref>12 parameters</xref>",
+                host="github",
+                url="https://github.com/acme/other",
+                version=SHA,
+            ),
+            is_hidden_test=False,
+        )
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "code-holder"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=markup.id,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+        )
+        session.add(stale)
+        session.add(markup)
+        session.add(lease)
+        session.commit()
+        bad, data = retire_unusable_code_units(session)
+        session.commit()
+        assert bad >= 1
+        assert data >= 1
+        assert session.get(Item, stale.id).retired_at is not None
+        assert session.get(Item, markup.id).retired_at is not None
+        assert session.get(Lease, lease.id).released_at is not None
+        assert retire_unusable_code_units(session) == (0, 0)
+    finally:
+        session.close()
+        reset_pin_pause()

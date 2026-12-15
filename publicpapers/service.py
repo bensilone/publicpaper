@@ -1033,7 +1033,19 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
             filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
         elif contributor.recency == "newer":
             filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
-        rows = list(session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters).limit(40)))
+        probe = random.randrange(1, 2_147_483_647)
+        base = select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters)
+        rows = list(
+            session.scalars(base.where(Item.sample_key >= probe).order_by(Item.sample_key).limit(40))
+        )
+        if len(rows) < 40:
+            rows.extend(
+                session.scalars(
+                    base.where(Item.sample_key < probe).order_by(Item.sample_key).limit(40 - len(rows))
+                )
+            )
+        if not rows:
+            rows = list(session.scalars(base.where(Item.sample_key.is_(None)).limit(40)))
         random.shuffle(rows)
         for item in rows:
             if kind == "reproduction" and reproduction_blocked(session, item, contributor):
@@ -1721,6 +1733,7 @@ def accept_submission(
         evaluated = _evaluate_rows(session, resolver, item, quote, payloads)
         label, evidence, digest, extraction = _pack_rows(evaluated)
         require_question_label(item, extraction, bot_label)
+        require_verdict_label(item, extraction, bot_label)
     except ExtractionError as exc:
         raise ApiError(422, exc.code, exc.message) from exc
     except (TypeError, ValueError) as exc:
@@ -2017,6 +2030,23 @@ def require_question_label(item: Item, extraction: dict | None, label: str) -> N
         raise ApiError(422, "bad_label", EMPTY_QUESTIONS_LABEL)
 
 
+# Kinds whose verdict is the label. A mismatched label is not a second opinion.
+VERDICT_LABEL_KINDS = frozenset({"code_consistency", "discovery", "reproduction"})
+
+
+def require_verdict_label(item: Item, extraction: dict | None, label: str) -> None:
+    """The submitted label has to be the verdict when the verdict is the label."""
+    if item.kind not in VERDICT_LABEL_KINDS or not isinstance(extraction, dict):
+        return
+    verdict = str(extraction.get("verdict") or "").strip().casefold()
+    if verdict and label != verdict:
+        raise ApiError(
+            422,
+            "bad_label",
+            f"The label must match the verdict. This verdict is {verdict}.",
+        )
+
+
 def amend_own_submission_label(
     session: Session,
     storage: Storage,
@@ -2049,7 +2079,9 @@ def amend_submission_label(
     if label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
         raise ApiError(422, "bad_label", f"label must be one of: {names}.")
-    require_question_label(item, submission.extraction if isinstance(submission.extraction, dict) else None, label)
+    stored = submission.extraction if isinstance(submission.extraction, dict) else None
+    require_question_label(item, stored, label)
+    require_verdict_label(item, stored, label)
     history = list(submission.label_amendments or [])
     current = history[-1]["label"] if history else submission.bot_label
     if label == current:

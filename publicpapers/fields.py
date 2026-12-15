@@ -46,7 +46,10 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bimmun"), "biology"),
     (re.compile(r"\bgenom"), "biology"),
     (re.compile(r"\bphysiolog|\blactate\b|\bvo2\b|\boxygen uptake\b"), "biology"),
-    (re.compile(r"\bbiolog|\bbiomed|\bgenetic|\bbioinformatic|\bbiochem"), "biology"),
+    (re.compile(
+        r"\bbiolog|\bbiomed|\bgenetic|\bbioinformatic|\bbiochem|"
+        r"\bcyanobacter|\bpenicillium\b"
+    ), "biology"),
     (re.compile(
         r"\bmedic|\bhealth\b|\bclinical\b|\bpatients?\b|\bsurger|"
         r"\bblood\b|"
@@ -56,6 +59,7 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\bpet\b|\bsuv\b|\btmtv\b|\bdect\b|\bspect\b|\bmri\b|\bct\b|"
         r"\bdiagnos|\bdiseases?\b|\binfecti|\bleptospir|\bhospital\b|"
         r"\bhypertension\b|\bparkinson|\bretinopath|\bdiabet|"
+        r"\bcovid(?:-19)?\b|\bmortality\b|\bexcess deaths?\b|"
         r"\bquality of life\b|\bhealth[- ]care\b|\bhealthcare\b|"
         r"\badolescents?\b|\bcohort\b|\bcommunity\b"
     ), "medicine"),

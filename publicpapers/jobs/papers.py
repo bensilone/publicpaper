@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import re
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -137,7 +136,8 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
     priority = case(
         (model.field_source == "needs_fetch", 0),
         (model.field_source == "needs_topic", 1),
-        else_=2,
+        (model.field_source == _OPENALEX_SOURCE, 2),
+        else_=3,
     )
     columns = [model.id, model.doi, model.field, model.field_source]
     if hasattr(model, "subject"):
@@ -154,6 +154,8 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
                     model.field_source.is_(None),
                     model.field_source == "needs_topic",
                     model.field_source == "needs_fetch",
+                    # A stamp with no topic id was a guess. Ask again.
+                    model.field_source == _OPENALEX_SOURCE,
                 ),
                 or_(priority > last_key[0], and_(priority == last_key[0], model.id > last_key[1])),
             )
@@ -167,8 +169,10 @@ def _rows_missing_topic(session, model, cap: int, seen: set[str]) -> list[str]:
             last_rank = 0
         elif last.field_source == "needs_topic":
             last_rank = 1
-        else:
+        elif last.field_source == _OPENALEX_SOURCE:
             last_rank = 2
+        else:
+            last_rank = 3
         last_key = (last_rank, last.id)
         added = False
         for row in batch:
@@ -275,12 +279,7 @@ def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: in
                 # A method or earth primary must not be resolved offline.
                 if parent in {"other", "math", "physics"} and stored in _OFFLINE_PARENTS and stored != parent:
                     pass
-                elif (
-                    stored == "biology"
-                    and parent in _OFFLINE_PARENTS
-                    and parent != "biology"
-                    and _basic_science(row, None, row.title or "")
-                ):
+                elif stored == "biology" and parent in _OFFLINE_PARENTS and parent != "biology":
                     pass
                 else:
                     detailed = _mapping_field(row)
@@ -297,29 +296,30 @@ def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: in
 def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
     """DOIs for this run, at most `cap`.
 
-    Evening misfiles come first, then rows with no topic, then a phrase that
-    disagrees with the stored field, then a stored topic whose new mapping
-    disagrees. Rows that already store top-3 topics are left for the offline
-    decision.
+    Evening misfiles come first. Public papers with no topic come before the
+    corpus, including an openalex stamp that never stored a topic id, so the
+    corpus cannot use the whole cap. Then a phrase that disagrees, then a
+    stored topic whose mapping disagrees. Rows that already store top-3
+    topics are left for the offline decision.
     """
     if cap < 1:
         return []
     dois: list[str] = []
     misfiles = _evening_misfile_ids(session)
     if misfiles:
-        _take_ids(session, CorpusPaper, misfiles, dois, seen, cap)
+        _take_ids(session, Paper, misfiles, dois, seen, cap)
         if len(dois) < cap:
-            _take_ids(session, Paper, misfiles, dois, seen, cap)
-    if len(dois) < cap:
-        dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
+            _take_ids(session, CorpusPaper, misfiles, dois, seen, cap)
     if len(dois) < cap:
         dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
+    if len(dois) < cap:
+        dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
     for kind in ("keyword", "mapping", "top3"):
         if len(dois) >= cap:
             break
-        _take_disagreements(session, CorpusPaper, dois, seen, cap, kind=kind)
+        _take_disagreements(session, Paper, dois, seen, cap, kind=kind)
         if len(dois) < cap:
-            _take_disagreements(session, Paper, dois, seen, cap, kind=kind)
+            _take_disagreements(session, CorpusPaper, dois, seen, cap, kind=kind)
     return dois
 
 
@@ -747,14 +747,6 @@ _OFFLINE_PARENTS = frozenset(
         "social_science",
     }
 )
-_BASIC_SCIENCE = re.compile(
-    r"\btranscriptional\b|\bglycogen metabolism\b|\bthermogenic\b|"
-    r"\bvolatilom|\bgc-ms\b|\bhs-spme\b|"
-    r"nature communications|international journal of molecular sciences",
-    re.I,
-)
-
-
 def _stored_fields(row, paper) -> list[str]:
     stored = []
     if row is not None:
@@ -764,25 +756,16 @@ def _stored_fields(row, paper) -> list[str]:
     return stored
 
 
-def _basic_science(row, paper, title: str) -> bool:
-    parts = [title or ""]
-    for item in (row, paper):
-        if item is None:
-            continue
-        parts.append(getattr(item, "journal", "") or "")
-        parts.append(getattr(item, "title", "") or "")
-    return _BASIC_SCIENCE.search(" ".join(parts)) is not None
-
-
 def _primary_destination(row, paper, title: str, proposed: str | None) -> str | None:
     """Field to write, or None when the row should stay as stored.
 
     A work with top-3 topics uses the full decision. A primary-only row may
     move only to its parent-id field, and only when that field is a concrete
     discipline. other, math, and physics wait for a top-3 fetch, as does any
-    third field. A basic-science biology row also waits instead of taking a
-    health or engineering parent.
+    third field. A biology row also waits, so one Physiology or Biomedical
+    Engineering primary cannot rename it.
     """
+    del title
     if not _primary_only(row, paper):
         return proposed
     parent = _authoritative_field(row, paper)
@@ -791,7 +774,7 @@ def _primary_destination(row, paper, title: str, proposed: str | None) -> str | 
     stored = _stored_fields(row, paper)
     if not stored or all(field == parent for field in stored):
         return None
-    if "biology" in stored and _basic_science(row, paper, title):
+    if "biology" in stored:
         return None
     return parent
 
@@ -978,7 +961,7 @@ def reclassify_stored(
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)
         changed += 1
-    changed += _revert_pr35_medicine_moves(session, moves)
+    changed += _revert_pr35_medicine_moves(session, moves, decided)
     changed += close_satisfied_field_suggestions(session)
     return changed
 
@@ -1239,14 +1222,18 @@ def _collect_corpus_buckets(session, counts: Counter, samples: dict[str, list[st
                 bucket.append(doi)
 
 
-def _revert_pr35_medicine_moves(session, moves) -> int:
-    """Restore medicine when the last 14 Dec reclassify move was medicine to X.
+def _revert_pr35_medicine_moves(session, moves, decided: set[str] | None = None) -> int:
+    """Restore medicine when the last 14 Dec reclassify move was medicine to a keyword field.
 
     The 40-minute window missed later passes that same morning. An openalex
     stamp is kept only when the stored subject is an exact topic name. A stamp
     with no known topic is ignored and the field goes back to medicine when it
-    is still X.
+    is still that keyword field. A move this pass already made from a fetched
+    work is left alone, and so is any row that now stores a topic id. Chemistry
+    and other non-keyword fields are not restored, or the same DOI is moved and
+    put back on every pass.
     """
+    decided = decided or set()
     latest: dict[str, tuple[datetime, str, str]] = {}
     for paper_id, when, old_value, new_value in _day_reclassify_rows(session):
         if not paper_id or when is None:
@@ -1258,8 +1245,14 @@ def _revert_pr35_medicine_moves(session, moves) -> int:
     for paper_id, (_when, old_value, new_value) in latest.items():
         if old_value != "medicine" or not new_value or new_value == "medicine":
             continue
+        if paper_id in decided:
+            continue
         paper = session.get(Paper, paper_id)
         corpus_rows = _corpus_for_paper(session, paper_id)
+        if paper is not None and paper.topic_field_id:
+            continue
+        if any(getattr(row, "topic_field_id", None) for row in corpus_rows):
+            continue
         if _restore_decision(paper, corpus_rows, new_value) not in {"would_restore", "unreliable_stamp"}:
             continue
         old = paper.field or ""

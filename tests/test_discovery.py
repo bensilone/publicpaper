@@ -1183,13 +1183,14 @@ def test_question_pool_is_balanced_and_a_unit_is_not_repeated(client):
     try:
         added = refill_question_pool(session, target=4)
         session.commit()
-        assert added == 4
+        assert added == 2
         assert refill_question_pool(session, target=4) == 0
         by_field = {}
         for item in session.scalars(select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))):
             field = session.get(Paper, item.paper_id).field
             by_field[field] = by_field.get(field, 0) + 1
-        assert by_field == {"biology": 2, "psychology": 2}
+        # target 4 gives a quota of 1. A field does not take the slots another field cannot fill.
+        assert by_field == {"biology": 1, "psychology": 1}
     finally:
         session.close()
     client.app.state.settings.discovery_rate = 1
@@ -1302,6 +1303,77 @@ def test_question_pool_tops_up_a_field_below_quota(client, caplog):
             )
             is None
         )
+    finally:
+        session.close()
+
+
+def test_promoted_paper_does_not_keep_a_stale_corpus_field(client):
+    from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    abstract = (
+        "We report the count after the records were linked. "
+        "The gap is larger in the second year than in the first. "
+        "The same pattern appears when the late reports are left out."
+    )
+    session = client.app.state.Session()
+    try:
+        covid = CorpusPaper(
+            id=new_id(),
+            doi="10.9/covid-excess",
+            title="Beyond death counts: COVID-19 excess mortality",
+            year=2021,
+            field="math",
+            source="europepmc",
+            source_url="https://example.test/covid",
+            abstract_text=abstract,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        culture = CorpusPaper(
+            id=new_id(),
+            doi="10.9/cyano",
+            title="Cyanobacterium-Penicillium co-flocculation",
+            year=2021,
+            field="engineering",
+            source="europepmc",
+            source_url="https://example.test/cyano",
+            abstract_text=abstract,
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all([covid, culture])
+        session.commit()
+        covid_paper = _paper_from_abstract(session, covid, abstract)
+        culture_paper = _paper_from_abstract(session, culture, abstract)
+        assert covid_paper.field == "medicine"
+        assert covid.field == "medicine"
+        assert culture_paper.field == "biology"
+        assert culture.field == "biology"
+    finally:
+        session.close()
+
+
+def test_a_field_already_at_quota_does_not_grow(client):
+    from publicpapers.discovery import ensure_question_item, refill_question_pool
+    from publicpapers.models import Paper
+
+    prose = "Results. " + ("The treated group improved after adjustment for age and site. " * 8)
+    for index in range(6):
+        add_paper(client, doi=f"10.9/over-med-{index}", field="medicine", texts=[("statistic", prose)])
+    session = client.app.state.Session()
+    try:
+        first = session.scalar(select(Paper).where(Paper.doi == "10.9/over-med-0"))
+        ensure_question_item(session, first, prose)
+        session.commit()
+        added = refill_question_pool(session, target=40)
+        session.commit()
+        # Quota is 40 // 10 = 4. One unit already exists, so three more, not five.
+        assert added == 3
+        assert refill_question_pool(session, target=40) == 0
     finally:
         session.close()
 

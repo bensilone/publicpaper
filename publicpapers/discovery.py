@@ -84,6 +84,12 @@ _PREFER = re.compile(
     r"\b(abstract|introduction|results|discussion|limitations|future work|conclusions?)\b",
     re.I,
 )
+_SECTION_LABEL = re.compile(
+    r"^(?:(?:highlights?|key points?|introduction|background|results|discussion|"
+    r"conclusions?|methods|materials and methods|abstract)\b[:.\s]+(?=(?-i:[A-Z]))|"
+    r"what are the main findings\??\s+)",
+    re.I,
+)
 _LATEX = re.compile(r"\\[A-Za-z]+|\$[^$]+\$")
 _PROSE_FUNCTION = frozenset(
     "the a an of and in to for with from by on is are was were has have had be been "
@@ -181,6 +187,16 @@ def _package_dominated(text: str) -> bool:
         return False
     hits = sum(1 for token in tokens if token.casefold() in _PACKAGES)
     return hits / len(tokens) >= 0.4
+
+
+def strip_section_heading(text: str) -> str:
+    """Drop a leading section label. A second call changes nothing."""
+    prose = (text or "").strip()
+    previous = None
+    while prose and prose != previous:
+        previous = prose
+        prose = _SECTION_LABEL.sub("", prose, count=1).strip()
+    return prose
 
 
 def snap_to_sentences(text: str) -> str:
@@ -407,7 +423,7 @@ def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
     if not pool:
         return None
     _flag, best = max(pool, key=lambda row: _passage_score(row[1], preferred=row[0]))
-    snapped = snap_to_sentences(best)
+    snapped = strip_section_heading(snap_to_sentences(best))
     if snapped and passage_is_acceptable(snapped):
         return snapped
     return None
@@ -1035,8 +1051,10 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
                     retain_bytes=bool(row.redistributable),
                     record_code=False,
                 )
-                if row.field:
-                    paper.field = row.field
+                chosen = _promoted_field(row, abstract)
+                paper.field = chosen
+                if chosen and row.field != chosen:
+                    row.field = chosen
                 if abstract and not paper.abstract_text:
                     paper.abstract_text = abstract
                 _copy_topic(paper, row)
@@ -1077,6 +1095,16 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
     return None
 
 
+def _promoted_field(row, abstract: str) -> str:
+    """Field for a new paper. Title and abstract outrank a stale corpus label."""
+    from publicpapers.fields import field_from_text
+
+    guessed = field_from_text(f"{row.title or ''} {abstract or ''}")
+    if guessed:
+        return guessed
+    return row.field or "other"
+
+
 def _paper_from_abstract(session: Session, row, abstract: str) -> Paper | None:
     from publicpapers.corpus.materialize import _copy_topic
 
@@ -1087,7 +1115,7 @@ def _paper_from_abstract(session: Session, row, abstract: str) -> Paper | None:
         title=(row.title or "")[:2000],
         authors=[],
         year=row.year,
-        field=row.field or "other",
+        field=_promoted_field(row, abstract),
         license=row.license,
         source=row.source or "pmc_oa",
         public=True,
@@ -1103,6 +1131,8 @@ def _paper_from_abstract(session: Session, row, abstract: str) -> Paper | None:
             session.add(paper)
             session.flush()
             _copy_topic(paper, row)
+            if paper.field and row.field != paper.field:
+                row.field = paper.field
             row.paper_id = paper.id
             row.updated_at = _now()
             session.flush()
@@ -1126,10 +1156,10 @@ def refill_question_pool(
 ) -> int:
     """Open one question unit per paper, up to `target`, topped up by field.
 
-    Each field aims at `target // N` open units. Only a field below that quota
-    is filled first. Slots a field cannot use are handed round-robin to fields
-    that still have a candidate. A second run adds nothing once every field is
-    at quota and no leftover slot remains, or no further passage is usable.
+    Each field aims at `target // N` open units and does not go past that.
+    A field that already has its share, including one filled before the quota
+    existed, gets nothing more. A second run adds nothing once every field
+    that still has a candidate is at quota.
     On Postgres a concurrent run does not wait and does not write.
 
     Candidates are public papers with stored full text, an abstract of three
@@ -1167,7 +1197,11 @@ def refill_question_pool(
             if open_now.get(field, 0) >= quota or sum(open_now.values()) >= target:
                 continue
             for row in _corpus_supply_rows(session, field, probe, max(promote_per_field * 4, promote_per_field)):
-                if promoted_by[field] >= promote_per_field or sum(open_now.values()) >= target:
+                if (
+                    promoted_by[field] >= promote_per_field
+                    or open_now.get(field, 0) >= quota
+                    or sum(open_now.values()) >= target
+                ):
                     break
                 abstract = cap_abstract(row.abstract_text)
                 if abstract_sentence_count(abstract) < 3 and not row.xml_key:
@@ -1260,7 +1294,6 @@ def refill_question_pool(
                     break
 
     _fill(True)
-    _fill(False)
     after = _open_question_counts(session)
     _log_question_pool(before, after, added_by, promoted_by, usable_by)
     return sum(added_by.values())

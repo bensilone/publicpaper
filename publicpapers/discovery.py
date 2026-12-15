@@ -408,9 +408,9 @@ def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
         return None
     _flag, best = max(pool, key=lambda row: _passage_score(row[1], preferred=row[0]))
     snapped = snap_to_sentences(best)
-    if not snapped or not passage_is_acceptable(snapped):
-        return best if passage_is_acceptable(best) else None
-    return snapped
+    if snapped and passage_is_acceptable(snapped):
+        return snapped
+    return None
 
 
 def passage_from_item(text: str) -> str:
@@ -840,7 +840,13 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
             .where(
                 Item.retired_at.is_(None),
                 Item.kind.in_(("question_extraction", "code_consistency")),
-                or_(Item.text.contains("â"), Item.text.contains("Î")),
+                or_(
+                    Item.text.contains("â€"),
+                    Item.text.contains("â€™"),
+                    Item.text.contains("Ã"),
+                    Item.text.contains("Î³"),
+                    Item.text.contains("\ufffd"),
+                ),
             )
             .limit(limit)
         )

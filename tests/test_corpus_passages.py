@@ -117,11 +117,14 @@ def test_captions_preamble_and_claims():
     assert select_question_passage([("statistic", preamble)]) is None
     from publicpapers.discovery import snap_to_sentences
 
-    snapped = snap_to_sentences(
-        "improved after adjustment. The treated group improved after adjustment for age and site."
+    fragment = "improved after adjustment. " + (
+        "The treated group improved after adjustment for age and site. " * 6
     )
-    assert snapped.startswith("The treated")
-    assert snapped.endswith(".")
+    chosen = select_question_passage([("statistic", "Results. " + fragment)])
+    assert chosen is not None
+    assert not chosen[0].islower()
+    assert chosen.endswith(".")
+    assert not chosen.lower().startswith("improved after")
 
 
 def test_mojibake_is_repaired_and_item_status_is_public(client):
@@ -131,6 +134,21 @@ def test_mojibake_is_repaired_and_item_status_is_public(client):
     assert "â" not in repair_text("W&Bâ€™s")
     assert repair_text("Î³") == "γ"
     assert repair_text(repair_text("childrenâ€™s")) == repair_text("childrenâ€™s")
+    add_paper(
+        client,
+        doi="10.9/chateau",
+        field="biology",
+        texts=[("question_extraction", "Passage: The château housed 12 samples after the move.")],
+    )
+    session = client.app.state.Session()
+    try:
+        from publicpapers.discovery import repair_garbled_units
+
+        repaired, retired = repair_garbled_units(session)
+        assert repaired == 0
+        assert retired == 0
+    finally:
+        session.close()
     item_id = add_paper(
         client,
         doi="10.9/status-item",

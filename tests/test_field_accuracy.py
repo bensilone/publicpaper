@@ -473,3 +473,358 @@ def test_refresh_asks_for_misfiles_and_skips_stored_top3(client):
         assert len(dois) <= 2000
     finally:
         session.close()
+
+
+def test_parent_field_beats_a_biological_subfield_name():
+    cases = [
+        (
+            "Depressive symptoms and risk for malnutrition among hospitalized elderly people",
+            "Medicine",
+            "Physiology",
+            "medicine",
+        ),
+        (
+            "Mediterranean Diet, In-Hospital Exercise, and the Incidence of Hospital-Acquired Disability in Old Patients",
+            "Medicine",
+            "Physiology",
+            "medicine",
+        ),
+        (
+            "Protocol for assessment of pain biomarkers in orthopaedic patients undergoing total knee arthroplasty",
+            "Medicine",
+            "Surgery",
+            "medicine",
+        ),
+        (
+            "MRI-based volumetric measurement of salivary glands in type 2 diabetes",
+            "Medicine",
+            "Radiology",
+            "medicine",
+        ),
+        (
+            "Case Report: Spinal muscular atrophy with IgA nephropathy",
+            "Medicine",
+            "Genetics (clinical)",
+            "medicine",
+        ),
+        (
+            "Investigation into the Mechanical Properties of Swimming-Goggle Gaskets",
+            "Engineering",
+            "Biomedical Engineering",
+            "engineering",
+        ),
+        (
+            "An Upper Limb Muscle Fatigue Detection Approach Based on Interface Pressure",
+            "Engineering",
+            "Biomedical Engineering",
+            "engineering",
+        ),
+        (
+            "Impact of ball weight on elbow kinetics and kinematics in team handball",
+            "Engineering",
+            "Biomedical Engineering",
+            "engineering",
+        ),
+        (
+            "Toward continuous monitoring systems: on-chip sensors in organ-on-a-chip",
+            "Engineering",
+            "Biomedical Engineering",
+            "engineering",
+        ),
+        (
+            "Transient X-ray Absorption Signatures of Photodissociation Pathways",
+            "Physics and Astronomy",
+            "Radiation",
+            "physics",
+        ),
+        (
+            "AI-EXAFS: Physics-Informed Prediction of EXAFS",
+            "Physics and Astronomy",
+            "Instrumentation",
+            "physics",
+        ),
+        (
+            "Big five personality, anxiety sensitivity, and Turkish L2 speaking anxiety",
+            "Arts and Humanities",
+            "Language and Linguistics",
+            "psychology",
+        ),
+    ]
+    for title, field, subfield, expected in cases:
+        topic = _topic("Life Sciences", field, subfield, subfield, score=0.98)
+        assert _propose(title, topic, current=expected if expected != "psychology" else "other") == expected, title
+    assert (
+        field_from_openalex(
+            _work(_topic("Physical Sciences", "Mathematics", "Statistics and Probability", "Sampling", score=0.9))
+        )
+        == "math"
+    )
+    assert (
+        field_from_openalex(
+            _work(
+                _topic("Physical Sciences", "Mathematics", "Statistics and Probability", "Sampling", score=0.9),
+                _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.4),
+            )
+        )
+        == "medicine"
+    )
+    assert (
+        field_from_openalex(
+            _work(
+                _topic(
+                    "Life Sciences",
+                    "Biochemistry, Genetics and Molecular Biology",
+                    "Biomedical Engineering",
+                    "Scaffolds",
+                    score=0.8,
+                )
+            )
+        )
+        == "biology"
+    )
+
+
+def test_a_primary_topic_does_not_leave_its_parent_field(client):
+    from publicpapers.jobs.papers import _refresh_dois, reclassify_stored
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    session = client.app.state.Session()
+    try:
+        physiology = CorpusPaper(
+            id=new_id(),
+            doi="10.9/physiology",
+            title="Depressive symptoms and risk for malnutrition among hospitalized elderly people",
+            year=2020,
+            field="medicine",
+            field_source="openalex",
+            topic_field_id="27",
+            topic_field="Medicine",
+            topic_subfield="Physiology",
+            source="europepmc",
+            source_url="https://example.test/physiology",
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        gasket = CorpusPaper(
+            id=new_id(),
+            doi="10.9/gasket",
+            title="Investigation into the Mechanical Properties of Swimming-Goggle Gaskets",
+            year=2020,
+            field="engineering",
+            field_source="openalex",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topic_subfield="Biomedical Engineering",
+            source="europepmc",
+            source_url="https://example.test/gasket",
+            sample_key=2,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        anxiety = CorpusPaper(
+            id=new_id(),
+            doi="10.9/l2-anxiety",
+            title="Big five personality, anxiety sensitivity, and Turkish L2 speaking anxiety",
+            year=2020,
+            field="other",
+            field_source="openalex",
+            topic_field_id="12",
+            topic_field="Arts and Humanities",
+            topic_subfield="Language and Linguistics",
+            source="europepmc",
+            source_url="https://example.test/anxiety",
+            sample_key=3,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        session.add_all([physiology, gasket, anxiety])
+        session.commit()
+        assert reclassify_stored(session, {}) == 0
+        session.commit()
+        session.expire_all()
+        assert session.get(CorpusPaper, physiology.id).field == "medicine"
+        assert session.get(CorpusPaper, gasket.id).field == "engineering"
+        assert session.get(CorpusPaper, anxiety.id).field == "other"
+        assert reclassify_stored(session, {}) == 0
+        seen: set[str] = set()
+        dois = _refresh_dois(session, 2000, seen)
+        assert "10.9/physiology" not in dois
+        assert "10.9/gasket" not in dois
+        assert "10.9/l2-anxiety" in dois
+    finally:
+        session.close()
+
+
+def _corpus(doi, title, field, field_id, topic_field, subfield, *, journal=""):
+    from publicpapers.models import CorpusPaper
+    from publicpapers.service import new_id, utcnow
+
+    return CorpusPaper(
+        id=new_id(),
+        doi=doi,
+        title=title,
+        journal=journal,
+        year=2020,
+        field=field,
+        field_source="openalex",
+        topic_field_id=field_id,
+        topic_field=topic_field,
+        topic_subfield=subfield,
+        source="europepmc",
+        source_url=f"https://example.test/{doi}",
+        sample_key=1,
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+
+
+def test_a_primary_does_not_move_into_other_math_or_physics(client):
+    from publicpapers.jobs.papers import _refresh_dois, reclassify_stored
+    from publicpapers.models import CorpusPaper
+
+    session = client.app.state.Session()
+    try:
+        held = [
+            _corpus(
+                "10.1128/aem.01960-25",
+                "microbial biogeography in the Kuroshio-Oyashio",
+                "biology",
+                "23",
+                "Environmental Science",
+                "Ecology",
+            ),
+            _corpus(
+                "10.3389/fmicb.2025.1735708",
+                "intestinal and environmental microbiota of the snapping shrimp",
+                "biology",
+                "23",
+                "Environmental Science",
+                "Pollution",
+            ),
+            _corpus(
+                "10.3390/ani16020203",
+                "Skin Coloration Changes and Thermoregulation in Anolis carolinensis",
+                "biology",
+                "19",
+                "Earth and Planetary Sciences",
+                "Oceanography",
+            ),
+            _corpus(
+                "10.3390/insects17010003",
+                "Fermentation and Immobilization of Insect-Derived Deltamethrin-Degrading Strain, Microbacterium sp.",
+                "chemistry",
+                "23",
+                "Environmental Science",
+                "Pollution",
+            ),
+            _corpus(
+                "10.3390/biom16010157",
+                "Scavenging for Hydroxybenzoic Acids in Cupriavidus necator",
+                "biology",
+                "23",
+                "Environmental Science",
+                "Pollution",
+            ),
+            _corpus(
+                "10.1038/s44271-025-00374-8",
+                "Misspecified models create the appearance of adaptive control during value-based choice",
+                "biology",
+                "18",
+                "Decision Sciences",
+                "Statistics, Probability and Uncertainty",
+            ),
+            _corpus(
+                "10.1038/s41698-025-01241-9",
+                "cold atmospheric plasma in a 3D tumor-stroma-endothelial model",
+                "biology",
+                "31",
+                "Physics and Astronomy",
+                "Atomic and Molecular Physics, and Optics",
+            ),
+            _corpus(
+                "10.9/stats-medicine",
+                "A clinical cohort of hospitalized patients",
+                "medicine",
+                "26",
+                "Mathematics",
+                "Statistics and Probability",
+            ),
+            _corpus(
+                "10.9/radiation-medicine",
+                "Radiotherapy dose in hospitalized patients",
+                "medicine",
+                "31",
+                "Physics and Astronomy",
+                "Radiation",
+            ),
+            _corpus(
+                "10.9/optics-biology",
+                "Atomic spectroscopy of a bacterial pigment",
+                "biology",
+                "31",
+                "Physics and Astronomy",
+                "Atomic and Molecular Physics, and Optics",
+            ),
+            _corpus(
+                "10.1038/s41467-025-67515-9",
+                "Multi-layered transcriptional control of glycogen metabolism coordinates thermogenic remodeling",
+                "biology",
+                "27",
+                "Medicine",
+                "Physiology (medical)",
+                journal="Nature Communications",
+            ),
+            _corpus(
+                "10.3390/ijms27020982",
+                "Urinary Volatilomic Signatures for Non-Invasive Detection of Lung Cancer: HS-SPME/GC-MS",
+                "biology",
+                "22",
+                "Engineering",
+                "Biomedical Engineering",
+                journal="International Journal of Molecular Sciences",
+            ),
+        ]
+        moves = [
+            _corpus(
+                "10.9/ranula",
+                "Plunging ranula in a hospitalized patient",
+                "biology",
+                "27",
+                "Medicine",
+                "Surgery",
+            ),
+            _corpus(
+                "10.9/scaffold",
+                "A 3D-printed hydroxyapatite scaffold",
+                "biology",
+                "22",
+                "Engineering",
+                "Biomedical Engineering",
+            ),
+        ]
+        session.add_all(held + moves)
+        session.commit()
+        assert reclassify_stored(session, {}) == len(moves)
+        session.commit()
+        session.expire_all()
+        for row in held:
+            assert session.get(CorpusPaper, row.id).field == row.field, row.doi
+        assert session.get(CorpusPaper, moves[0].id).field == "medicine"
+        assert session.get(CorpusPaper, moves[1].id).field == "engineering"
+        assert reclassify_stored(session, {}) == 0
+        dois = _refresh_dois(session, 2000, set())
+        for doi in (
+            "10.1128/aem.01960-25",
+            "10.9/stats-medicine",
+            "10.9/radiation-medicine",
+            "10.9/optics-biology",
+            "10.1038/s41467-025-67515-9",
+            "10.3390/ijms27020982",
+        ):
+            assert doi in dois, doi
+        assert "10.9/ranula" not in dois
+        assert "10.9/scaffold" not in dois
+    finally:
+        session.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -268,6 +269,23 @@ def _take_disagreements(session, model, dois: list[str], seen: set[str], cap: in
                 hit = keyword_field(" ".join(part for part in (row.title or "", getattr(row, "abstract_text", "") or "") if part))
                 if not hit or hit == (row.field or ""):
                     continue
+            elif kind == "top3":
+                parent = _field_from_topic_id(row.topic_field_id)
+                stored = row.field or ""
+                # A method or earth primary must not be resolved offline.
+                if parent in {"other", "math", "physics"} and stored in _OFFLINE_PARENTS and stored != parent:
+                    pass
+                elif (
+                    stored == "biology"
+                    and parent in _OFFLINE_PARENTS
+                    and parent != "biology"
+                    and _basic_science(row, None, row.title or "")
+                ):
+                    pass
+                else:
+                    detailed = _mapping_field(row)
+                    if not parent or not detailed or detailed == parent or stored != parent:
+                        continue
             else:
                 mapped = _mapping_field(row)
                 if not mapped or mapped == (row.field or ""):
@@ -296,7 +314,7 @@ def _refresh_dois(session, cap: int, seen: set[str]) -> list[str]:
         dois.extend(_rows_missing_topic(session, CorpusPaper, cap - len(dois), seen))
     if len(dois) < cap:
         dois.extend(_rows_missing_topic(session, Paper, cap - len(dois), seen))
-    for kind in ("keyword", "mapping"):
+    for kind in ("keyword", "mapping", "top3"):
         if len(dois) >= cap:
             break
         _take_disagreements(session, CorpusPaper, dois, seen, cap, kind=kind)
@@ -704,6 +722,80 @@ def _apply_override(row, paper, locked: str, moves, doi: str) -> int:
     return 1 if changed else 0
 
 
+def _primary_only(row, paper) -> bool:
+    """True when the only stored topic is the primary, with no top-3 list."""
+    saw = False
+    for item in (row, paper):
+        if item is None:
+            continue
+        if _has_topics_json(item):
+            return False
+        if work_from_row(item):
+            saw = True
+    return saw
+
+
+# A single stored primary may move only onto one of these parent-id fields.
+_OFFLINE_PARENTS = frozenset(
+    {
+        "medicine",
+        "biology",
+        "chemistry",
+        "engineering",
+        "computer_science",
+        "psychology",
+        "social_science",
+    }
+)
+_BASIC_SCIENCE = re.compile(
+    r"\btranscriptional\b|\bglycogen metabolism\b|\bthermogenic\b|"
+    r"\bvolatilom|\bgc-ms\b|\bhs-spme\b|"
+    r"nature communications|international journal of molecular sciences",
+    re.I,
+)
+
+
+def _stored_fields(row, paper) -> list[str]:
+    stored = []
+    if row is not None:
+        stored.append(row.field or "")
+    if paper is not None:
+        stored.append(paper.field or "")
+    return stored
+
+
+def _basic_science(row, paper, title: str) -> bool:
+    parts = [title or ""]
+    for item in (row, paper):
+        if item is None:
+            continue
+        parts.append(getattr(item, "journal", "") or "")
+        parts.append(getattr(item, "title", "") or "")
+    return _BASIC_SCIENCE.search(" ".join(parts)) is not None
+
+
+def _primary_destination(row, paper, title: str, proposed: str | None) -> str | None:
+    """Field to write, or None when the row should stay as stored.
+
+    A work with top-3 topics uses the full decision. A primary-only row may
+    move only to its parent-id field, and only when that field is a concrete
+    discipline. other, math, and physics wait for a top-3 fetch, as does any
+    third field. A basic-science biology row also waits instead of taking a
+    health or engineering parent.
+    """
+    if not _primary_only(row, paper):
+        return proposed
+    parent = _authoritative_field(row, paper)
+    if parent not in _OFFLINE_PARENTS:
+        return None
+    stored = _stored_fields(row, paper)
+    if not stored or all(field == parent for field in stored):
+        return None
+    if "biology" in stored and _basic_science(row, paper, title):
+        return None
+    return parent
+
+
 def reclassify_stored(
     session,
     works_by_doi: dict[str, dict] | None = None,
@@ -752,7 +844,13 @@ def reclassify_stored(
                 abstract=abstract,
                 current=current,
             )
-            mapped = decision.get("field")
+            mapped = _primary_destination(row, paper, title, decision.get("field"))
+            if _primary_only(row, paper) and not mapped:
+                _mark_openalex(row)
+                _mark_openalex(paper)
+                if doi:
+                    openalex_dois.add(doi)
+                continue
             if mapped:
                 agreed = (row.field or "") == mapped and row.field_source == _OPENALEX_SOURCE
                 if paper is not None:
@@ -852,7 +950,10 @@ def reclassify_stored(
                 abstract=paper.abstract_text or "",
                 current=paper.field or "",
             )
-            mapped = decision.get("field")
+            mapped = _primary_destination(None, paper, paper.title or "", decision.get("field"))
+            if _primary_only(None, paper) and not mapped:
+                _mark_openalex(paper)
+                continue
             if mapped:
                 if (paper.field or "") != mapped or paper.field_source != _OPENALEX_SOURCE:
                     changed += _assign_openalex(session, None, paper, mapped, moves, doi)

@@ -87,7 +87,7 @@ def test_method_topics_yield_to_the_discipline_topic():
     ) == "physics"
     assert field_from_openalex(
         _work(_topic("Physical Sciences", "Mathematics", "Statistics and Probability", "A pure sampling method"))
-    ) == "other"
+    ) == "math"
     assert field_from_openalex(
         _work(
             _topic("Health Sciences", "Medicine", "Surgery", "Clinical trial"),

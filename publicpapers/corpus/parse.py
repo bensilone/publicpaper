@@ -13,8 +13,8 @@ from collections.abc import Iterator
 
 from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid
 from publicpapers.corpus.license import classify_license, stricter
-from publicpapers.corpus.records import CorpusDraft
-from publicpapers.fields import field_from_text
+from publicpapers.corpus.records import CorpusDraft, cap_abstract
+from publicpapers.fields import field_from_arxiv_metadata, field_from_text
 from publicpapers.intake.jats import local, parse_jats
 
 _TABLE = re.compile(br"<(?:[\w.-]+:)?table(?:-wrap)?(?:\s|/?>)", re.I)
@@ -301,7 +301,11 @@ def draft_from_xml(
     pmid_match = _PMID.search(xml)
     subject = ", ".join(parsed.subjects[:8])[:500] or None
     blob = " ".join(part for part in (parsed.title, journal_text or "", subject or "") if part)
-    field = field_from_text(blob) or default_field
+    if source == "arxiv":
+        # Category codes live in the subject line. Titles and URLs are not read.
+        field = field_from_arxiv_metadata(subject) or default_field
+    else:
+        field = field_from_text(blob) or default_field
     manifest = supplementary_files(xml)
     return CorpusDraft(
         pmcid=clean_pmcid(pmcid or parsed.pmcid),
@@ -325,6 +329,7 @@ def draft_from_xml(
         has_statistics=has_statistics,
         n_refs=n_refs,
         retracted=retracted,
+        abstract=(cap_abstract(parsed.abstract) if parsed.abstract else None),
     )
 
 
@@ -435,6 +440,7 @@ def draft_from_biorxiv(record: dict, *, server: str) -> CorpusDraft | None:
         has_statistics=False,
         n_refs=0,
         retracted=False,
+        abstract=cap_abstract(str(record.get("abstract") or "")),
     )
 
 

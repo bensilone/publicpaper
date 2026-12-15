@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from publicpapers.corpus.records import cap_abstract
 from publicpapers.fields import field_from_openalex, field_from_text, topic_ids_from_work
 from publicpapers.intake.fetch import NotOpenAccess
 from publicpapers.intake.jats import parse_jats
@@ -34,6 +35,7 @@ def ingest_xml(
     openalex: dict | None = None,
     source: str = "pmc_oa",
     retain_bytes: bool = True,
+    record_code: bool = True,
 ) -> Paper:
     parsed = parse_jats(xml)
     if parsed.closed:
@@ -48,7 +50,8 @@ def ingest_xml(
         existing = session.scalar(select(Paper).where(Paper.doi == doi))
     if existing is not None:
         if existing.content_hash == digest:
-            _record_code_links(session, existing, xml)
+            if record_code:
+                _record_code_links(session, existing, xml)
             return existing
         raise VersionFixed()
     topic = topic_ids_from_work(openalex if isinstance(openalex, dict) else None)
@@ -78,6 +81,7 @@ def ingest_xml(
         topic_field=topic["topic_field"],
         topic_subfield=topic["topic_subfield"],
         byte_size=len(xml),
+        abstract_text=cap_abstract(parsed.abstract),
         created_at=datetime.now(timezone.utc),
     )
     session.add(paper)
@@ -99,7 +103,8 @@ def ingest_xml(
             )
         )
     session.flush()
-    _record_code_links(session, paper, xml)
+    if record_code:
+        _record_code_links(session, paper, xml)
     return paper
 
 

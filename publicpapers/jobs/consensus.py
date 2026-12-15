@@ -1,8 +1,8 @@
 """Recompute confirmed labels. Incremental unless --full is passed.
 
-The job does not scan corpus_papers. Schema setup skips corpus indexes so a
-corpus backfill is not locked. Open metadata suggestions are resolved here,
-and that step reads corpus_papers only by paper id when a suggestion applies.
+Schema setup skips corpus indexes so a corpus backfill is not locked.
+Question supply may read stored corpus abstracts and stored XML. It does not
+fetch a new URL. Open metadata suggestions are resolved here.
 """
 
 from __future__ import annotations
@@ -120,12 +120,25 @@ def run_consensus(
     resolved = resolve_open_suggestions(session, settings)
     session.commit()
     from publicpapers.checks.code_links import recheck_code_links
-    from publicpapers.discovery import refill_question_pool
+    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool
 
     recheck_code_links(session)
     try:
+        copied = backfill_paper_abstracts(session)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        log.warning("question_pool abstract backfill skipped: %s", type(exc).__name__)
+        copied = 0
+    log.info("question_pool abstracts_copied=%s", copied)
+    try:
         with session.begin_nested():
-            added = refill_question_pool(session, storage=storage)
+            added = refill_question_pool(
+                session,
+                storage=storage,
+                settings=settings,
+                promote_per_field=settings.question_promote_per_field,
+            )
     except Exception as exc:
         log.warning("question_pool skipped: %s", type(exc).__name__)
         added = 0

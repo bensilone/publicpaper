@@ -146,6 +146,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "metadata_suggestions", "evidence_ref", "TEXT", "TEXT")
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
+    _add_nullable_text(engine, "papers", "abstract_text")
+    _add_nullable_text(engine, "corpus_papers", "abstract_text")
     _add_column(engine, "code_links", "checked_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "code_links", "check_attempts", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
     _backfill_submission_touches(engine)
@@ -444,6 +446,36 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             if not corpus_indexes and "corpus_papers" in statement:
                 continue
             conn.execute(text(statement))
+
+
+def _add_nullable_text(engine, table: str, column: str) -> None:
+    """Add a nullable text column. On Postgres 16 this is a metadata-only change.
+
+    ADD COLUMN IF NOT EXISTS with no default does not rewrite the table.
+    A short lock timeout is retried so boot does not wait behind a backfill.
+    """
+    import time
+
+    if engine.dialect.name == "postgresql":
+        statement = f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" TEXT'
+        for attempt in range(3):
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '500ms'"))
+                    conn.execute(text(statement))
+                return
+            except Exception as exc:
+                logger.warning(
+                    "add column %s.%s deferred: %s",
+                    table,
+                    column,
+                    type(exc).__name__,
+                )
+                if attempt == 2:
+                    return
+                time.sleep(0.2 * (attempt + 1))
+        return
+    _add_column(engine, table, column, "TEXT", "TEXT")
 
 
 def _add_column(engine, table: str, column: str, postgres_type: str, other_type: str) -> None:

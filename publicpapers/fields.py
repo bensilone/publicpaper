@@ -144,7 +144,8 @@ def field_from_text(blob: str) -> str | None:
     """Life, health, and social wording. Title words never assign math or physics.
 
     "math anxiety" and "statistics" are not mathematics. A paper is math or
-    physics only when field_from_openalex sees that primary topic.
+    physics only when field_from_openalex sees that primary topic. An arXiv
+    category is classified by field_from_arxiv_metadata, not by this scan.
     """
     text = blob.casefold()
     if "biograph" in text:
@@ -167,6 +168,66 @@ def field_from_text(blob: str) -> str | None:
     for field in _FIELD_RANK:
         if field in hits:
             return field
+    return None
+
+
+# Official arXiv archive codes. A hostname such as cs.ut.ee or math.ox.ac.uk
+# is not in this set. Free text and URLs are not scanned.
+_CS_CODES = (
+    "ai ar cc ce cg cl cr cv cy db dc dl dm ds et fl gl gr gt hc ir it lg lo "
+    "ma mm ms na ne ni oh os pf pl ro sc sd se si sy"
+).split()
+_MATH_CODES = (
+    "ac ag ap at ca co ct cv dg ds fa gm gn gr gt ho it kt lo mg na nt oa oc "
+    "pr qa ra rt sg sp st"
+).split()
+_PHYSICS_DOT = (
+    "acc-ph app-ph ao-ph atm-clus atom-ph bio-ph chem-ph class-ph comp-ph data-an "
+    "ed-ph flu-dyn gen-ph geo-ph hist-ph ins-det med-ph optics plasm-ph pop-ph "
+    "soc-ph space-ph"
+).split()
+_COND_MAT = (
+    "dis-nn mes-hall mtrl-sci other quant-gas soft stat-mech str-el supr-con"
+).split()
+_ASTRO = ("co ep ga he im sr").split()
+_QBIO = ("bm cb gn mn nc ot pe qm sc to").split()
+_STAT = ("ap co me ml ot th").split()
+_ARXIV_FIELDS = {
+    **{f"cs.{code}": "computer_science" for code in _CS_CODES},
+    **{f"math.{code}": "math" for code in _MATH_CODES},
+    **{f"physics.{code}": "physics" for code in _PHYSICS_DOT},
+    **{f"cond-mat.{code}": "physics" for code in _COND_MAT},
+    **{f"astro-ph.{code}": "physics" for code in _ASTRO},
+    **{f"q-bio.{code}": "biology" for code in _QBIO},
+    **{f"stat.{code}": "other" for code in _STAT},
+    "astro-ph": "physics",
+    "cond-mat": "physics",
+    "hep-ex": "physics",
+    "hep-lat": "physics",
+    "hep-ph": "physics",
+    "hep-th": "physics",
+    "gr-qc": "physics",
+    "quant-ph": "physics",
+    "nucl-ex": "physics",
+    "nucl-th": "physics",
+    "nlin": "physics",
+    "q-bio": "biology",
+}
+_ARXIV_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)+")
+
+
+def field_from_arxiv_metadata(*parts: str | None) -> str | None:
+    """Map an arXiv category field. Titles, URLs, and other free text are not read.
+
+    Pass the category or subject string from the arXiv record only.
+    """
+    for part in parts:
+        if not part:
+            continue
+        for token in _ARXIV_TOKEN.findall(part):
+            field = _ARXIV_FIELDS.get(token.casefold())
+            if field:
+                return field
     return None
 
 

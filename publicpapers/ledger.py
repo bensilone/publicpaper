@@ -236,6 +236,30 @@ def contribution_is_public(session: Session, row: Contribution) -> bool:
     return False
 
 
+def discovery_contribution_count(session: Session, contributor_id: str) -> int:
+    """How many discovery-side submissions this account has made.
+
+    The number is not private content. /api/me and the public profile use it.
+    """
+    from sqlalchemy import func
+
+    from publicpapers.discovery import DISCOVERY_KINDS
+    from publicpapers.models import Submission
+
+    return int(
+        session.scalar(
+            select(func.count())
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .where(
+                Submission.contributor_id == contributor_id,
+                Item.kind.in_(DISCOVERY_KINDS),
+            )
+        )
+        or 0
+    )
+
+
 def public_profile(session: Session, contributor_id: str) -> dict:
     rows = list(
         session.scalars(
@@ -291,16 +315,9 @@ def public_profile(session: Session, contributor_id: str) -> dict:
                         "label": item.confirmed_label,
                     }
                 )
-    discovery_roles = {
-        "raised_question",
-        "proposed_lead",
-        "reproduced",
-        "extended",
-        "challenged",
-    }
     return {
         "counts": counts,
         "findings": findings,
         "checks": checks,
-        "discovery_contributions": sum(counts[role] for role in discovery_roles),
+        "discovery_contributions": discovery_contribution_count(session, contributor_id),
     }

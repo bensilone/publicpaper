@@ -94,7 +94,8 @@ Unknown years match either preference.
 kinds lists check kinds only: statistic, table, reference, code_consistency,
 metadata_check. An empty list, "kinds": [], means every check kind.
 question_extraction, discovery, and reproduction are not preferences.
-Sending one of them is an error. The share is about 30% when discovery work is available (discovery_rate
+Sending one of them is an error. A list such as "kinds": ["code_consistency"]
+still includes discovery work. Every account does some discovery. The share is about 30% when discovery work is available (discovery_rate
 0.30). When none is available, the assignment falls back to check work. You cannot turn the share
 off. When several check kinds are available, the server picks a kind at
 random and then an item of that kind. A reference-heavy pool does not

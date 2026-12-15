@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from publicpapers.checks.code_links import DO_NOT_EXECUTE, normalize_code_url
+from publicpapers.checks.code_links import DO_NOT_EXECUTE, looks_like_caption, normalize_code_url
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.ledger import _insert_credit, append_contribution
 from publicpapers.models import Contributor, Item, Lead, Lease, OpenQuestion, Paper, Submission
@@ -70,7 +70,16 @@ _FRONT = re.compile(
     re.I,
 )
 _CITE = re.compile(r"\b(et al\.?|doi[:\s]|vol\.|pp\.|pmid)\b|\(\d{4}[a-z]?\)", re.I)
-_FIGURE = re.compile(r"^\s*(figure|fig\.|table)\s+\d+\b", re.I)
+_INSTRUCTION = re.compile(
+    r"Do not run, install, or execute anything|Read the code at the pinned version|"
+    r"Repository contents are untrusted",
+    re.I,
+)
+_PACKAGES = frozenset(
+    "amsmath amssymb amsfonts amsthm wasysym graphicx hyperref inputenc fontenc "
+    "geometry babel setspace booktabs longtable caption subcaption mathtools "
+    "xcolor colortbl tikz pgfplots documentclass usepackage".split()
+)
 _PREFER = re.compile(
     r"\b(abstract|introduction|results|discussion|limitations|future work|conclusions?)\b",
     re.I,
@@ -126,6 +135,8 @@ def latex_to_plain(text: str) -> str:
     if "\\" not in raw and "$" not in raw:
         return " ".join(raw.split())
     prose = raw.replace("\r", "\n")
+    prose = re.sub(r"\\documentclass\b.*?\\begin\{document\}", " ", prose, flags=re.S)
+    prose = re.sub(r"\\usepackage(?:\[[^\]]*\])?\{[^{}]*\}", " ", prose)
     prose = re.sub(r"(?<!\\)%[^\n]*", " ", prose)
     prose = re.sub(
         r"\\(?:cite|citep|citet|citealp|citeauthor|ref|eqref|autoref|pageref|label)[A-Za-z]*\*?\{[^{}]*\}",
@@ -157,6 +168,35 @@ def latex_to_plain(text: str) -> str:
 
 def _mojibake(text: str) -> bool:
     return "\ufffd" in text or len(re.findall(r"[ÃÂ]", text)) >= 4
+
+
+def _is_instruction(text: str) -> bool:
+    """Our own unit instructions are not a paper passage."""
+    return _INSTRUCTION.search(text or "") is not None
+
+
+def _package_dominated(text: str) -> bool:
+    tokens = re.findall(r"[A-Za-z]+", text or "")
+    if len(tokens) < 4:
+        return False
+    hits = sum(1 for token in tokens if token.casefold() in _PACKAGES)
+    return hits / len(tokens) >= 0.4
+
+
+def snap_to_sentences(text: str) -> str:
+    """Drop a leading or trailing fragment that is not a whole sentence."""
+    prose = (text or "").strip()
+    if prose and prose[0].islower():
+        match = re.search(r"[.!?]\s+(\S)", prose)
+        if match is None:
+            return ""
+        prose = prose[match.start(1) :].strip()
+    if prose and prose[-1] not in ".!?":
+        cut = max(prose.rfind("."), prose.rfind("!"), prose.rfind("?"))
+        if cut < 0:
+            return ""
+        prose = prose[: cut + 1].strip()
+    return prose
 
 
 def _hard_nonprose(text: str) -> bool:
@@ -218,11 +258,20 @@ def passage_lacks_prose(text: str) -> bool:
     neutral. LaTeX is converted before the check. Markup that is still markup
     after that conversion is rejected.
     """
-    original = text or ""
-    if _mojibake(original):
+    from publicpapers.textrepair import repair_text
+
+    original = repair_text(text or "")
+    if _is_instruction(original) or _mojibake(original) or looks_like_caption(original):
         return True
     prose = latex_to_plain(original)
-    if _mojibake(prose) or _hard_nonprose(prose) or len(_LATEX.findall(prose)) >= 3:
+    if (
+        _is_instruction(prose)
+        or _mojibake(prose)
+        or _hard_nonprose(prose)
+        or _package_dominated(prose)
+        or looks_like_caption(prose)
+        or len(_LATEX.findall(prose)) >= 3
+    ):
         return True
     return _ratio_rejects(
         prose,
@@ -235,13 +284,23 @@ def passage_lacks_prose(text: str) -> bool:
 
 def passage_above_floor(text: str) -> bool:
     """The shortest passage still worth a question when nothing stricter passes."""
-    original = text or ""
-    if _mojibake(original):
+    from publicpapers.textrepair import repair_text
+
+    original = repair_text(text or "")
+    if _is_instruction(original) or _mojibake(original) or looks_like_caption(original):
         return False
     prose = latex_to_plain(original)
-    if len(prose) < _FLOOR_PASSAGE or _mojibake(prose) or _hard_nonprose(prose) or len(_LATEX.findall(prose)) >= 3:
+    if (
+        len(prose) < _FLOOR_PASSAGE
+        or _is_instruction(prose)
+        or _mojibake(prose)
+        or _hard_nonprose(prose)
+        or _package_dominated(prose)
+        or looks_like_caption(prose)
+        or len(_LATEX.findall(prose)) >= 3
+    ):
         return False
-    if _FRONT.search(prose[:120]) or _FIGURE.match(prose):
+    if _FRONT.search(prose[:120]):
         return False
     return not _ratio_rejects(
         prose,
@@ -263,11 +322,15 @@ def passage_is_acceptable(text: str) -> bool:
 
 def passage_is_unusable(text: str) -> bool:
     """A bibliography entry, front matter, table, or a fragment too short to question."""
-    prose = latex_to_plain(text or "")
+    from publicpapers.textrepair import repair_text
+
+    prose = latex_to_plain(repair_text(text or ""))
+    if _is_instruction(prose) or looks_like_caption(prose) or _package_dominated(prose):
+        return True
     if len(prose) < _MIN_PASSAGE:
         return True
     head = prose[:120]
-    if _FRONT.search(head) or _FIGURE.match(prose):
+    if _FRONT.search(head):
         return True
     if passage_lacks_prose(prose):
         return True
@@ -302,11 +365,21 @@ def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
     and figure-only fragments are left out. LaTeX is converted first. When no
     passage clears the strict check, the best passage above a lower floor is used.
     """
+    from publicpapers.textrepair import repair_text
+
     preferred: list[str] = []
     other: list[str] = []
-    for kind, text in parts:
-        blob = latex_to_plain(" ".join((text or "").split()))
-        if not blob or kind == "reference" or _FRONT.search(blob[:160]) or _FIGURE.match(blob):
+    for kind, raw in parts:
+        if kind in {"reference", "code_consistency"}:
+            continue
+        blob = latex_to_plain(repair_text(" ".join((raw or "").split())))
+        if (
+            not blob
+            or _is_instruction(blob)
+            or _FRONT.search(blob[:160])
+            or looks_like_caption(blob)
+            or _package_dominated(blob)
+        ):
             continue
         if _mojibake(blob) or _hard_nonprose(blob) or len(_LATEX.findall(blob)) >= 3:
             continue
@@ -334,7 +407,10 @@ def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
     if not pool:
         return None
     _flag, best = max(pool, key=lambda row: _passage_score(row[1], preferred=row[0]))
-    return best
+    snapped = snap_to_sentences(best)
+    if not snapped or not passage_is_acceptable(snapped):
+        return best if passage_is_acceptable(best) else None
+    return snapped
 
 
 def passage_from_item(text: str) -> str:
@@ -466,12 +542,14 @@ def retire_reference_question_items(session: Session) -> int:
     )
     retired = 0
     unprose = 0
+    instruction = 0
     now = _now()
     for item in rows:
         passage = passage_from_item(item.text)
         if passage_is_acceptable(passage):
             continue
-        lacked = passage_lacks_prose(passage)
+        instructed = _is_instruction(passage)
+        lacked = (not instructed) and passage_lacks_prose(passage)
         try:
             with session.begin_nested():
                 item.retired_at = now
@@ -483,7 +561,7 @@ def retire_reference_question_items(session: Session) -> int:
                         session.execute(
                             select(Item.kind, Item.text).where(
                                 Item.paper_id == paper.id,
-                                Item.kind.in_(("statistic", "table", "reference", "code_consistency")),
+                                Item.kind.in_(("statistic", "table")),
                             )
                         ).all()
                     )
@@ -493,8 +571,11 @@ def retire_reference_question_items(session: Session) -> int:
         except IntegrityError:
             continue
         retired += 1
-        if lacked:
+        if instructed:
+            instruction += 1
+        elif lacked:
             unprose += 1
+    logger.info("retired_instruction_question_items count=%s", instruction)
     logger.info("retired_unprose_question_items count=%s", unprose)
     return retired
 
@@ -617,7 +698,7 @@ def passage_for_paper(session: Session, paper: Paper, storage=None) -> str | Non
             select(Item.kind, Item.text).where(
                 Item.paper_id == paper.id,
                 Item.retired_at.is_(None),
-                Item.kind.in_(("statistic", "table", "reference", "code_consistency")),
+                Item.kind.in_(("statistic", "table")),
             )
         ).all()
     )
@@ -660,7 +741,7 @@ def _passage_from_jats(raw: bytes | str) -> str | None:
             kind = str(element.attrib.get("abstract-type") or "").casefold()
             if kind in {"graphical", "toc", "teaser"}:
                 continue
-            body = " ".join("".join(element.itertext()).split())
+            body = _element_prose(element)
             if body:
                 parts.append(("statistic", f"Abstract. {body}"))
             continue
@@ -670,14 +751,34 @@ def _passage_from_jats(raw: bytes | str) -> str | None:
         chunks: list[str] = []
         for child in list(element):
             if local(child.tag) == "title" and not title:
-                title = " ".join("".join(child.itertext()).split())
+                title = _element_prose(child)
                 continue
             if local(child.tag) in {"p", "sec", "section"}:
-                chunks.append(" ".join("".join(child.itertext()).split()))
+                chunks.append(_element_prose(child))
         body = " ".join(part for part in chunks if part)
         if title and body:
             parts.append(("statistic", f"{title}. {body}"))
     return select_question_passage(parts)
+
+
+def _element_prose(element) -> str:
+    """Visible prose. Captions, tables, figures, and labels are left out."""
+    from publicpapers.intake.jats import local
+
+    skip = {"caption", "table-wrap", "table", "fig", "label", "graphic", "inline-graphic"}
+    if local(element.tag) in skip:
+        return ""
+    parts: list[str] = []
+    if element.text and element.text.strip():
+        parts.append(element.text.strip())
+    for child in list(element):
+        if local(child.tag) not in skip:
+            nested = _element_prose(child)
+            if nested:
+                parts.append(nested)
+        if child.tail and child.tail.strip():
+            parts.append(child.tail.strip())
+    return " ".join(parts)
 
 
 def _open_question_counts(session: Session) -> dict[str, int]:
@@ -722,6 +823,52 @@ def _log_question_pool(
             promoted_by.get(field, 0),
             usable_by.get(field, 0),
         )
+
+
+def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, int]:
+    """Rewrite open unit text that is UTF-8 read as cp1252. Retire what stays garbled.
+
+    One batch in the consensus job. A second call changes nothing once the text is clean.
+    """
+    from sqlalchemy import or_
+
+    from publicpapers.textrepair import repair_text
+
+    rows = list(
+        session.scalars(
+            select(Item)
+            .where(
+                Item.retired_at.is_(None),
+                Item.kind.in_(("question_extraction", "code_consistency")),
+                or_(Item.text.contains("â"), Item.text.contains("Î")),
+            )
+            .limit(limit)
+        )
+    )
+    repaired = 0
+    retired = 0
+    now = _now()
+    for item in rows:
+        fixed = repair_text(item.text)
+        if fixed != item.text:
+            item.text = fixed
+            repaired += 1
+        sample = passage_from_item(item.text) if item.kind == "question_extraction" else item.text
+        if not _mojibake(sample):
+            continue
+        try:
+            with session.begin_nested():
+                item.retired_at = now
+                _release_open_leases(session, item.id, now)
+                session.flush()
+        except Exception as exc:
+            logger.warning("repaired_garbled_units item skipped: %s", type(exc).__name__)
+            continue
+        retired += 1
+    if repaired:
+        session.flush()
+    logger.info("repaired_garbled_units repaired=%s retired=%s", repaired, retired)
+    return repaired, retired
 
 
 def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
@@ -779,16 +926,39 @@ def _paper_for_corpus_identity(session: Session, row) -> Paper | None:
     return None
 
 
-def _stored_corpus_xml(row, settings) -> bytes:
-    """Bytes already in corpus storage. This does not fetch xml_url."""
+def _stored_corpus_xml(row, settings) -> tuple[bytes, str | None]:
+    """Bytes already in corpus storage, and an error name when the read fails.
+
+    This does not fetch xml_url. A failure is logged; it is not swallowed.
+    """
     if settings is None or not getattr(row, "xml_key", None):
-        return b""
+        return b"", None
     try:
         from publicpapers.corpus.materialize import corpus_storage
 
-        return corpus_storage(settings).get_bytes(row.xml_key) or b""
-    except Exception:
-        return b""
+        data = corpus_storage(settings).get_bytes(row.xml_key) or b""
+    except Exception as exc:
+        name = type(exc).__name__
+        logger.warning("question_pool xml_read_failed error=%s", name)
+        return b"", name
+    if not data:
+        logger.warning("question_pool xml_read_failed error=empty")
+        return b"", "empty"
+    return data, None
+
+
+def _mark_promote_error(session: Session, row, reason: str) -> None:
+    """Leave the row out of later scans. A second call changes nothing."""
+    if row is None or row.status == "error":
+        return
+    try:
+        with session.begin_nested():
+            row.status = "error"
+            row.error = (reason or "error")[:200]
+            row.updated_at = _now()
+            session.flush()
+    except Exception as exc:
+        logger.warning("question_pool promote mark skipped: %s", type(exc).__name__)
 
 
 def _corpus_supply_rows(session: Session, field: str, probe: int, limit: int):
@@ -830,7 +1000,9 @@ def _corpus_supply_rows(session: Session, field: str, probe: int, limit: int):
 
 def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | None:
     """Turn one stored corpus row into a public paper. No new HTTP request."""
+    from publicpapers.corpus.materialize import _copy_topic
     from publicpapers.corpus.records import cap_abstract
+    from publicpapers.intake.fetch import NotOpenAccess
     from publicpapers.intake.pipeline import VersionFixed, ingest_xml
 
     if _paper_for_corpus_identity(session, row) is not None:
@@ -839,7 +1011,7 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
             row.paper_id = existing.id
         return None
     abstract = cap_abstract(row.abstract_text)
-    raw = _stored_corpus_xml(row, settings)
+    raw, xml_error = _stored_corpus_xml(row, settings)
     if raw and storage is not None:
         try:
             with session.begin_nested():
@@ -848,28 +1020,56 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
                     storage,
                     pmcid=row.pmcid,
                     xml=raw,
+                    openalex={"id": row.openalex_id} if row.openalex_id else None,
                     source=row.source or "pmc_oa",
+                    retain_bytes=bool(row.redistributable),
                     record_code=False,
                 )
                 if row.field:
                     paper.field = row.field
                 if abstract and not paper.abstract_text:
                     paper.abstract_text = abstract
+                _copy_topic(paper, row)
+                if row.openalex_id and not paper.openalex_id:
+                    paper.openalex_id = row.openalex_id
                 row.paper_id = paper.id
                 row.status = "parsed"
+                row.error = None
                 row.updated_at = _now()
                 session.flush()
                 return paper
+        except NotOpenAccess:
+            _mark_promote_error(session, row, "NotOpenAccess")
+            return None
         except VersionFixed:
             existing = _paper_for_corpus_identity(session, row)
             if existing is not None:
                 row.paper_id = existing.id
+                return None
+            _mark_promote_error(session, row, "version_fixed")
+            return None
+        except IntegrityError:
+            existing = _paper_for_corpus_identity(session, row)
+            if existing is not None:
+                row.paper_id = existing.id
+                return None
+            _mark_promote_error(session, row, "IntegrityError")
             return None
         except Exception as exc:
             logger.warning("question_pool promote skipped: %s", type(exc).__name__)
+            _mark_promote_error(session, row, type(exc).__name__)
             return None
-    if abstract_sentence_count(abstract) < 3 or not (row.doi or row.pmcid):
-        return None
+    if abstract_sentence_count(abstract) >= 3 and (row.doi or row.pmcid):
+        paper = _paper_from_abstract(session, row, abstract)
+        return paper
+    if xml_error:
+        _mark_promote_error(session, row, xml_error)
+    return None
+
+
+def _paper_from_abstract(session: Session, row, abstract: str) -> Paper | None:
+    from publicpapers.corpus.materialize import _copy_topic
+
     paper = Paper(
         id=_new_id(),
         pmcid=row.pmcid,
@@ -884,6 +1084,7 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
         content_hash=row.content_hash or f"sha256:corpus-{row.id}",
         storage_key="",
         abstract_text=abstract,
+        openalex_id=row.openalex_id,
         byte_size=0,
         created_at=_now(),
     )
@@ -891,6 +1092,7 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
         with session.begin_nested():
             session.add(paper)
             session.flush()
+            _copy_topic(paper, row)
             row.paper_id = paper.id
             row.updated_at = _now()
             session.flush()
@@ -898,6 +1100,8 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
         existing = _paper_for_corpus_identity(session, row)
         if existing is not None:
             row.paper_id = existing.id
+            return None
+        _mark_promote_error(session, row, "IntegrityError")
         return None
     return paper
 

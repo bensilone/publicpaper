@@ -457,6 +457,21 @@ def _add_nullable_text(engine, table: str, column: str) -> None:
     import time
 
     if engine.dialect.name == "postgresql":
+        with engine.connect() as conn:
+            present = conn.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = :table
+                      AND column_name = :column
+                    """
+                ),
+                {"table": table, "column": column},
+            ).first()
+        if present is not None:
+            return
         statement = f'ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" TEXT'
         for attempt in range(3):
             try:

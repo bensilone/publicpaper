@@ -988,11 +988,18 @@ def item_lookup(session: Session, item_id: str) -> dict:
             raise ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
         raise ApiError(404, "item_not_found", "No item has that id.") from exc
     paper = session.get(Paper, item.paper_id)
+    if item.retired_at is not None:
+        status = "retired"
+    elif item.confirmed_at is not None:
+        status = "confirmed"
+    else:
+        status = "open"
     body = {
         "item_id": item.id,
         "paper_id": item.paper_id,
         "kind": item.kind,
         "field": None if paper is None or not paper.public else paper.field,
+        "status": status,
     }
     if (
         item.confirmed_at is not None

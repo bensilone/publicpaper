@@ -59,9 +59,25 @@ def _repair_partial(text: str) -> str:
     return text
 
 
+def repair_cp1252_utf8(text: str) -> str | None:
+    """UTF-8 read as cp1252, such as childrenâ€™s, humanâ€“machine, and Î³.
+
+    A string that is already Unicode does not survive the round trip.
+    """
+    if not text or not any(mark in text for mark in ("â", "Ã", "Â", "Î")):
+        return None
+    try:
+        fixed = text.encode("cp1252").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return None
+    if fixed == text:
+        return None
+    return fixed
+
+
 def repair_text(text: str) -> str:
     """Repair mojibake. A second call returns the same string."""
-    current = repair_latin1_utf8(text) or text
+    current = repair_cp1252_utf8(text) or repair_latin1_utf8(text) or text
     try:
         import ftfy
 

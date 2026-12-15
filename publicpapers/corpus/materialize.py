@@ -34,12 +34,27 @@ _XML_HOSTS = {
     "journals.plos.org",
 }
 _MAX_XML = 20_000_000
+# The corpus job's bucket. Prod does not set PUBLICPAPERS_CORPUS_BUCKET.
+DEFAULT_CORPUS_BUCKET = "publicpapers-517500-corpus"
+
+
+def corpus_bucket_name(settings: Settings) -> str:
+    """Bucket for stored corpus XML.
+
+    An explicit corpus bucket wins. On the gcs backend, an empty setting uses
+    the corpus job's bucket rather than the papers bucket.
+    """
+    chosen = (settings.corpus_bucket or "").strip()
+    if chosen:
+        return chosen
+    if settings.storage_backend == "gcs":
+        return DEFAULT_CORPUS_BUCKET
+    return settings.gcs_bucket
 
 
 def corpus_storage(settings: Settings) -> Storage:
     directory = str(Path(settings.storage_dir) / "corpus")
-    bucket = settings.corpus_bucket or settings.gcs_bucket
-    return build_storage(settings.storage_backend, directory, bucket)
+    return build_storage(settings.storage_backend, directory, corpus_bucket_name(settings))
 
 
 def snapshot_storage(settings: Settings) -> Storage:

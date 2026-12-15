@@ -1051,10 +1051,7 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
                     retain_bytes=bool(row.redistributable),
                     record_code=False,
                 )
-                chosen = _promoted_field(row, abstract)
-                paper.field = chosen
-                if chosen and row.field != chosen:
-                    row.field = chosen
+                paper.field = _promoted_field(row, abstract)
                 if abstract and not paper.abstract_text:
                     paper.abstract_text = abstract
                 _copy_topic(paper, row)
@@ -1095,13 +1092,33 @@ def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | Non
     return None
 
 
-def _promoted_field(row, abstract: str) -> str:
-    """Field for a new paper. Title and abstract outrank a stale corpus label."""
-    from publicpapers.fields import field_from_text
+def _has_stored_topic(row) -> bool:
+    if getattr(row, "topic_field_id", None) or getattr(row, "topic_subfield_id", None):
+        return True
+    stored = getattr(row, "topics_json", None)
+    return isinstance(stored, list) and any(isinstance(item, dict) for item in stored)
 
-    guessed = field_from_text(f"{row.title or ''} {abstract or ''}")
-    if guessed:
-        return guessed
+
+def _promoted_field(row, abstract: str) -> str:
+    """Field for a new paper. A stored topic is not replaced by title words.
+
+    Title text is used only when the corpus row has no topic and no field.
+    The corpus row's own field is not written back.
+    """
+    from publicpapers.fields import decide_field, field_from_text
+
+    if _has_stored_topic(row):
+        decided = decide_field(
+            row=row,
+            title=row.title or "",
+            abstract=abstract or "",
+            current=row.field or None,
+        )
+        return decided.get("field") or row.field or "other"
+    if not (row.field or "").strip():
+        guessed = field_from_text(f"{row.title or ''} {abstract or ''}")
+        if guessed:
+            return guessed
     return row.field or "other"
 
 
@@ -1131,8 +1148,6 @@ def _paper_from_abstract(session: Session, row, abstract: str) -> Paper | None:
             session.add(paper)
             session.flush()
             _copy_topic(paper, row)
-            if paper.field and row.field != paper.field:
-                row.field = paper.field
             row.paper_id = paper.id
             row.updated_at = _now()
             session.flush()

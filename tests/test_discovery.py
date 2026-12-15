@@ -1307,52 +1307,41 @@ def test_question_pool_tops_up_a_field_below_quota(client, caplog):
         session.close()
 
 
-def test_promoted_paper_does_not_keep_a_stale_corpus_field(client):
+def test_promoted_paper_keeps_an_engineering_topic(client):
     from publicpapers.discovery import _paper_from_abstract
+    from publicpapers.fields import field_from_text
     from publicpapers.models import CorpusPaper
     from publicpapers.service import new_id, utcnow
 
     abstract = (
-        "We report the count after the records were linked. "
-        "The gap is larger in the second year than in the first. "
-        "The same pattern appears when the late reports are left out."
+        "Patients in the trial reported their health after the device was fitted. "
+        "The health scores were recorded at the clinic and again at home. "
+        "A larger group of patients would show whether the same health change holds."
     )
+    assert field_from_text(f"A fan for drying tea {abstract}") == "medicine"
     session = client.app.state.Session()
     try:
-        covid = CorpusPaper(
+        row = CorpusPaper(
             id=new_id(),
-            doi="10.9/covid-excess",
-            title="Beyond death counts: COVID-19 excess mortality",
+            doi="10.9/tea-fan",
+            title="Optimization of a centrifugal fan for drying tea",
             year=2021,
-            field="math",
+            field="engineering",
+            topic_field_id="22",
+            topic_field="Engineering",
+            topic_subfield="Mechanical Engineering",
             source="europepmc",
-            source_url="https://example.test/covid",
+            source_url="https://example.test/tea-fan",
             abstract_text=abstract,
             sample_key=1,
             created_at=utcnow(),
             updated_at=utcnow(),
         )
-        culture = CorpusPaper(
-            id=new_id(),
-            doi="10.9/cyano",
-            title="Cyanobacterium-Penicillium co-flocculation",
-            year=2021,
-            field="engineering",
-            source="europepmc",
-            source_url="https://example.test/cyano",
-            abstract_text=abstract,
-            sample_key=2,
-            created_at=utcnow(),
-            updated_at=utcnow(),
-        )
-        session.add_all([covid, culture])
+        session.add(row)
         session.commit()
-        covid_paper = _paper_from_abstract(session, covid, abstract)
-        culture_paper = _paper_from_abstract(session, culture, abstract)
-        assert covid_paper.field == "medicine"
-        assert covid.field == "medicine"
-        assert culture_paper.field == "biology"
-        assert culture.field == "biology"
+        paper = _paper_from_abstract(session, row, abstract)
+        assert paper.field == "engineering"
+        assert row.field == "engineering"
     finally:
         session.close()
 

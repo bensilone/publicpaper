@@ -425,10 +425,10 @@ def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = No
     override either of those.
     """
     ident = (link.record_id or "").casefold()
-    name = ident.split("/")[-1]
-    if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES:
+    owner, _, name = ident.partition("/")
+    if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES or owner in _DEPENDENCY_NAMES:
         return True
-    if _owns_code(text, link.url) or _owner_matches_paper(link, text, authors):
+    if _owns_code(text, link.url) or _owner_matches_authors(link, authors):
         return False
     index = text.casefold().find(link.url.casefold())
     if index < 0:
@@ -437,20 +437,24 @@ def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = No
     return re.search(r"\b(library|package|import)\b", window) is not None
 
 
-def _owner_matches_paper(link: DetectedLink, text: str, authors: list | None) -> bool:
-    """True when the repository owner is an author surname or an org in the paper."""
+def _owner_matches_authors(link: DetectedLink, authors: list | None) -> bool:
+    """True when the repository owner matches the paper's author list.
+
+    The paper body is not searched. A mention of PyTorch does not make
+    pytorch/vision the paper's own repository.
+    """
     owner = (link.record_id or "").split("/")[0].casefold()
     if len(owner) < 4:
         return False
-    hay = (text or "").casefold().replace(link.url.casefold(), " ")
-    if re.search(rf"\b{re.escape(owner)}\b", hay):
-        return True
     for author in authors or []:
+        folded = str(author).casefold()
+        if re.search(rf"\b{re.escape(owner)}\b", folded):
+            return True
         parts = re.findall(r"[A-Za-z][A-Za-z'’-]+", str(author))
         if not parts:
             continue
         surname = parts[-1].casefold()
-        if len(surname) >= 4 and (surname in owner or owner in surname):
+        if len(surname) >= 4 and (surname == owner or owner.startswith(surname)):
             return True
     return False
 

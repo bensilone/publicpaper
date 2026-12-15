@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     github_token: str = ""
     reclassify_doi_cap: int = 2000
     openalex_remaining_floor: int = 1000
+    # Consensus promotes this many stored corpus rows per field per run.
+    # It does not fetch a new URL. Boot does not promote.
+    question_promote_per_field: int = 30
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

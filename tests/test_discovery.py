@@ -1249,10 +1249,20 @@ def test_stats_latex_and_rejects_for_question_passages():
     assert len(short) < 400
     chosen_short = select_question_passage([("statistic", short)])
     assert chosen_short is not None and "improved" in chosen_short
-    assert field_from_text("Stability in math.AP on a compact manifold") == "math"
-    assert field_from_text("A cs.LG model of the published benchmark") == "computer_science"
-    assert field_from_text("Scattering amplitudes in hep-th") == "physics"
+    from publicpapers.fields import field_from_arxiv_metadata
+
+    assert field_from_text("Stability in math.AP on a compact manifold") is None
+    assert field_from_text("see https://cs.ut.ee/people and math.ox.ac.uk") is None
     assert field_from_text("Physical Review Letters superconductivity") is None
+    assert field_from_arxiv_metadata("math.AP") == "math"
+    assert field_from_arxiv_metadata("cs.LG") == "computer_science"
+    assert field_from_arxiv_metadata("hep-th") == "physics"
+    assert field_from_arxiv_metadata("physics.atom-ph") == "physics"
+    assert field_from_arxiv_metadata("q-bio.NC") == "biology"
+    assert field_from_arxiv_metadata("stat.ML") == "other"
+    assert field_from_arxiv_metadata("cs.ut.ee") is None
+    assert field_from_arxiv_metadata("math.ox.ac.uk") is None
+    assert field_from_arxiv_metadata("https://cs.ut.ee/people") is None
     # Fixture evidence: one stats-heavy results paragraph is usable in every field.
     # The live corpus is not in this checkout, so this is not a recount of the 625.
     yielded = {field: select_question_passage([("statistic", stats)]) is not None for field in FIELDS}
@@ -1450,6 +1460,159 @@ def test_unprose_retirement_counts_only_a_committed_item(client, caplog):
         assert "retired_unprose_question_items count=1" in caplog.text
         assert session.get(Item, bad.id).retired_at is not None
         assert retire_reference_question_items(session) == 0
+    finally:
+        session.close()
+
+
+def test_a_floor_passage_is_not_retired_on_a_second_boot(client, caplog):
+    import logging
+
+    from publicpapers.discovery import passage_is_acceptable, question_item_text, retire_reference_question_items
+    from publicpapers.models import Paper
+
+    floor = (
+        "Results. The treated group improved after adjustment for age and site in the primary analysis. "
+        "The control group did not show the same change over the follow-up window of the trial."
+    )
+    assert 180 <= len(floor) < 400
+    assert passage_is_acceptable(floor) is True
+    add_paper(client, doi="10.9/floor-boot", field="biology", texts=[("statistic", "A short note.")])
+    session = client.app.state.Session()
+    try:
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/floor-boot"))
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind="question_extraction",
+                position=4,
+                text=question_item_text(floor),
+                is_hidden_test=False,
+            )
+        )
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+
+        def _rows():
+            return list(session.scalars(select(Item).where(Item.kind == "question_extraction")))
+
+        assert len(_rows()) == 1
+        assert retire_reference_question_items(session) == 0
+        session.commit()
+        assert retire_reference_question_items(session) == 0
+        session.commit()
+        stored = _rows()
+        assert len(stored) == 1
+        assert stored[0].retired_at is None
+        assert caplog.text.count("retired_unprose_question_items count=0") >= 2
+        assert "retired_unprose_question_items count=1" not in caplog.text
+    finally:
+        session.close()
+
+
+def test_corpus_abstracts_are_promoted_up_to_the_field_cap(client, caplog):
+    import logging
+    from datetime import datetime, timezone
+
+    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool
+    from publicpapers.models import CorpusPaper, Paper
+
+    abstract = (
+        "We study whether the treated group keeps its gain after the trial ends. "
+        "The estimate is uncertain once age and site are both in the model. "
+        "A larger sample would show whether the gain is stable across sites."
+    )
+    now = datetime.now(timezone.utc)
+    session = client.app.state.Session()
+    try:
+        for doi, field, key, text in (
+            ("10.9/corp-phy-1", "physics", 10, abstract),
+            ("10.9/corp-phy-2", "physics", 20, abstract),
+            ("10.9/corp-math", "math", 15, abstract),
+            ("10.9/corp-short", "chemistry", 12, "One sentence only."),
+        ):
+            session.add(
+                CorpusPaper(
+                    id=new_id(),
+                    doi=doi,
+                    title=f"Corpus {doi}",
+                    abstract_text=text,
+                    year=2020,
+                    field=field,
+                    source="europepmc",
+                    source_url=f"https://doi.org/{doi}",
+                    redistributable=False,
+                    status="indexed",
+                    sample_key=key,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        linked = CorpusPaper(
+            id=new_id(),
+            doi="10.9/corp-linked",
+            title="Already a paper",
+            abstract_text=abstract,
+            year=2020,
+            field="engineering",
+            source="europepmc",
+            source_url="https://doi.org/10.9/corp-linked",
+            redistributable=False,
+            status="indexed",
+            sample_key=11,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(linked)
+        session.flush()
+        existing = Paper(
+            id=new_id(),
+            doi="10.9/corp-linked",
+            title="Already a paper",
+            authors=[],
+            year=2020,
+            field="engineering",
+            source="europepmc",
+            public=True,
+            content_hash="sha256:linked",
+            storage_key="",
+            abstract_text="Already stored on the paper.",
+            byte_size=1,
+            created_at=now,
+        )
+        session.add(existing)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        added = refill_question_pool(session, target=40, promote_per_field=1)
+        session.commit()
+        assert added == 2
+        assert "field=physics before=0 after=1 added=1 promoted=1 usable=1" in caplog.text
+        assert "field=math before=0 after=1 added=1 promoted=1 usable=1" in caplog.text
+        assert "field=chemistry before=0 after=0 added=0 promoted=0 usable=0" in caplog.text
+        assert "field=engineering before=0 after=0 added=0 promoted=0 usable=0" in caplog.text
+        assert session.scalar(select(Paper).where(Paper.doi == "10.9/corp-short")) is None
+        physics = list(
+            session.scalars(select(Paper).where(Paper.field == "physics", Paper.doi.like("10.9/corp-phy-%")))
+        )
+        assert len(physics) == 1
+        caplog.clear()
+        added_again = refill_question_pool(session, target=40, promote_per_field=1)
+        session.commit()
+        assert added_again == 1
+        from sqlalchemy import func
+
+        assert (
+            session.scalar(select(func.count()).select_from(Paper).where(Paper.doi.like("10.9/corp-phy-%")))
+            == 2
+        )
+        bare = session.scalar(select(Paper).where(Paper.doi == "10.9/corp-math"))
+        assert bare is not None and bare.abstract_text
+        bare.abstract_text = None
+        session.commit()
+        assert backfill_paper_abstracts(session) == 1
+        session.commit()
+        assert session.get(Paper, bare.id).abstract_text.startswith("We study")
+        assert len(session.get(Paper, bare.id).abstract_text) <= 3000
     finally:
         session.close()
 

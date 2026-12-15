@@ -252,6 +252,15 @@ def passage_above_floor(text: str) -> bool:
     )
 
 
+def passage_is_acceptable(text: str) -> bool:
+    """True when selection would keep this passage, including the short floor.
+
+    Boot retirement uses this same predicate. A floor passage must not be
+    retired and then created again on the next boot.
+    """
+    return bool(text) and (not passage_is_unusable(text) or passage_above_floor(text))
+
+
 def passage_is_unusable(text: str) -> bool:
     """A bibliography entry, front matter, table, or a fragment too short to question."""
     prose = latex_to_plain(text or "")
@@ -460,7 +469,7 @@ def retire_reference_question_items(session: Session) -> int:
     now = _now()
     for item in rows:
         passage = passage_from_item(item.text)
-        if not passage_is_unusable(passage):
+        if passage_is_acceptable(passage):
             continue
         lacked = passage_lacks_prose(passage)
         try:
@@ -692,20 +701,215 @@ def _open_question_counts(session: Session) -> dict[str, int]:
     return counts
 
 
-def _log_question_pool(before: dict[str, int], after: dict[str, int], added_by: dict[str, int]) -> None:
+def _log_question_pool(
+    before: dict[str, int],
+    after: dict[str, int],
+    added_by: dict[str, int],
+    promoted_by: dict[str, int] | None = None,
+    usable_by: dict[str, int] | None = None,
+) -> None:
     from publicpapers.fields import FIELDS
 
+    promoted_by = promoted_by or {}
+    usable_by = usable_by or {}
     for field in FIELDS:
         logger.info(
-            "question_pool field=%s before=%s after=%s added=%s",
+            "question_pool field=%s before=%s after=%s added=%s promoted=%s usable=%s",
             field,
             before.get(field, 0),
             after.get(field, 0),
             added_by.get(field, 0),
+            promoted_by.get(field, 0),
+            usable_by.get(field, 0),
         )
 
 
-def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET, storage=None) -> int:
+def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
+    """Copy stored corpus abstracts onto papers that have none.
+
+    One batch in the consensus job. No HTTP, and not called at boot.
+    """
+    from sqlalchemy import func, or_
+
+    from publicpapers.corpus.records import cap_abstract
+    from publicpapers.models import CorpusPaper
+
+    rows = session.execute(
+        select(Paper.id, CorpusPaper.abstract_text)
+        .join(
+            CorpusPaper,
+            or_(
+                CorpusPaper.paper_id == Paper.id,
+                (CorpusPaper.doi.is_not(None)) & (CorpusPaper.doi == Paper.doi),
+            ),
+        )
+        .where(
+            Paper.abstract_text.is_(None),
+            CorpusPaper.abstract_text.is_not(None),
+            func.length(CorpusPaper.abstract_text) >= 40,
+        )
+        .limit(limit)
+    ).all()
+    written = 0
+    seen: set[str] = set()
+    for paper_id, abstract in rows:
+        if paper_id in seen:
+            continue
+        seen.add(paper_id)
+        capped = cap_abstract(abstract)
+        if not capped:
+            continue
+        paper = session.get(Paper, paper_id)
+        if paper is None or paper.abstract_text:
+            continue
+        paper.abstract_text = capped
+        written += 1
+    if written:
+        session.flush()
+    return written
+
+
+def _paper_for_corpus_identity(session: Session, row) -> Paper | None:
+    if row.doi:
+        found = session.scalar(select(Paper).where(Paper.doi == row.doi))
+        if found is not None:
+            return found
+    if row.pmcid:
+        return session.scalar(select(Paper).where(Paper.pmcid == row.pmcid))
+    return None
+
+
+def _stored_corpus_xml(row, settings) -> bytes:
+    """Bytes already in corpus storage. This does not fetch xml_url."""
+    if settings is None or not getattr(row, "xml_key", None):
+        return b""
+    try:
+        from publicpapers.corpus.materialize import corpus_storage
+
+        return corpus_storage(settings).get_bytes(row.xml_key) or b""
+    except Exception:
+        return b""
+
+
+def _corpus_supply_rows(session: Session, field: str, probe: int, limit: int):
+    """Indexed corpus rows in one field, walked by sample_key from a stable probe."""
+    from sqlalchemy import func, or_
+
+    from publicpapers.models import CorpusPaper
+
+    filters = (
+        CorpusPaper.status == "indexed",
+        CorpusPaper.retracted.is_(False),
+        CorpusPaper.field == field,
+        CorpusPaper.paper_id.is_(None),
+        or_(
+            func.length(func.coalesce(CorpusPaper.abstract_text, "")) >= 40,
+            CorpusPaper.xml_key.is_not(None),
+        ),
+    )
+    high = list(
+        session.scalars(
+            select(CorpusPaper)
+            .where(*filters, CorpusPaper.sample_key >= probe)
+            .order_by(CorpusPaper.sample_key)
+            .limit(limit)
+        )
+    )
+    if len(high) >= limit:
+        return high
+    low = list(
+        session.scalars(
+            select(CorpusPaper)
+            .where(*filters, CorpusPaper.sample_key < probe)
+            .order_by(CorpusPaper.sample_key)
+            .limit(limit - len(high))
+        )
+    )
+    return high + low
+
+
+def _promote_corpus_row(session: Session, row, storage, settings) -> Paper | None:
+    """Turn one stored corpus row into a public paper. No new HTTP request."""
+    from publicpapers.corpus.records import cap_abstract
+    from publicpapers.intake.pipeline import VersionFixed, ingest_xml
+
+    if _paper_for_corpus_identity(session, row) is not None:
+        existing = _paper_for_corpus_identity(session, row)
+        if existing is not None:
+            row.paper_id = existing.id
+        return None
+    abstract = cap_abstract(row.abstract_text)
+    raw = _stored_corpus_xml(row, settings)
+    if raw and storage is not None:
+        try:
+            with session.begin_nested():
+                paper = ingest_xml(
+                    session,
+                    storage,
+                    pmcid=row.pmcid,
+                    xml=raw,
+                    source=row.source or "pmc_oa",
+                    record_code=False,
+                )
+                if row.field:
+                    paper.field = row.field
+                if abstract and not paper.abstract_text:
+                    paper.abstract_text = abstract
+                row.paper_id = paper.id
+                row.status = "parsed"
+                row.updated_at = _now()
+                session.flush()
+                return paper
+        except VersionFixed:
+            existing = _paper_for_corpus_identity(session, row)
+            if existing is not None:
+                row.paper_id = existing.id
+            return None
+        except Exception as exc:
+            logger.warning("question_pool promote skipped: %s", type(exc).__name__)
+            return None
+    if abstract_sentence_count(abstract) < 3 or not (row.doi or row.pmcid):
+        return None
+    paper = Paper(
+        id=_new_id(),
+        pmcid=row.pmcid,
+        doi=row.doi,
+        title=(row.title or "")[:2000],
+        authors=[],
+        year=row.year,
+        field=row.field or "other",
+        license=row.license,
+        source=row.source or "pmc_oa",
+        public=True,
+        content_hash=row.content_hash or f"sha256:corpus-{row.id}",
+        storage_key="",
+        abstract_text=abstract,
+        byte_size=0,
+        created_at=_now(),
+    )
+    try:
+        with session.begin_nested():
+            session.add(paper)
+            session.flush()
+            row.paper_id = paper.id
+            row.updated_at = _now()
+            session.flush()
+    except IntegrityError:
+        existing = _paper_for_corpus_identity(session, row)
+        if existing is not None:
+            row.paper_id = existing.id
+        return None
+    return paper
+
+
+def refill_question_pool(
+    session: Session,
+    *,
+    target: int = QUESTION_POOL_TARGET,
+    storage=None,
+    settings=None,
+    promote_per_field: int = 30,
+) -> int:
     """Open one question unit per paper, up to `target`, topped up by field.
 
     Each field aims at `target // N` open units. Only a field below that quota
@@ -728,8 +932,10 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
         return 0
     before = _open_question_counts(session)
     added_by = {field: 0 for field in FIELDS}
+    promoted_by = {field: 0 for field in FIELDS}
+    usable_by = {field: 0 for field in FIELDS}
     if sum(before.values()) >= target:
-        _log_question_pool(before, before, added_by)
+        _log_question_pool(before, before, added_by, promoted_by, usable_by)
         return 0
     quota = max(1, target // len(FIELDS))
     open_papers = select(Item.paper_id).where(
@@ -738,7 +944,36 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
     )
     import random
 
+    from publicpapers.corpus.records import cap_abstract
+
     probe = random.randrange(1, 2_147_483_647)
+    open_now = dict(before)
+    if promote_per_field > 0:
+        for field in FIELDS:
+            if open_now.get(field, 0) >= quota or sum(open_now.values()) >= target:
+                continue
+            for row in _corpus_supply_rows(session, field, probe, max(promote_per_field * 4, promote_per_field)):
+                if promoted_by[field] >= promote_per_field or sum(open_now.values()) >= target:
+                    break
+                abstract = cap_abstract(row.abstract_text)
+                if abstract_sentence_count(abstract) < 3 and not row.xml_key:
+                    continue
+                paper = _promote_corpus_row(session, row, storage, settings)
+                if paper is None:
+                    continue
+                promoted_by[field] += 1
+                passage = passage_for_paper(session, paper, storage)
+                if not passage or not passage_is_acceptable(passage):
+                    continue
+                try:
+                    with session.begin_nested():
+                        ensure_question_item(session, paper, passage)
+                except IntegrityError:
+                    logger.warning("question_pool paper skipped: %s", IntegrityError.__name__)
+                    continue
+                usable_by[field] += 1
+                added_by[field] += 1
+                open_now[field] = open_now.get(field, 0) + 1
     buckets: dict[str, list[Paper]] = {}
     for field in FIELDS:
         ranked = session.execute(
@@ -778,7 +1013,6 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
             for paper in session.scalars(select(Paper).where(Paper.id.in_(ids or ["none"])))
         }
         buckets[field] = [loaded[paper_id] for paper_id in ids if paper_id in loaded]
-    open_now = dict(before)
 
     def _take(field: str) -> bool:
         while buckets[field]:
@@ -814,7 +1048,7 @@ def refill_question_pool(session: Session, *, target: int = QUESTION_POOL_TARGET
     _fill(True)
     _fill(False)
     after = _open_question_counts(session)
-    _log_question_pool(before, after, added_by)
+    _log_question_pool(before, after, added_by, promoted_by, usable_by)
     return sum(added_by.values())
 
 

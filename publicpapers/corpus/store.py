@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
 from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid
-from publicpapers.corpus.records import CorpusDraft
+from publicpapers.corpus.records import CorpusDraft, cap_abstract
 from publicpapers.models import CorpusPaper
 from publicpapers.storage import Storage
 
@@ -110,7 +110,7 @@ def accept_draft(
         topic_field=draft.topic_field,
         topic_subfield=draft.topic_subfield,
         retracted=draft.retracted,
-        abstract_text=(draft.abstract or None),
+        abstract_text=cap_abstract(draft.abstract),
         enrichment_pending=bool(draft.enrichment_pending),
         content_hash=content_hash,
         created_at=now,

@@ -251,7 +251,7 @@ def _abstract(root: ET.Element) -> str:
         text = _text(element)
         if text:
             chunks.append(text)
-    return norm_ws(" ".join(chunks))[:8000]
+    return norm_ws(" ".join(chunks))[:3000]
 
 
 def _article_id(root: ET.Element, kind: str) -> str | None:

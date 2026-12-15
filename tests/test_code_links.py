@@ -580,10 +580,14 @@ def test_an_author_owned_repo_is_not_blocked_by_a_nearby_library_word():
     from publicpapers.checks.code_links import _is_dependency_link
 
     link = normalize_code_url("https://github.com/lovelace/solver")
-    assert link is not None
-    text = "The library with https://github.com/lovelace/solver implements the 12-parameter fit."
-    assert _is_dependency_link(link, text, authors=["Ada Lovelace"]) is False
-    assert _is_dependency_link(link, text, authors=[]) is True
+    vision = normalize_code_url("https://github.com/pytorch/vision")
+    assert link is not None and vision is not None
+    owned = "The library with https://github.com/lovelace/solver implements the 12-parameter fit."
+    assert _is_dependency_link(link, owned, authors=["Ada Lovelace"]) is False
+    assert _is_dependency_link(link, owned, authors=[]) is True
+    mentioned = "We used the PyTorch library via https://github.com/pytorch/vision for the 12-parameter fit."
+    assert _is_dependency_link(vision, mentioned, authors=["Ada Lovelace"]) is True
+    assert _is_dependency_link(vision, mentioned, authors=["PyTorch Team"]) is True
 
 
 def test_boot_retires_a_dependency_unit(client, caplog):

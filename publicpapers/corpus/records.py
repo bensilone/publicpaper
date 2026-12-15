@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+# A question passage, not the article. Longer text stays in object storage.
+ABSTRACT_CAP = 3000
+
+
+def cap_abstract(text: str | None) -> str | None:
+    """Plain abstract text, capped so a corpus row cannot store a full paper."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return None
+    return cleaned[:ABSTRACT_CAP]
+
 
 @dataclass
 class CorpusDraft:

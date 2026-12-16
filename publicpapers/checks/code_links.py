@@ -256,18 +256,17 @@ def looks_like_caption(text: str) -> bool:
 
 # A lost exponent: "10–e" or "10-e", not "10e5" and not "10-fold".
 _BROKEN_EXPONENT = re.compile(r"\d[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212]e\b", re.I)
-# A subscript that was flattened to a space: "k d", or "R max" / "Y max".
-_LOST_SUBSCRIPT = re.compile(
-    r"(?<![A-Za-z])[A-Za-z]\s+[a-z](?![A-Za-z])|(?<![A-Za-z])[A-Z]\s+max\b"
-)
+# "R max" / "Y max" only. A spaced pair of letters is a derivative ("d D / d t")
+# or an equation ("q k = k"), not a lost subscript.
+_LOST_SUBSCRIPT = re.compile(r"(?<![A-Za-z])[A-Z]\s+max\b")
 
 
 def claim_has_broken_math(sentence: str) -> bool:
     """Flattened math that no longer states a checkable value.
 
-    This is narrower than any hyphen between a digit and a letter. "10e5" and
-    "10-fold" stay. There is no production count of open claims behind this
-    pattern; it is the stored shape of the one live claim.
+    A broken exponent ("10–e") or a detached "max" ("R max") counts. "10e5",
+    "10-fold", "d D / d t", and "q k" stay. Of the 22 open code claims, this
+    matches the one claim that has "10–e" and "R max".
     """
     blob = sentence or ""
     if _BROKEN_EXPONENT.search(blob):

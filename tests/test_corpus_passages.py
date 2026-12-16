@@ -344,6 +344,16 @@ def test_flattened_math_code_claim_is_retired(client):
         "with default initial values 10e5, 10\u2013e, Y max , 10e8 initial values."
     )
     assert claim_is_usable(stored) is False
+    derivative = (
+        "The fitted model uses 12 parameters and the growth rate for function diversity "
+        "( d D / d t ) is reported for the training configuration of the full sample."
+    )
+    equation = (
+        "The fitted model uses 12 parameters when joining an existing function with k individuals, "
+        "q k , is [2] q k = k in the training configuration of the full sample."
+    )
+    assert claim_is_usable(derivative) is True
+    assert claim_is_usable(equation) is True
     assert claim_is_usable(
         "The fitted model uses 12 free parameters and a 10-fold split in the training configuration."
     )

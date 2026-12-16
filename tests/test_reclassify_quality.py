@@ -3,9 +3,11 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from publicpapers.fields import clinical_medicine_text, reclassify_field
-from publicpapers.jobs.papers import _parse_since, _primary_destination, revert_reclassify
-from publicpapers.models import CorpusPaper, MetadataChange
+from sqlalchemy import select
+
+from publicpapers.fields import clinical_medicine_text, field_from_openalex, medicine_may_leave, reclassify_field
+from publicpapers.jobs.papers import _parse_since, _primary_destination, reclassify_stored, revert_reclassify
+from publicpapers.models import CorpusPaper, MetadataChange, Paper
 from publicpapers.service import new_id, utcnow
 
 
@@ -38,7 +40,15 @@ def test_clinical_and_veterinary_medicine_are_not_rewritten():
         ("breast cancer response", "13", "medicine", None),
         ("sterile lymphadenitis in a cat", "13", "medicine", None),
         ("serum creatinine in dogs", "34", "medicine", None),
+        ("A rare cause of partial small bowel obstruction", "13", "medicine", None),
+        ("Stroke Mimicking Thalamotomy in Primary Familial Brain Calcification", "13", "medicine", None),
+        ("Synergistic application of antibiotics and hyperbaric oxygen therapy", "13", "medicine", None),
+        ("Adverse maternal and fetal outcomes in mouse models of prenatal infections", "13", "medicine", None),
+        ("Electrode position, size, and orientation determine efficacy of cervical epidural stimulation", "13", "medicine", None),
+        ("Decreased Antimicrobial Resistance Gene Richness Following Fecal Microbiota, live-jslm", "13", "medicine", None),
         ("yeast cell culture assay", "13", "medicine", "biology"),
+        ("mosquito bionomics in the dry season", "13", "medicine", "biology"),
+        ("Leishmania transcriptome of the promastigote", "13", "medicine", "biology"),
         ("classroom achievement and schools", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "33", "medicine", None),
@@ -54,7 +64,18 @@ def test_clinical_and_veterinary_medicine_are_not_rewritten():
         assert got == expected, (title, got)
         if expected and expected != stored:
             counts[(stored, expected)] = counts.get((stored, expected), 0) + 1
-    assert counts[("medicine", "biology")] == 1
+    assert counts[("medicine", "biology")] == 3
+    assert medicine_may_leave("A rare cause of partial small bowel obstruction") is False
+    assert reclassify_field(
+        "medicine",
+        title="Surface acoustic wave hemolysis assay for evaluating stored red blood cells",
+        subject="Chemistry",
+    ) == "medicine"
+    assert reclassify_field(
+        "medicine",
+        title="Glycogen for Smyd3-antisense oligonucleotide delivery and enhanced liver cancer",
+        subject="Chemistry",
+    ) == "medicine"
     assert counts[("social_science", "medicine")] == 2
     assert counts[("medicine", "chemistry")] == 1
     assert counts[("other", "biology")] == 1
@@ -139,3 +160,300 @@ def test_revert_since_is_idempotent_and_dry_run_prints_counts(client, capsys):
     finally:
         session.close()
     assert _parse_since("2026-12-16T16:20:00Z").tzinfo is not None
+
+
+def _topic(domain, field, subfield, name, *, score=0.9, field_id=""):
+    return {
+        "display_name": name,
+        "score": score,
+        "domain": {"display_name": domain},
+        "field": {"display_name": field, "id": field_id},
+        "subfield": {"display_name": subfield},
+    }
+
+
+def _propose(title, topic, current):
+    return field_from_openalex({"topics": [topic]}, title=title, current=current)
+
+
+def test_tester_papers_follow_the_topic_rules():
+    """Each tester paper, with the topic the production row stores."""
+    rfid = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Networks and Communications",
+        "Computer Networks",
+        field_id="https://openalex.org/fields/17",
+    )
+    assert (
+        _propose(
+            "Flexible Printed RFID Tag Antennas for Scalable and Sustainable IoT",
+            rfid,
+            "computer_science",
+        )
+        == "engineering"
+    )
+    art = _topic(
+        "Life Sciences",
+        "Neuroscience",
+        "Cognitive Neuroscience",
+        "Cognitive Neuroscience",
+        field_id="https://openalex.org/fields/28",
+    )
+    assert (
+        _propose(
+            "Judging AI-generated paintings: art-education differences in source classification",
+            art,
+            "biology",
+        )
+        == "psychology"
+    )
+    lamp = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Human Factors and Ergonomics",
+        field_id="https://openalex.org/fields/33",
+    )
+    assert (
+        _propose("An Embedded Smart Desk Lamp with Dynamic Following", lamp, "medicine") == "engineering"
+    )
+    beam = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Nuclear and High Energy Physics",
+        "Particle accelerator instrumentation",
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose(
+            "Virtual commissioning of the Korea Light Source Hard X-ray Nanoprobe beamline",
+            beam,
+            "engineering",
+        )
+        == "engineering"
+    )
+    infrared = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Aerospace Engineering",
+        "Aerospace Engineering",
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose(
+            "Physics-Informed Simulation and Time-Series Classification of Ground-Based Infrared Radiance",
+            infrared,
+            "engineering",
+        )
+        == "computer_science"
+    )
+    stim = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Biomedical Engineering",
+        "Biomedical Engineering",
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose(
+            "Effects of electrical stimulation combined with strength training on pain, muscle strength",
+            stim,
+            "engineering",
+        )
+        == "medicine"
+    )
+    storm = _topic(
+        "Physical Sciences",
+        "Earth and Planetary Sciences",
+        "Atmospheric Science",
+        "Atmospheric Science",
+        field_id="https://openalex.org/fields/19",
+    )
+    assert (
+        _propose(
+            "Station-specific thunderstorm forecasting using climate predictors",
+            storm,
+            "other",
+        )
+        == "other"
+    )
+    prose = _topic(
+        "Social Sciences",
+        "Arts and Humanities",
+        "Literature and Literary Theory",
+        "Literature",
+        field_id="https://openalex.org/fields/12",
+    )
+    assert (
+        _propose(
+            "Hierarchical effects of three stream-of-consciousness structural features on real-time empathy",
+            prose,
+            "social_science",
+        )
+        == "psychology"
+    )
+    gas = _topic(
+        "Physical Sciences",
+        "Mathematics",
+        "Applied Mathematics",
+        "Applied Mathematics",
+        field_id="https://openalex.org/fields/26",
+    )
+    assert _propose("Raman Thermometry of Confined Gas Milli-Flows", gas, "math") == "physics"
+    heart = _topic(
+        "Physical Sciences",
+        "Mathematics",
+        "Statistics and Probability",
+        "Statistics",
+        field_id="https://openalex.org/fields/26",
+    )
+    assert (
+        _propose("Evaluating bias in target trial emulation for heart failure", heart, "math") == "medicine"
+    )
+    covid = _topic(
+        "Physical Sciences",
+        "Mathematics",
+        "Modeling and Simulation",
+        "Modeling and Simulation",
+        field_id="https://openalex.org/fields/26",
+    )
+    assert (
+        _propose("Beyond death counts: how COVID-19 affected excess mortality", covid, "math") == "medicine"
+    )
+    quantum = _topic(
+        "Physical Sciences",
+        "Physics and Astronomy",
+        "Atomic and Molecular Physics, and Optics",
+        "Quantum information",
+        field_id="https://openalex.org/fields/31",
+    )
+    assert _propose("A quantum neural network for architecture search", quantum, "physics") == "computer_science"
+    assert (
+        _propose("Quantum architecture search for a variational circuit", quantum, "physics")
+        == "computer_science"
+    )
+
+
+def test_paper_phase_resume_skips_papers_owned_by_a_corpus_row(client):
+    session = client.app.state.Session()
+    try:
+        owned = Paper(
+            id=new_id(),
+            doi=None,
+            title="Deep learning and natural language processing",
+            authors=[],
+            year=2024,
+            field="social_science",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:owned",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        free = Paper(
+            id=new_id(),
+            doi=None,
+            title="Deep learning and natural language processing",
+            authors=[],
+            year=2024,
+            field="social_science",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:free",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add_all([owned, free])
+        session.flush()
+        session.add(
+            CorpusPaper(
+                id=new_id(),
+                doi=None,
+                title="Deep learning and natural language processing",
+                field="social_science",
+                paper_id=owned.id,
+                source_url="https://example.test/owned",
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        session.commit()
+        assert reclassify_stored(session, {}, resume=("paper", "")) >= 1
+        session.commit()
+        assert session.get(Paper, owned.id).field == "social_science"
+        assert session.get(Paper, free.id).field == "computer_science"
+    finally:
+        session.close()
+
+
+def test_revert_records_an_audit_row_and_updates_the_linked_paper(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        paper = Paper(
+            id=new_id(),
+            doi="10.9/linked-revert",
+            title="Bowel obstruction case",
+            authors=[],
+            year=2024,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:linked",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        session.add(paper)
+        session.flush()
+        corpus = CorpusPaper(
+            id=new_id(),
+            doi="10.9/linked-revert",
+            title="Bowel obstruction case",
+            field="biology",
+            paper_id=paper.id,
+            source_url="https://doi.org/10.9/linked-revert",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(corpus)
+        session.flush()
+        session.add(
+            MetadataChange(
+                id=new_id(),
+                paper_id=None,
+                corpus_id=corpus.id,
+                suggestion_id=None,
+                kind="wrong_field",
+                old_value="medicine",
+                new_value="biology",
+                suggester_login=None,
+                confirmer_count=0,
+                suggested_at=now,
+                applied_at=now,
+                source="reclassify",
+            )
+        )
+        session.commit()
+        paper_id, corpus_id = paper.id, corpus.id
+        revert_reclassify(
+            since=now - timedelta(hours=1),
+            from_field="medicine",
+            to_field="biology",
+            session=session,
+        )
+        session.commit()
+        assert session.get(CorpusPaper, corpus_id).field == "medicine"
+        assert session.get(Paper, paper_id).field == "medicine"
+        audit = session.scalar(
+            select(MetadataChange).where(MetadataChange.source == "reclassify_revert")
+        )
+        assert audit is not None
+        assert audit.old_value == "biology"
+        assert audit.new_value == "medicine"
+        assert audit.paper_id == paper_id
+    finally:
+        session.close()

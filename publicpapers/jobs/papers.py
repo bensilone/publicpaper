@@ -16,7 +16,7 @@ from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.metadata import openalex_batch, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import (
-    clinical_medicine_text,
+    hold_medicine,
     decide_field,
     explain_field,
     field_from_stored_topic,
@@ -156,6 +156,8 @@ def revert_reclassify(
             target = row.old_value or ""
             corpus = session.get(CorpusPaper, row.corpus_id) if row.corpus_id else None
             paper = session.get(Paper, row.paper_id) if row.paper_id else None
+            if paper is None and corpus is not None and corpus.paper_id:
+                paper = session.get(Paper, corpus.paper_id)
             if corpus is None and paper is None:
                 counts["missing"] += 1
                 continue
@@ -173,9 +175,29 @@ def revert_reclassify(
                 _lock_timeout(session)
                 if corpus is not None:
                     corpus.field = target
-                if paper is not None:
+                if paper is not None and (paper.field or "") == (row.new_value or ""):
                     paper.field = target
                     _sync_question_fields(session, paper, target)
+                elif paper is not None and (paper.field or "") == target:
+                    _sync_question_fields(session, paper, target)
+                from publicpapers.service import new_id as _new_id
+
+                session.add(
+                    MetadataChange(
+                        id=_new_id(),
+                        paper_id=None if paper is None else paper.id,
+                        corpus_id=None if corpus is None else corpus.id,
+                        suggestion_id=None,
+                        kind="wrong_field",
+                        old_value=row.new_value,
+                        new_value=target,
+                        suggester_login=None,
+                        confirmer_count=0,
+                        suggested_at=datetime.now(timezone.utc),
+                        applied_at=datetime.now(timezone.utc),
+                        source="reclassify_revert",
+                    )
+                )
                 session.flush()
             except DBAPIError as exc:
                 session.rollback()
@@ -788,7 +810,7 @@ def apply_topic_fields(
             abstract=abstract,
             current=old_paper or old_row,
         )
-        new = decision["field"]
+        new = hold_medicine(old_paper or old_row, decision["field"], f"{title} {abstract}")
         if not new:
             continue
         _store_topic(row, work)
@@ -837,7 +859,7 @@ def apply_topic_fields(
             abstract=paper.abstract_text or "",
             current=old,
         )
-        new = decision["field"]
+        new = hold_medicine(old, decision["field"], f"{paper.title or ''} {paper.abstract_text or ''}")
         if not new:
             continue
         _store_topic(paper, work)
@@ -946,8 +968,7 @@ def _primary_destination(row, paper, title: str, proposed: str | None) -> str | 
     if "biology" in stored:
         return None
     blob = _row_text(row, paper, title)
-    clinical = clinical_medicine_text(blob)
-    if "medicine" in stored and parent != "medicine" and clinical:
+    if "medicine" in stored and hold_medicine("medicine", parent, blob) == "medicine" and parent != "medicine":
         return None
     if parent == "engineering" and _PLANT_NOT_ENGINEERING.search(blob):
         return None
@@ -993,10 +1014,16 @@ def reclassify_stored(
     linked: set[str] = set()
     openalex_dois: set[str] = set()
     phase, ident = resume or ("", "")
-    corpus_start = "" if phase in {"", "corpus"} else "\uffff"
-    if phase == "corpus":
-        corpus_start = ident
-    for batch in _each_batch(session, CorpusPaper, start=corpus_start):
+    corpus_start = ident if phase == "corpus" else ""
+    # A paper-phase resume does not walk corpus rows, so rebuild the set of
+    # papers those rows already own. Otherwise the paper loop classifies them
+    # again and can disagree with the corpus row.
+    if phase == "paper":
+        linked = set(
+            session.scalars(select(CorpusPaper.paper_id).where(CorpusPaper.paper_id.is_not(None)))
+        )
+    corpus_batches = () if phase == "paper" else _each_batch(session, CorpusPaper, start=corpus_start)
+    for batch in corpus_batches:
       for row in batch:
         doi = norm_doi(row.doi or "")
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
@@ -1076,6 +1103,11 @@ def reclassify_stored(
                 openalex_dois.add(doi)
             if target is None:
                 continue
+            if hold_medicine("medicine", target, _row_text(row, paper, "")) == "medicine" and target != "medicine":
+                if (row.field or "") == "medicine" or (
+                    paper is not None and (paper.field or "") == "medicine"
+                ):
+                    continue
             _mark_openalex(row)
             _mark_openalex(paper)
             moved = False
@@ -1215,28 +1247,34 @@ def _sync_question_fields(session, paper, new: str) -> None:
 
 
 def _assign_field(session, row, paper, new: str, moves, doi: str, *, source: str | None) -> int:
+    blob = _row_text(row, paper, "")
+    row_new = hold_medicine(row.field if row is not None else None, new, blob) or new
+    paper_new = hold_medicine(paper.field if paper is not None else None, new, blob) or new
     note_old = None
+    note_new = None
     moved = False
-    if row is not None and (row.field or "") != new:
+    if row is not None and (row.field or "") != row_new:
         old = row.field or ""
-        row.field = new
-        _remember(moves, doi, old, new)
+        row.field = row_new
+        _remember(moves, doi, old, row_new)
         note_old = old
+        note_new = row_new
         moved = True
-    if paper is not None and (paper.field or "") != new:
+    if paper is not None and (paper.field or "") != paper_new:
         old = paper.field or ""
-        paper.field = new
+        paper.field = paper_new
         if note_old is None:
-            _remember(moves, doi, old, new)
+            _remember(moves, doi, old, paper_new)
         note_old = old
+        note_new = paper_new
         moved = True
     if source == _OPENALEX_SOURCE:
         _mark_openalex(row)
         _mark_openalex(paper)
-    if moved:
-        _sync_question_fields(session, paper, new)
-    if moved and note_old is not None:
-        note_reclassified_field(session, paper, note_old, new, corpus=row)
+    if moved and paper is not None:
+        _sync_question_fields(session, paper, paper.field or paper_new)
+    if moved and note_old is not None and note_new is not None:
+        note_reclassified_field(session, paper, note_old, note_new, corpus=row)
     return 1 if moved else 0
 
 

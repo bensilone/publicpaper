@@ -2,7 +2,7 @@
 
 The OAuth App must have Device Flow enabled. The client secret stays on the
 server. The bot polls until a human enters the code at github.com/login/device,
-then receives a PublicPapers token. Issuing that token revokes older ones.
+then receives a Public Paper token. Issuing that token revokes older ones.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def poll_device_flow(client: httpx.Client, session: Session, settings: Settings,
             headers={
                 "Authorization": f"Bearer {access}",
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "PublicPapers",
+                "User-Agent": "PublicPaper",
             },
             timeout=20.0,
         )
@@ -132,5 +132,5 @@ def poll_device_flow(client: httpx.Client, session: Session, settings: Settings,
         "token": token,
         "token_type": "Bearer",
         "login": contributor.github_login,
-        "message": "Signing in again revoked any previous PublicPapers token for this account.",
+        "message": "Signing in again revoked any previous Public Paper token for this account.",
     }

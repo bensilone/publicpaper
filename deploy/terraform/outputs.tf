@@ -1,6 +1,6 @@
 output "service_url" {
   value       = google_cloud_run_v2_service.api.uri
-  description = "Cloud Run URL before publicpapers.io is mapped."
+  description = "Cloud Run URL before publicpaper.org is mapped."
 }
 
 output "sql_connection" {

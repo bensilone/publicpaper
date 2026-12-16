@@ -11,13 +11,15 @@ from pathlib import Path
 import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
-from publicpapers.config import Settings
+from publicpapers.config import CANONICAL_ORIGIN, Settings, origin_for_request, request_hostname
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
@@ -200,8 +202,44 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.http.close()
         engine.dispose()
 
-    app = FastAPI(title="PublicPapers", lifespan=lifespan)
+    app = FastAPI(
+        title="Public Paper",
+        description="Public Paper. Advancing research, together.",
+        lifespan=lifespan,
+    )
     app.state.settings = settings
+    canonical = settings.public_base_url.rstrip("/") or CANONICAL_ORIGIN
+    templates.env.globals["canonical_origin"] = canonical
+    templates.env.globals["site_name"] = "Public Paper"
+    allowed = ["publicpaper.org", "www.publicpaper.org", "*.run.app", "localhost", "127.0.0.1", "testserver"]
+    configured_host = request_hostname(canonical.split("://", 1)[-1])
+    if configured_host and configured_host not in allowed and not configured_host.endswith(".run.app"):
+        allowed.append(configured_host)
+    # Outer middleware is added last. www is redirected before the host check.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            CANONICAL_ORIGIN,
+            "https://www.publicpaper.org",
+            canonical,
+        ],
+        allow_origin_regex=r"https://[\w.-]+\.run\.app",
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    @app.middleware("http")
+    async def redirect_www(request: Request, call_next):
+        host = request_hostname(request.headers.get("host", ""))
+        if host == "www.publicpaper.org":
+            target = CANONICAL_ORIGIN + request.url.path
+            if request.url.query:
+                target += "?" + request.url.query
+            return RedirectResponse(target, status_code=301)
+        return await call_next(request)
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def db_session():
@@ -289,9 +327,34 @@ def create_app(settings: Settings) -> FastAPI:
     def health():
         return {"status": "ok"}
 
+    def _oauth_callback(request: Request) -> str:
+        origin = origin_for_request(
+            request.headers.get("host", ""),
+            request.url.scheme,
+            settings.public_base_url,
+        )
+        return origin.rstrip("/") + "/auth/github/callback"
+
     @app.get("/favicon.ico")
     def favicon():
-        return Response(status_code=204)
+        return RedirectResponse("/static/favicon.svg", status_code=307)
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def robots():
+        base = settings.public_base_url.rstrip("/")
+        return PlainTextResponse(f"User-agent: *\nAllow: /\nSitemap: {base}/sitemap.xml\n")
+
+    @app.get("/sitemap.xml")
+    def sitemap():
+        base = settings.public_base_url.rstrip("/")
+        paths = ["/", "/how-it-works", "/discoveries", "/lookup", "/findings", "/leaderboard"]
+        urls = "\n".join(f"  <url><loc>{base}{path}</loc></url>" for path in paths)
+        body = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            f"{urls}\n</urlset>\n"
+        )
+        return Response(body, media_type="application/xml")
 
     @app.get("/join.txt", response_class=PlainTextResponse)
     def join_txt():
@@ -531,7 +594,7 @@ def create_app(settings: Settings) -> FastAPI:
                 status_code=503,
             )
         state = secrets.token_urlsafe(24)
-        redirect = settings.public_base_url.rstrip("/") + "/auth/github/callback"
+        redirect = _oauth_callback(request)
         url = httpx.URL(
             "https://github.com/login/oauth/authorize",
             params={
@@ -548,7 +611,7 @@ def create_app(settings: Settings) -> FastAPI:
             httponly=True,
             max_age=600,
             samesite="lax",
-            secure=settings.base_is_https,
+            secure=redirect.startswith("https://"),
         )
         return response
 
@@ -561,7 +624,7 @@ def create_app(settings: Settings) -> FastAPI:
     ):
         if not code or not state or state != request.cookies.get("oauth_state"):
             raise ApiError(400, "oauth_state_mismatch")
-        redirect = settings.public_base_url.rstrip("/") + "/auth/github/callback"
+        redirect = _oauth_callback(request)
         try:
             token_response = app.state.http.post(
                 "https://github.com/login/oauth/access_token",
@@ -571,7 +634,7 @@ def create_app(settings: Settings) -> FastAPI:
                     "code": code,
                     "redirect_uri": redirect,
                 },
-                headers={"Accept": "application/json", "User-Agent": "PublicPapers"},
+                headers={"Accept": "application/json", "User-Agent": "PublicPaper"},
                 timeout=20.0,
             )
             access = (token_response.json() or {}).get("access_token")
@@ -582,7 +645,7 @@ def create_app(settings: Settings) -> FastAPI:
                 headers={
                     "Authorization": f"Bearer {access}",
                     "Accept": "application/vnd.github+json",
-                    "User-Agent": "PublicPapers",
+                    "User-Agent": "PublicPaper",
                 },
                 timeout=20.0,
             )

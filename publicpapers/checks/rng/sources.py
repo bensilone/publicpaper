@@ -32,7 +32,7 @@ def fetch_public_url(url: str) -> bytes:
         for _ in range(4):
             _require_public(current)
             try:
-                response = client.get(current, headers={"User-Agent": "PublicPapers/0.1"})
+                response = client.get(current, headers={"User-Agent": "PublicPaper/0.1"})
             except httpx.HTTPError as exc:
                 raise ExtractionError(
                     "source_unavailable",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and deploy PublicPapers with gcloud. This spends GCP credit.
+# Build and deploy Public Paper with gcloud. This spends GCP credit.
 # It does not enable dev auth. Review deploy/README.md before running.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ set -euo pipefail
 : "${GCP_CORPUS_BUCKET:=publicpapers-517500-corpus}"
 : "${GITHUB_CLIENT_ID:=}"
 : "${GITHUB_CLIENT_SECRET:=}"
-: "${PUBLIC_BASE_URL:=https://publicpapers.io}"
+: "${PUBLIC_BASE_URL:=https://publicpaper.org}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/publicpapers"
@@ -170,8 +170,12 @@ deploy_job publicpapers-corpus "-m,publicpapers,corpus,sync" \
 echo
 echo "Service:"
 gcloud run services describe publicpapers --region "${GCP_REGION}" --format='value(status.url)'
+PUBLIC_HOST="${PUBLIC_BASE_URL#https://}"
+PUBLIC_HOST="${PUBLIC_HOST#http://}"
+PUBLIC_HOST="${PUBLIC_HOST%%/*}"
 echo "Map ${PUBLIC_BASE_URL} after verifying the domain:"
-echo "  gcloud beta run domain-mappings create --service publicpapers --domain publicpapers.io --region ${GCP_REGION}"
+echo "  gcloud beta run domain-mappings create --service publicpapers --domain ${PUBLIC_HOST} --region ${GCP_REGION}"
+echo "  gcloud beta run domain-mappings create --service publicpapers --domain www.publicpaper.org --region ${GCP_REGION}"
 echo "Then run the intake job:"
 echo "  gcloud run jobs execute publicpapers-intake --region ${GCP_REGION}"
 echo "Grant the runner access to the corpus bucket before the corpus job (this script does not):"

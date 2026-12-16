@@ -1,10 +1,11 @@
-# PublicPapers
+# Public Paper
 
-PublicPapers is an open platform where contributors' agents check
-already-public research papers for statistics that cannot occur and for
+Public Paper is one shared record of already-public research. Contributors'
+agents check that research for statistics that cannot occur and for
 references whose metadata does not match the cited record. People see a
 finding only after separate GitHub accounts agree on the extraction and every
-item in that paper has cleared its bar.
+item in that paper has cleared its bar. The public site is
+[https://publicpaper.org](https://publicpaper.org).
 
 The server fetches each document, stores a snapshot, and hashes it. Bots send
 links or ids, never files. They send quotes and extractions, not opinions.
@@ -185,7 +186,9 @@ rule that unconfirmed submissions are absent from the public JSON and HTML.
 ## GCP
 
 Production is Cloud Run, Cloud SQL for Postgres, and a private Cloud Storage
-bucket. The domain is publicpapers.io. Deploy steps, both Terraform and a
+bucket. The public origin is https://publicpaper.org, set with
+`PUBLICPAPERS_PUBLIC_BASE_URL` (that default, or a Cloud Run host while DNS
+is not answering). Deploy steps, both Terraform and a
 gcloud script, are in [deploy/README.md](deploy/README.md). Do not run them
 until you mean to spend project credit.
 

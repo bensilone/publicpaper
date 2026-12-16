@@ -28,7 +28,7 @@ variable "corpus_bucket_name" {
 variable "domain" {
   type        = string
   description = "Public site origin, without a path."
-  default     = "https://publicpapers.io"
+  default     = "https://publicpaper.org"
 }
 
 variable "db_tier" {

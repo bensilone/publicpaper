@@ -1,0 +1,15 @@
+{
+  "name": "Public Paper",
+  "short_name": "PublicPaper",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4fbfc",
+  "theme_color": "#0f3d4c",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    }
+  ]
+}

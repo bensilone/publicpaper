@@ -215,23 +215,36 @@ def snap_to_sentences(text: str) -> str:
     return prose
 
 
+# Hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus.
+_UNICODE_DASH = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+    }
+)
+
+
 def _code_listing(text: str) -> bool:
-    """R or Python source, recognized by syntax density rather than a filename."""
-    blob = text or ""
+    """R or Python source, recognized by syntax density rather than a filename.
+
+    A Unicode hyphen in ``<‐`` is still an assignment arrow. Each ``library(``
+    or ``function(`` counts, so two calls are enough on their own.
+    """
+    blob = (text or "").translate(_UNICODE_DASH)
     arrows = blob.count("<-")
-    # Two R assignments are a listing even with no braces. One assignment plus
-    # a library or function call is the same.
+    # Two R assignments are a listing even with no braces.
     if arrows >= 2:
         return True
     marks = arrows
-    if re.search(r"\blibrary\s*\(", blob):
-        marks += 2
-    if re.search(r"\bfunction\s*\(", blob):
-        marks += 2
-    if re.search(r"\bdef\s+\w+\s*\(", blob):
-        marks += 2
-    if re.search(r"\bimport\s+[A-Za-z_]", blob):
-        marks += 1
+    marks += 2 * len(re.findall(r"\blibrary\s*\(", blob))
+    marks += 2 * len(re.findall(r"\bfunction\s*\(", blob))
+    marks += 2 * len(re.findall(r"\bdef\s+\w+\s*\(", blob))
+    marks += len(re.findall(r"\bimport\s+[A-Za-z_]", blob))
     braces = blob.count("{") + blob.count("}")
     semis = blob.count(";")
     if marks >= 3:

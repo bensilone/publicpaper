@@ -254,16 +254,37 @@ def looks_like_caption(text: str) -> bool:
     return bool(rest) and rest != head and _CAPTION.match(rest) is not None
 
 
+# A lost exponent: "10–e" or "10-e", not "10e5" and not "10-fold".
+_BROKEN_EXPONENT = re.compile(r"\d[-\u2010\u2011\u2012\u2013\u2014\u2015\u2212]e\b", re.I)
+# A subscript that was flattened to a space: "k d", or "R max" / "Y max".
+_LOST_SUBSCRIPT = re.compile(
+    r"(?<![A-Za-z])[A-Za-z]\s+[a-z](?![A-Za-z])|(?<![A-Za-z])[A-Z]\s+max\b"
+)
+
+
+def claim_has_broken_math(sentence: str) -> bool:
+    """Flattened math that no longer states a checkable value.
+
+    This is narrower than any hyphen between a digit and a letter. "10e5" and
+    "10-fold" stay. There is no production count of open claims behind this
+    pattern; it is the stored shape of the one live claim.
+    """
+    blob = sentence or ""
+    if _BROKEN_EXPONENT.search(blob):
+        return True
+    return _LOST_SUBSCRIPT.search(blob) is not None
+
+
 def claim_is_usable(sentence: str) -> bool:
     """A claim a code file could confirm.
 
-    Captions, headers, ethics statements, and sentences with no computational
-    detail are not.
+    Captions, headers, ethics statements, sentences with no computational
+    detail, and flattened math are not.
     """
     from publicpapers.textrepair import repair_text, still_garbled
 
     sentence = repair_text(jats_to_plain(sentence))
-    if still_garbled(sentence):
+    if still_garbled(sentence) or claim_has_broken_math(sentence):
         return False
     if not sentence or looks_like_caption(sentence) or _looks_like_header(sentence):
         return False

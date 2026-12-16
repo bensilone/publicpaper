@@ -2016,6 +2016,11 @@ def test_stored_r_listing_and_document_residue_are_retired(client):
         "The same change appeared at the second visit in the follow up sample. "
         "A larger sample would show whether the result holds in the next cohort."
     )
+    unicode_arrow = (
+        "The R code is: library(randomForest) # [18] library(mixOmics) # [20], "
+        "D <\u2010 liver.toxicity$gene[, 1:20]"
+    )
+    assert passage_is_acceptable(unicode_arrow) is False
     assert passage_is_acceptable(listing) is False
     assert passage_is_acceptable(residue) is False
     assert passage_is_acceptable(kept) is True

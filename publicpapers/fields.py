@@ -103,7 +103,8 @@ _OPENALEX_FIELD = {
     "agricultural and biological sciences": "biology",
     "immunology and microbiology": "biology",
     "neuroscience": "biology",
-    "veterinary": "biology",
+    # Veterinary medicine is medicine. Field id 34 is the same fact.
+    "veterinary": "medicine",
     "chemistry": "chemistry",
     "chemical engineering": "chemistry",
     # Materials Science stays chemistry. It was already mapped there, and a
@@ -313,7 +314,7 @@ _FIELD_ID_BUCKET = {
     "31": "physics",
     "32": "psychology",
     "33": "social_science",
-    "34": "biology",
+    "34": "medicine",
     "35": "medicine",
     "36": "medicine",
 }
@@ -942,6 +943,41 @@ def _apply_title_phrase(
         and "computer_science" not in scores
     ):
         scores["computer_science"] = scores.pop("engineering")
+    # RFID tag antennas under a networks topic are engineering. An unrelated
+    # AI topic that merely mentions RFID in the title stays computer science.
+    if (
+        re.search(r"\brfid\b", blob, re.I)
+        and re.search(r"\bantennas?\b", blob, re.I)
+        and scores.get("computer_science")
+        and "engineering" not in scores
+        and any(re.search(r"network", _topic_blob(topic), re.I) for topic in topics)
+    ):
+        scores["engineering"] = scores.pop("computer_science")
+    if re.search(r"art-education|ai-generated paintings", blob, re.I) and scores.get("biology"):
+        if _neuroscience_topic(topics):
+            scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("biology")
+    if (
+        re.search(r"electrical stimulation", blob, re.I)
+        and re.search(r"\bpain\b|strength training", blob, re.I)
+        and scores.get("engineering")
+        and any("biomedical" in _topic_blob(topic) for topic in topics)
+    ):
+        scores["medicine"] = scores.get("medicine", 0.0) + scores.pop("engineering")
+    if re.search(r"raman thermometry|milli-flows?", blob, re.I) and scores.get("math"):
+        if any("applied mathematics" in _topic_blob(topic) for topic in topics):
+            scores["physics"] = scores.pop("math")
+    # Quantum computing written as a network: "quantum" plus CNN, convolutional,
+    # neural network, or architecture search. "quantum-classical convolutional
+    # neural networks" counts. A physics title that only says quantum does not.
+    if (
+        re.search(r"\bquantum\b", blob, re.I)
+        and re.search(r"\bcnn\b|convolutional|neural networks?|architecture search", blob, re.I)
+        and scores.get("physics")
+        and "computer_science" not in scores
+    ):
+        scores["computer_science"] = scores.pop("physics")
+    if re.search(r"stream-of-consciousness", blob, re.I) and scores.get("social_science"):
+        scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     if re.search(r"\bforecasting evaluation\b", blob, re.I) and set(scores) <= {"other", "math"}:
         if scores:
             scores.clear()
@@ -1182,6 +1218,59 @@ def decide_field(
     return explain_field(work, title=title, abstract=abstract, current=current or None)
 
 
+def clinical_medicine_text(text: str) -> bool:
+    """A clinical, veterinary, or patient-facing case.
+
+    Bowel obstruction, stroke, antibiotics, epidural stimulation, and a fecal
+    microbiota study stay medicine. A yeast culture or a mosquito transcriptome
+    does not.
+    """
+    return _CLINICAL_MEDICINE.search(text or "") is not None
+
+
+def medicine_may_leave(text: str) -> bool:
+    """True only for clearly non-clinical basic science.
+
+    Clinical wording wins over a basic-science word in the same text.
+    """
+    if clinical_medicine_text(text):
+        return False
+    return _BASIC_SCIENCE.search(text or "") is not None
+
+
+def hold_medicine(current: str | None, proposed: str | None, text: str) -> str | None:
+    """Keep medicine when the text is clinical.
+
+    A clinical title never leaves. A biology OpenAlex topic with no clinical
+    signal may move, without a basic-science keyword. A non-clinical move to
+    chemistry or psychology, such as a polymer or a hearing topic, still happens.
+    """
+    if current != "medicine" or not proposed or proposed == "medicine":
+        return proposed
+    if clinical_medicine_text(text):
+        return "medicine"
+    return proposed
+
+
+_CLINICAL_MEDICINE = re.compile(
+    r"\bclinical\b|\bpatients?\b|\bcancer\b|\bcarcinoma|\btumou?rs?\b|"
+    r"\blymphadenitis\b|\bcreatinine\b|\bveterinary\b|\bdogs?\b|\bcats?\b|"
+    r"\bserum\b|\bdiagnos|\bdiseases?\b|\bsurgery\b|\bhospital\b|"
+    r"\bbreast cancer\b|\bdental\b|\bdentistry\b|\bregistry trial\b|"
+    r"\btherap|\btreatments?\b|\bsyndrome\b|\bobstruction\b|\bstroke\b|"
+    r"\binfections?\b|\bantibiotic|\bmicrobiota\b|\bfecal\b|\bepidural\b|"
+    r"\bmaternal\b|\bfetal\b|\bdepression\b|\bhemolysis\b|\bred blood\b|"
+    r"\bliver cancer\b|\bheart failure\b|\bhyperbaric\b",
+    re.I,
+)
+_BASIC_SCIENCE = re.compile(
+    r"\btranscriptom|\bbionomics\b|\bphylogen|\bdrosophila\b|\bmosquito|\byeast\b|"
+    r"\barabidopsis\b|\bin vitro\b|\bcell culture\b|\bmolecular cloning\b|"
+    r"\bleishmania\b",
+    re.I,
+)
+
+
 def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:
     """Field for a stored paper from the text we still have.
 
@@ -1193,24 +1282,32 @@ def reclassify_field(current: str, *, title: str = "", journal: str = "", subjec
     """
     del journal
     blob = " ".join(part for part in (subject, title) if part)
+    # A dental registry trial filed as math is medicine, not "other".
+    if current in {"math", "other", "physics"} and clinical_medicine_text(blob):
+        return "medicine"
     mapped = field_from_text(blob)
-    if mapped:
-        return mapped
+    result = mapped
     # Subject stores the OpenAlex topic label. The subfield map applies to
     # that label only, not to words in the title.
-    if subject:
+    if result is None and subject:
         rescued = _from_subfield(subject) or _from_domain(subject)
         if current in {"math", "physics"} and rescued and rescued not in {"math", "physics"}:
-            return rescued
-        if current in {"social_science", "other"} and rescued in {
+            result = rescued
+        elif current in {"social_science", "other"} and rescued in {
             "computer_science",
             "engineering",
             "psychology",
         }:
-            return rescued
-    text = blob.casefold()
-    if current == "physics" and re.search(r"physical", text) and not re.search(r"\bphysics\b|\bphysical review\b", text):
-        return "other"
-    if current == "math" and re.search(r"\bmath\b|mathematical|statistics", text):
-        return "other"
-    return current if current in FIELDS or current == ANY else current
+            result = rescued
+    if result is None:
+        text = blob.casefold()
+        if current == "physics" and re.search(r"physical", text) and not re.search(
+            r"\bphysics\b|\bphysical review\b", text
+        ):
+            result = "other"
+        elif current == "math" and re.search(r"\bmath\b|mathematical|statistics", text):
+            result = "other"
+        else:
+            result = current if current in FIELDS or current == ANY else current
+    held = hold_medicine(current, result, blob)
+    return held or result

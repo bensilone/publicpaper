@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import contextvars
+import re
 from collections import Counter
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from publicpapers.checks.references import norm_doi
 from publicpapers.config import get_settings
@@ -15,6 +16,7 @@ from publicpapers.corpus.http import PoliteClient, RateLimited
 from publicpapers.corpus.metadata import openalex_batch, openalex_credentials
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import (
+    hold_medicine,
     decide_field,
     explain_field,
     field_from_stored_topic,
@@ -26,7 +28,7 @@ from publicpapers.fields import (
 )
 from publicpapers.suggestions import close_satisfied_field_suggestions, note_reclassified_field
 from publicpapers.intake.fetch import UpstreamError
-from publicpapers.models import CorpusPaper, MetadataChange, Paper
+from publicpapers.models import CorpusPaper, JobWatermark, MetadataChange, Paper
 
 _OPENALEX_BATCH = 100
 # PR #35 pass 1 was about 05:50–06:00 UTC (12:50–1:00 AM ET). Later passes
@@ -72,6 +74,13 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Comma-separated paper ids. Print the current field, the proposed field, and the top topics. Writes nothing.",
     )
+    reclassify_parser.add_argument(
+        "--revert-since",
+        default="",
+        help="Undo reclassify moves applied at or after this UTC timestamp. Idempotent.",
+    )
+    reclassify_parser.add_argument("--from", dest="revert_from", default="", help="Only undo this old field.")
+    reclassify_parser.add_argument("--to", dest="revert_to", default="", help="Only undo moves that landed on this field.")
     args = parser.parse_args(argv)
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
@@ -79,7 +88,138 @@ def main(argv: list[str] | None = None) -> int:
         return diagnose_fields([part.strip() for part in args.diagnose_fields.split(",") if part.strip()])
     if args.diagnose_restore:
         return diagnose_restore()
+    if args.revert_since:
+        return revert_reclassify(
+            since=_parse_since(args.revert_since),
+            from_field=args.revert_from,
+            to_field=args.revert_to,
+            dry_run=bool(args.dry_run),
+        )
     return reclassify(dry_run=bool(args.dry_run), doi_cap=args.doi_cap)
+
+
+def _parse_since(value: str) -> datetime:
+    text_value = value.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text_value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _lock_timeout(session) -> None:
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        session.execute(text("SET LOCAL lock_timeout = '5s'"))
+
+
+def revert_reclassify(
+    *,
+    since: datetime,
+    from_field: str = "",
+    to_field: str = "",
+    dry_run: bool = False,
+    session=None,
+) -> int:
+    """Put fields back using the reclassify change log. A second run changes nothing.
+
+    Commits every 200 writes. A lock timeout stops the run; rows already
+    committed stay reverted.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    own_session = session is None
+    if own_session:
+        settings = get_settings()
+        engine = make_engine(settings.database_url)
+        init_db(engine, corpus_indexes=False)
+        session = make_session_factory(engine)()
+    try:
+        rows = list(
+            session.scalars(
+                select(MetadataChange)
+                .where(
+                    MetadataChange.source == "reclassify",
+                    MetadataChange.applied_at >= since,
+                )
+                .order_by(MetadataChange.applied_at.desc(), MetadataChange.id.desc())
+            )
+        )
+        chosen = [
+            row
+            for row in rows
+            if (not from_field or (row.old_value or "") == from_field)
+            and (not to_field or (row.new_value or "") == to_field)
+        ]
+        counts: Counter[str] = Counter()
+        pending = 0
+        for row in chosen:
+            target = row.old_value or ""
+            corpus = session.get(CorpusPaper, row.corpus_id) if row.corpus_id else None
+            paper = session.get(Paper, row.paper_id) if row.paper_id else None
+            if paper is None and corpus is not None and corpus.paper_id:
+                paper = session.get(Paper, corpus.paper_id)
+            if corpus is None and paper is None:
+                counts["missing"] += 1
+                continue
+            current = (corpus.field if corpus is not None else paper.field) or ""
+            if current == target:
+                counts["already"] += 1
+                continue
+            if current != (row.new_value or ""):
+                counts["skipped"] += 1
+                continue
+            counts["revert"] += 1
+            if dry_run:
+                continue
+            try:
+                _lock_timeout(session)
+                if corpus is not None:
+                    corpus.field = target
+                if paper is not None and (paper.field or "") == (row.new_value or ""):
+                    paper.field = target
+                    _sync_question_fields(session, paper, target)
+                elif paper is not None and (paper.field or "") == target:
+                    _sync_question_fields(session, paper, target)
+                from publicpapers.service import new_id as _new_id
+
+                session.add(
+                    MetadataChange(
+                        id=_new_id(),
+                        paper_id=None if paper is None else paper.id,
+                        corpus_id=None if corpus is None else corpus.id,
+                        suggestion_id=None,
+                        kind="wrong_field",
+                        old_value=row.new_value,
+                        new_value=target,
+                        suggester_login=None,
+                        confirmer_count=0,
+                        suggested_at=datetime.now(timezone.utc),
+                        applied_at=datetime.now(timezone.utc),
+                        source="reclassify_revert",
+                    )
+                )
+                session.flush()
+            except DBAPIError as exc:
+                session.rollback()
+                print(f"revert stopped: {type(exc).__name__}", flush=True)
+                break
+            pending += 1
+            if pending >= 200:
+                session.commit()
+                pending = 0
+        if not dry_run and pending:
+            session.commit()
+        print(
+            "revert "
+            f"since={since.isoformat()} from={from_field or '*'} to={to_field or '*'} "
+            f"candidates={len(chosen)} revert={counts['revert']} already={counts['already']} "
+            f"skipped={counts['skipped']} missing={counts['missing']} dry_run={dry_run}",
+            flush=True,
+        )
+    finally:
+        if own_session:
+            session.close()
+    return 0
 
 
 # Set only by the reclassify job. Each stored-row batch then commits, or rolls
@@ -115,9 +255,12 @@ def reclassify(*, dry_run: bool = False, doi_cap: int | None = None) -> int:
             else:
                 session.commit()
         moves: list[tuple[str, str, str]] = []
+        resume = ("", "") if dry_run else _reclassify_resume(session)
+        if resume[0]:
+            print(f"reclassify resume {resume[0]}:{resume[1]}", flush=True)
         token = _batch_hook.set(session.rollback if dry_run else session.commit)
         try:
-            changed = reclassify_stored(session, works, moves)
+            changed = reclassify_stored(session, works, moves, resume=resume)
         finally:
             _batch_hook.reset(token)
         if dry_run:
@@ -361,6 +504,7 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
     found: dict[str, dict] = {}
     remaining: float | None = None
     missed: list[str] = []
+    rate_limited = False
     try:
         for start in range(0, len(dois), _OPENALEX_BATCH):
             if remaining is not None and remaining <= floor:
@@ -372,7 +516,11 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
             chunk = dois[start : start + _OPENALEX_BATCH]
             try:
                 works, remaining = openalex_batch(http, chunk, mailto, api_key)
-            except (RateLimited, UpstreamError, ValueError):
+            except RateLimited:
+                print("openalex rate limited; using stored topics", flush=True)
+                rate_limited = True
+                break
+            except (UpstreamError, ValueError):
                 print("openalex refresh stopped early", flush=True)
                 break
             found.update(works)
@@ -382,7 +530,7 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
             for doi in chunk:
                 if doi not in found:
                     missed.append(doi)
-        for doi in missed:
+        for doi in [] if rate_limited else missed:
             if remaining is not None and remaining <= floor:
                 print("openalex refresh stopped: remaining credits at floor", flush=True)
                 break
@@ -662,7 +810,7 @@ def apply_topic_fields(
             abstract=abstract,
             current=old_paper or old_row,
         )
-        new = decision["field"]
+        new = hold_medicine(old_paper or old_row, decision["field"], f"{title} {abstract}")
         if not new:
             continue
         _store_topic(row, work)
@@ -711,7 +859,7 @@ def apply_topic_fields(
             abstract=paper.abstract_text or "",
             current=old,
         )
-        new = decision["field"]
+        new = hold_medicine(old, decision["field"], f"{paper.title or ''} {paper.abstract_text or ''}")
         if not new:
             continue
         _store_topic(paper, work)
@@ -780,6 +928,22 @@ def _stored_fields(row, paper) -> list[str]:
     return stored
 
 
+_PLANT_NOT_ENGINEERING = re.compile(
+    r"plant hydraulic|\bcrops?\b|food security|botanical",
+    re.I,
+)
+
+
+def _row_text(row, paper, title: str) -> str:
+    parts = [title or ""]
+    for item in (row, paper):
+        if item is None:
+            continue
+        for attr in ("title", "topic_field", "topic_subfield", "subject", "abstract_text"):
+            parts.append(getattr(item, attr, None) or "")
+    return " ".join(part for part in parts if part)
+
+
 def _primary_destination(row, paper, title: str, proposed: str | None) -> str | None:
     """Field to write, or None when the row should stay as stored.
 
@@ -788,8 +952,11 @@ def _primary_destination(row, paper, title: str, proposed: str | None) -> str | 
     discipline. other, math, and physics wait for a top-3 fetch, as does any
     third field. A biology row also waits, so one Physiology or Biomedical
     Engineering primary cannot rename it.
+
+    A clinical or veterinary medicine row stays medicine. A biochemistry,
+    cell-biology, or animal parent id does not override a patient, a cancer,
+    or a veterinary case. Plant hydraulics is not engineering.
     """
-    del title
     if not _primary_only(row, paper):
         return proposed
     parent = _authoritative_field(row, paper)
@@ -800,13 +967,42 @@ def _primary_destination(row, paper, title: str, proposed: str | None) -> str | 
         return None
     if "biology" in stored:
         return None
+    blob = _row_text(row, paper, title)
+    if "medicine" in stored and hold_medicine("medicine", parent, blob) == "medicine" and parent != "medicine":
+        return None
+    if parent == "engineering" and _PLANT_NOT_ENGINEERING.search(blob):
+        return None
     return parent
+
+
+def _reclassify_resume(session) -> tuple[str, str]:
+    """Phase and last finished id. Empty when the previous run completed."""
+    row = session.get(JobWatermark, "reclassify")
+    raw = (row.cursor or "") if row is not None else ""
+    phase, _, ident = raw.partition(":")
+    if phase not in {"corpus", "paper"}:
+        return "", ""
+    return phase, ident
+
+
+def _save_reclassify_cursor(session, value: str) -> None:
+    """Remember the last finished id. Tests that do not commit a batch skip this."""
+    if _batch_hook.get() is None:
+        return
+    now = datetime.now(timezone.utc)
+    row = session.get(JobWatermark, "reclassify")
+    if row is None:
+        session.add(JobWatermark(name="reclassify", completed_at=now, cursor=value or None))
+        return
+    row.cursor = value or None
+    row.completed_at = now
 
 
 def reclassify_stored(
     session,
     works_by_doi: dict[str, dict] | None = None,
     moves: list[tuple[str, str, str]] | None = None,
+    resume: tuple[str, str] | None = None,
 ) -> int:
     """Recompute fields. The same rows and the same works change nothing the second time.
 
@@ -817,7 +1013,16 @@ def reclassify_stored(
     changed, decided = apply_topic_fields(session, works_by_doi or {}, moves)
     linked: set[str] = set()
     openalex_dois: set[str] = set()
-    for batch in _each_batch(session, CorpusPaper):
+    phase, ident = resume or ("", "")
+    corpus_start = ident if phase == "corpus" else ""
+    # A resume that skips earlier corpus rows must still know which papers
+    # those rows own. Otherwise the paper loop classifies them on its own.
+    if phase == "paper" or (phase == "corpus" and ident):
+        linked = set(
+            session.scalars(select(CorpusPaper.paper_id).where(CorpusPaper.paper_id.is_not(None)))
+        )
+    corpus_batches = () if phase == "paper" else _each_batch(session, CorpusPaper, start=corpus_start)
+    for batch in corpus_batches:
       for row in batch:
         doi = norm_doi(row.doi or "")
         paper = session.get(Paper, row.paper_id) if row.paper_id else None
@@ -897,6 +1102,11 @@ def reclassify_stored(
                 openalex_dois.add(doi)
             if target is None:
                 continue
+            if hold_medicine("medicine", target, _row_text(row, paper, "")) == "medicine" and target != "medicine":
+                if (row.field or "") == "medicine" or (
+                    paper is not None and (paper.field or "") == "medicine"
+                ):
+                    continue
             _mark_openalex(row)
             _mark_openalex(paper)
             moved = False
@@ -941,7 +1151,10 @@ def reclassify_stored(
             corpus=row,
         )
         changed += 1
-    for batch in _each_batch(session, Paper):
+      _save_reclassify_cursor(session, f"corpus:{batch[-1].id}")
+    paper_start = ident if phase == "paper" else ""
+    _save_reclassify_cursor(session, "paper:")
+    for batch in _each_batch(session, Paper, start=paper_start):
       for paper in batch:
         if paper.source == "calibration" or paper.id in linked or paper.id in decided:
             continue
@@ -986,20 +1199,23 @@ def reclassify_stored(
         note_reclassified_field(session, paper, old, new)
         _remember(moves, doi, old, new)
         changed += 1
+      _save_reclassify_cursor(session, f"paper:{batch[-1].id}")
     changed += _revert_pr35_medicine_moves(session, moves, decided)
     changed += close_satisfied_field_suggestions(session)
+    _save_reclassify_cursor(session, "")
     return changed
 
 
-def _each_batch(session, model, size: int | None = None):
+def _each_batch(session, model, size: int | None = None, start: str = ""):
     """Load a slice, then drop it. A full table must not sit in memory.
 
     The reclassify job commits or rolls back after each slice, so the
-    transaction does not stay open for the whole table.
+    transaction does not stay open for the whole table. ``start`` is the last
+    id already finished, so a timed-out run continues there.
     """
     if size is None:
         size = _batch_size.get()
-    last = ""
+    last = start or ""
     while True:
         rows = list(
             session.scalars(select(model).where(model.id > last).order_by(model.id).limit(size))
@@ -1030,28 +1246,34 @@ def _sync_question_fields(session, paper, new: str) -> None:
 
 
 def _assign_field(session, row, paper, new: str, moves, doi: str, *, source: str | None) -> int:
+    blob = _row_text(row, paper, "")
+    row_new = hold_medicine(row.field if row is not None else None, new, blob) or new
+    paper_new = hold_medicine(paper.field if paper is not None else None, new, blob) or new
     note_old = None
+    note_new = None
     moved = False
-    if row is not None and (row.field or "") != new:
+    if row is not None and (row.field or "") != row_new:
         old = row.field or ""
-        row.field = new
-        _remember(moves, doi, old, new)
+        row.field = row_new
+        _remember(moves, doi, old, row_new)
         note_old = old
+        note_new = row_new
         moved = True
-    if paper is not None and (paper.field or "") != new:
+    if paper is not None and (paper.field or "") != paper_new:
         old = paper.field or ""
-        paper.field = new
+        paper.field = paper_new
         if note_old is None:
-            _remember(moves, doi, old, new)
+            _remember(moves, doi, old, paper_new)
         note_old = old
+        note_new = paper_new
         moved = True
     if source == _OPENALEX_SOURCE:
         _mark_openalex(row)
         _mark_openalex(paper)
-    if moved:
-        _sync_question_fields(session, paper, new)
-    if moved and note_old is not None:
-        note_reclassified_field(session, paper, note_old, new, corpus=row)
+    if moved and paper is not None:
+        _sync_question_fields(session, paper, paper.field or paper_new)
+    if moved and note_old is not None and note_new is not None:
+        note_reclassified_field(session, paper, note_old, note_new, corpus=row)
     return 1 if moved else 0
 
 

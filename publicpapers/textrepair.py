@@ -166,7 +166,9 @@ def repair_text(text: str) -> str:
     return current.replace("\u00a0", " ")
 
 
-_STILL_GARBLED = re.compile(r"â€|â‚|âˆ|Ã[\u0080-\u00bf]|Â[\s\u00a0]|\ufffd")
+# â plus a cp1252 punctuation mark, or â plus the same byte left as a C1 control
+# when the text was decoded as Latin-1 instead of cp1252.
+_STILL_GARBLED = re.compile(r"â€|â‚|âˆ|â[\u0080-\u009f]|Ã[\u0080-\u00bf]|Â[\s\u00a0]|\ufffd")
 
 
 def still_garbled(text: str) -> bool:

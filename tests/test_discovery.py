@@ -1995,6 +1995,64 @@ def test_question_draws_cover_large_fields(client):
         session.close()
 
 
+def test_stored_r_listing_and_document_residue_are_retired(client):
+    """The live items are a two-assignment R listing and a leading 'document' leftover."""
+    from publicpapers.discovery import passage_is_acceptable, question_item_text, retire_reference_question_items
+
+    listing = (
+        "fit <- glm(y ~ x + z, data = study)\n"
+        "pred <- predict(fit, type = \"response\")\n"
+        "The printed output lists the coefficients for each term in the model. "
+        "The same fit is repeated on the held out rows from the second site. "
+        "A reader can compare the two sets of coefficients after the refit.\n"
+    )
+    residue = (
+        "document The treated group improved after adjustment for age and site. "
+        "The same change appeared at the second visit in the follow up sample. "
+        "A larger sample would show whether the result holds in the next cohort."
+    )
+    kept = (
+        "This document reports that the treated group improved after adjustment for age and site. "
+        "The same change appeared at the second visit in the follow up sample. "
+        "A larger sample would show whether the result holds in the next cohort."
+    )
+    assert passage_is_acceptable(listing) is False
+    assert passage_is_acceptable(residue) is False
+    assert passage_is_acceptable(kept) is True
+    add_paper(client, doi="10.9/r-two-assign", field="math", texts=[("statistic", kept)])
+    add_paper(client, doi="10.9/leading-document", field="math", texts=[("statistic", kept)])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Paper
+
+        code_paper = session.scalar(select(Paper).where(Paper.doi == "10.9/r-two-assign"))
+        residue_paper = session.scalar(select(Paper).where(Paper.doi == "10.9/leading-document"))
+        code_item = Item(
+            id=new_id(),
+            paper_id=code_paper.id,
+            kind="question_extraction",
+            position=8,
+            text=question_item_text(listing),
+            is_hidden_test=False,
+        )
+        residue_item = Item(
+            id=new_id(),
+            paper_id=residue_paper.id,
+            kind="question_extraction",
+            position=8,
+            text=question_item_text(residue),
+            is_hidden_test=False,
+        )
+        session.add_all([code_item, residue_item])
+        session.commit()
+        assert retire_reference_question_items(session) >= 2
+        session.commit()
+        assert session.get(Item, code_item.id).retired_at is not None
+        assert session.get(Item, residue_item.id).retired_at is not None
+    finally:
+        session.close()
+
+
 def test_new_pages_do_not_use_forbidden_words():
     banned = ("fraud", "prize", "payment", "reward")
     roots = [

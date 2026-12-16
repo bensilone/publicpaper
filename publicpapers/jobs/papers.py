@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextvars
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -81,10 +82,17 @@ def main(argv: list[str] | None = None) -> int:
     return reclassify(dry_run=bool(args.dry_run), doi_cap=args.doi_cap)
 
 
+# Set only by the reclassify job. Each stored-row batch then commits, or rolls
+# back when this is a dry run, so no transaction holds corpus_papers for the
+# whole pass or during the OpenAlex fetch.
+_batch_hook: contextvars.ContextVar = contextvars.ContextVar("reclassify_batch_hook", default=None)
+_batch_size: contextvars.ContextVar = contextvars.ContextVar("reclassify_batch_size", default=200)
+
+
 def reclassify(*, dry_run: bool = False, doi_cap: int | None = None) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
-    init_db(engine)
+    init_db(engine, corpus_indexes=False)
     session = make_session_factory(engine)()
     cap = settings.reclassify_doi_cap if doi_cap is None else doi_cap
     try:
@@ -98,8 +106,20 @@ def reclassify(*, dry_run: bool = False, doi_cap: int | None = None) -> int:
         except Exception:
             print("openalex refresh skipped", flush=True)
             works = {}
+            session.rollback()
+        else:
+            # Miss marks are a short write. End that transaction before the
+            # field pass. A dry run keeps none of them.
+            if dry_run:
+                session.rollback()
+            else:
+                session.commit()
         moves: list[tuple[str, str, str]] = []
-        changed = reclassify_stored(session, works, moves)
+        token = _batch_hook.set(session.rollback if dry_run else session.commit)
+        try:
+            changed = reclassify_stored(session, works, moves)
+        finally:
+            _batch_hook.reset(token)
         if dry_run:
             session.rollback()
         else:
@@ -331,6 +351,8 @@ def _fetch_openalex_for_reclassify(session, contact: str, *, cap: int, floor: in
     """
     seen: set[str] = set()
     dois = _refresh_dois(session, cap, seen)
+    # The DOI read must not stay open across the network calls.
+    session.commit()
     if not dois:
         return {}
     print(f"openalex refresh dois={len(dois)} cap={cap}", flush=True)
@@ -969,8 +991,14 @@ def reclassify_stored(
     return changed
 
 
-def _each_batch(session, model, size: int = 200):
-    """Load a slice, then drop it. A full table must not sit in memory."""
+def _each_batch(session, model, size: int | None = None):
+    """Load a slice, then drop it. A full table must not sit in memory.
+
+    The reclassify job commits or rolls back after each slice, so the
+    transaction does not stay open for the whole table.
+    """
+    if size is None:
+        size = _batch_size.get()
     last = ""
     while True:
         rows = list(
@@ -981,6 +1009,9 @@ def _each_batch(session, model, size: int = 200):
         yield rows
         last = rows[-1].id
         session.flush()
+        hook = _batch_hook.get()
+        if hook is not None:
+            hook()
         session.expire_all()
 
 

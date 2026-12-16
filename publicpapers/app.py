@@ -174,7 +174,7 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = make_engine(settings.database_url)
-        init_db(engine)
+        init_db(engine, corpus_indexes=False)
         app.state.engine = engine
         app.state.Session = make_session_factory(engine)
         app.state.storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)

@@ -75,25 +75,73 @@ def _repair_stripped_dash(text: str) -> str:
     return text
 
 
-def repair_cp1252_utf8(text: str) -> str | None:
-    """UTF-8 read as cp1252, such as childrenâ€™s, humanâ€“machine, and Î³.
+def _sloppy_cp1252_bytes(text: str) -> bytes | None:
+    """Encode as cp1252. Undefined bytes (0x81 and the other C1 gaps) stay as themselves.
 
-    A string that is already Unicode does not survive the round trip.
+    UTF-8 superscripts use those bytes. A strict cp1252 encode refuses them,
+    so a subscript or superscript never round-trips unless the gap is kept.
+    """
+    out = bytearray()
+    for char in text:
+        try:
+            out.extend(char.encode("cp1252"))
+        except UnicodeEncodeError:
+            code = ord(char)
+            if code <= 0xFF:
+                out.append(code)
+                continue
+            return None
+    return bytes(out)
+
+
+def repair_cp1252_utf8(text: str) -> str | None:
+    """UTF-8 read as cp1252, such as childrenâ€™s, kâ‚‚, and Î³.
+
+    A string that is already Unicode does not survive the round trip. A
+    truncated sequence such as a lone â‚ is left for the caller to retire.
     """
     if not text or not any(mark in text for mark in ("â", "Ã", "Â", "Î")):
         return None
-    try:
-        fixed = text.encode("cp1252").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
+    raw = _sloppy_cp1252_bytes(text)
+    if raw is None:
         return None
-    if fixed == text:
+    try:
+        fixed = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if fixed == text or "\ufffd" in fixed:
         return None
     return fixed
 
 
+# One cp1252 byte, so a subscript elsewhere in the string can still round-trip.
+# repair_text puts an en dash back in its place.
+_DASH_MARK = "\x1e"
+
+
+def _prepare_truncated_dash(text: str) -> str:
+    """â€ followed by an ASCII letter is a broken dash. A full â€˜ sequence is left to decode."""
+
+    def repl(match: re.Match[str]) -> str:
+        nxt = match.group(1)
+        if not nxt:
+            return _DASH_MARK
+        try:
+            raw = nxt.encode("cp1252")
+        except UnicodeEncodeError:
+            return _DASH_MARK + nxt
+        if len(raw) == 1 and 0x80 <= raw[0] <= 0xBF:
+            return match.group(0)
+        return _DASH_MARK + nxt
+
+    return re.sub(r"\u00e2\u20ac(.?)", repl, text)
+
+
 def repair_text(text: str) -> str:
     """Repair mojibake. A second call returns the same string."""
-    current = repair_cp1252_utf8(text) or repair_latin1_utf8(text) or text
+    prepared = _prepare_truncated_dash(text)
+    current = repair_cp1252_utf8(prepared) or repair_latin1_utf8(prepared) or prepared
+    current = current.replace(_DASH_MARK, "–")
     try:
         import ftfy
         from ftfy import TextFixerConfig
@@ -116,6 +164,14 @@ def repair_text(text: str) -> str:
         current = _repair_stripped_dash(current)
     current = _repair_partial(current)
     return current.replace("\u00a0", " ")
+
+
+_STILL_GARBLED = re.compile(r"â€|â‚|âˆ|Ã[\u0080-\u00bf]|Â[\s\u00a0]|\ufffd")
+
+
+def still_garbled(text: str) -> bool:
+    """True when a cp1252/UTF-8 round trip left a mojibake mark behind."""
+    return _STILL_GARBLED.search(text or "") is not None
 
 
 def repaired_or_none(text: str) -> str | None:

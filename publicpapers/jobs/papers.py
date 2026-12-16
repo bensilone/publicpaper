@@ -658,6 +658,7 @@ def apply_topic_fields(
             _remember(moves, doi, old_row, new)
         if paper_changed:
             paper.field = new
+            _sync_question_fields(session, paper, new)
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
         note_reclassified_field(
@@ -907,6 +908,7 @@ def reclassify_stored(
             _remember(moves, doi, old_row, new)
         if paper_changed:
             paper.field = new
+            _sync_question_fields(session, paper, new)
             if not row_changed or old_paper != old_row:
                 _remember(moves, doi, old_paper or "", new)
         note_reclassified_field(
@@ -986,6 +988,16 @@ def _assign_openalex(session, row, paper, new: str, moves, doi: str) -> int:
     return _assign_field(session, row, paper, new, moves, doi, source=_OPENALEX_SOURCE)
 
 
+def _sync_question_fields(session, paper, new: str) -> None:
+    """Open questions store a copy of the paper field. Serving reads the paper."""
+    if paper is None:
+        return
+    from publicpapers.models import OpenQuestion
+
+    for question in session.scalars(select(OpenQuestion).where(OpenQuestion.paper_id == paper.id)):
+        question.field = new
+
+
 def _assign_field(session, row, paper, new: str, moves, doi: str, *, source: str | None) -> int:
     note_old = None
     moved = False
@@ -1005,6 +1017,8 @@ def _assign_field(session, row, paper, new: str, moves, doi: str, *, source: str
     if source == _OPENALEX_SOURCE:
         _mark_openalex(row)
         _mark_openalex(paper)
+    if moved:
+        _sync_question_fields(session, paper, new)
     if moved and note_old is not None:
         note_reclassified_field(session, paper, note_old, new, corpus=row)
     return 1 if moved else 0

@@ -1037,34 +1037,37 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
     }
 
 
-def _rotate_question_field(session: Session, contributor: Contributor, items: list[Item]) -> Item | None:
-    """Prefer the field this account has been served least, inside its interests."""
-    papers = {
-        paper.id: paper
-        for paper in session.scalars(select(Paper).where(Paper.id.in_([item.paper_id for item in items])))
-    }
-    interests = [field for field in (contributor.fields or []) if field in FIELDS]
-    grouped: dict[str, list[Item]] = {}
-    for item in items:
-        paper = papers.get(item.paper_id)
-        field = paper.field if paper is not None else "other"
-        if interests and field not in interests:
-            continue
-        grouped.setdefault(field, []).append(item)
-    if not grouped:
-        return items[0]
-    counts = {
-        field: int(count)
-        for field, count in session.execute(
-            select(Paper.field, func.count())
-            .join(Item, Item.paper_id == Paper.id)
-            .join(Lease, Lease.item_id == Item.id)
-            .where(Lease.contributor_id == contributor.id, Item.kind == "question_extraction")
-            .group_by(Paper.field)
+def _random_question_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    filters: list,
+) -> Item | None:
+    """One eligible question, each open item equally likely.
+
+    A sample_key window plus an alphabetical least-served field only sees the
+    fields inside that window, so a large field outside the window is never
+    served. The probe is one row at a random key, the same draw as other kinds.
+    """
+    base = select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters)
+    total = int(
+        session.scalar(
+            select(func.count()).select_from(Item).join(Paper, Paper.id == Item.paper_id).where(*filters)
         )
-    }
-    field = min(grouped, key=lambda name: (counts.get(name, 0), name))
-    return random.choice(grouped[field])
+        or 0
+    )
+    if total == 0:
+        return None
+    # A probe that wraps to the smallest sample_key serves only that row when
+    # keys occupy a small part of the range. An offset into the question pool
+    # is uniform. The pool is the open question units, not the confirmation set.
+    for _ in range(8):
+        offset = random.randrange(total)
+        row = session.scalars(base.order_by(Item.sample_key, Item.id).offset(offset).limit(1)).first()
+        if row is not None and _item_is_assignable(session, row, contributor, settings, now):
+            return row
+    return None
 
 
 def _choose_discovery_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item | None:
@@ -1086,6 +1089,11 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
             filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
         elif contributor.recency == "newer":
             filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+        if kind == "question_extraction":
+            chosen = _random_question_item(session, contributor, settings, now, filters)
+            if chosen is not None:
+                return chosen
+            continue
         probe = random.randrange(1, 2_147_483_647)
         base = select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters)
         rows = list(
@@ -1108,10 +1116,6 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
                 assignable.append(item)
         if not assignable:
             continue
-        if kind == "question_extraction":
-            chosen = _rotate_question_field(session, contributor, assignable)
-            if chosen is not None:
-                return chosen
         return assignable[0]
     papers = list(
         session.scalars(

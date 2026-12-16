@@ -1823,6 +1823,178 @@ def test_corpus_abstracts_are_promoted_up_to_the_field_cap(client, caplog):
         session.close()
 
 
+def test_code_listings_and_latex_residue_are_retired(client):
+    from publicpapers.discovery import passage_lacks_prose, retire_reference_question_items
+
+    listing = (
+        "library(ggplot2)\n"
+        "fit <- lm(y ~ x, data = df);\n"
+        "draw <- function(x) {\n"
+        "  result <- mean(x);\n"
+        "  return(result);\n"
+        "}\n"
+        "summary <- function(model) {\n"
+        "  print(model);\n"
+        "  return(model);\n"
+        "}\n"
+    )
+    residue = (
+        "document The estimate document was document begin the model document "
+        "x y z document of a document result document end document value"
+    )
+    prose = (
+        "The treated group improved after adjustment for age and site. "
+        "The same change appeared at the second visit. "
+        "A larger sample would show whether the result holds."
+    )
+    assert passage_lacks_prose(listing) is True
+    assert passage_lacks_prose(residue) is True
+    assert passage_lacks_prose(prose) is False
+    add_paper(client, doi="10.9/code-listing", field="math", texts=[("statistic", prose)])
+    add_paper(client, doi="10.9/latex-residue", field="math", texts=[("statistic", prose)])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Paper
+
+        code_paper = session.scalar(select(Paper).where(Paper.doi == "10.9/code-listing"))
+        residue_paper = session.scalar(select(Paper).where(Paper.doi == "10.9/latex-residue"))
+        code_item = Item(
+            id=new_id(),
+            paper_id=code_paper.id,
+            kind="question_extraction",
+            position=8,
+            text="Passage: " + listing,
+            is_hidden_test=False,
+        )
+        residue_item = Item(
+            id=new_id(),
+            paper_id=residue_paper.id,
+            kind="question_extraction",
+            position=9,
+            text="Passage: " + residue,
+            is_hidden_test=False,
+        )
+        session.add_all([code_item, residue_item])
+        session.commit()
+        assert retire_reference_question_items(session) >= 2
+        session.commit()
+        assert session.get(Item, code_item.id).retired_at is not None
+        assert session.get(Item, residue_item.id).retired_at is not None
+    finally:
+        session.close()
+
+
+def test_subscript_mojibake_is_repaired_and_a_fragment_is_retired(client):
+    from publicpapers.discovery import repair_garbled_units
+    from publicpapers.textrepair import repair_text, still_garbled
+
+    subscript = "The constant is k\u00e2\u201a\u201a in the printed formula."
+    truncated = "The constant is k\u00e2\u201a and was not decoded."
+    assert "\u2082" in repair_text(subscript)
+    assert still_garbled(repair_text(subscript)) is False
+    assert still_garbled(repair_text(truncated)) is True
+    add_paper(client, doi="10.9/mojibake-claim", field="math", texts=[("statistic", "A short note.")])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Paper
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/mojibake-claim"))
+        whole = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=4,
+            text="Claim: " + subscript + " Scale 10\u00e2\u20ace.",
+            is_hidden_test=False,
+        )
+        broken = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=5,
+            text="Claim: " + truncated,
+            is_hidden_test=False,
+        )
+        session.add_all([whole, broken])
+        session.commit()
+        repaired, retired = repair_garbled_units(session)
+        session.commit()
+        assert repaired >= 1
+        assert retired >= 1
+        assert "\u2082" in session.get(Item, whole.id).text
+        assert session.get(Item, whole.id).retired_at is None
+        assert session.get(Item, broken.id).retired_at is not None
+    finally:
+        session.close()
+
+
+def test_question_draws_cover_large_fields(client):
+    from publicpapers.models import Contributor, Paper
+    from publicpapers.service import _choose_discovery_item
+
+    make_user(client, "drawer")
+    prose = (
+        "The treated group improved after adjustment for age and site. "
+        "The same change appeared at the second visit."
+    )
+    fields = {
+        "medicine": 12,
+        "psychology": 8,
+        "biology": 4,
+        "social_science": 4,
+        "math": 4,
+    }
+    session = client.app.state.Session()
+    try:
+        running = 0
+        for field, count in fields.items():
+            for index in range(count):
+                running += 1
+                paper = Paper(
+                    id=new_id(),
+                    doi=f"10.9/draw-{field}-{index}",
+                    title=f"Paper {field} {index}",
+                    authors=[],
+                    year=2020,
+                    field=field,
+                    source="pmc_oa",
+                    public=True,
+                    content_hash=f"sha256:draw-{field}-{index}",
+                    storage_key="",
+                    byte_size=1,
+                    created_at=utcnow(),
+                )
+                session.add(paper)
+                session.flush()
+                session.add(
+                    Item(
+                        id=new_id(),
+                        paper_id=paper.id,
+                        kind="question_extraction",
+                        position=1,
+                        text="Passage: " + prose,
+                        is_hidden_test=False,
+                        sample_key=running * 50000,
+                    )
+                )
+        session.commit()
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "drawer"))
+        person.fields = []
+        session.commit()
+        settings = client.app.state.settings
+        seen: dict[str, int] = {}
+        for _ in range(200):
+            item = _choose_discovery_item(session, person, settings, utcnow())
+            assert item is not None and item.kind == "question_extraction"
+            field = session.get(Paper, item.paper_id).field
+            seen[field] = seen.get(field, 0) + 1
+        assert set(fields) <= set(seen)
+        assert seen["medicine"] > seen["math"]
+        assert seen["psychology"] > seen["biology"]
+    finally:
+        session.close()
+
+
 def test_new_pages_do_not_use_forbidden_words():
     banned = ("fraud", "prize", "payment", "reward")
     roots = [

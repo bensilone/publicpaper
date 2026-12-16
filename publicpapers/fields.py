@@ -842,7 +842,13 @@ _CLINICAL_TOPIC = re.compile(
     r"surgery|patient|disease|cancer|clinical|epidemi|cardio|nursing|hospital|ehr\b|health record",
     re.I,
 )
-_DEVICE_CONTEXT = re.compile(r"\b(arduino|\biot\b|desk lamp|activity recognition)\b", re.I)
+# A device, not a measurement method. Activity recognition and pose recognition
+# are how WMSD papers measure posture, so they do not count.
+_DEVICE_CONTEXT = re.compile(
+    r"\b(arduino|\biot\b|desk lamp|sensor device|wearable hardware|wearable device|"
+    r"wearable sensor|microcontroller|\bembedded\b)\b",
+    re.I,
+)
 
 
 def _topic_blob(topic: dict) -> str:
@@ -868,17 +874,15 @@ def _primary_is_clinical(topics: list[dict]) -> bool:
 
 
 def _device_context(text: str, topics: list[dict]) -> bool:
-    """A desk lamp, Arduino, or IoT paper, or a sibling engineering or CS topic."""
+    """True when the title or a topic names a device.
+
+    An engineering or computer-science sibling is not enough. Activity
+    recognition and pose recognition are the measurement method in
+    occupational-health papers.
+    """
     if _DEVICE_CONTEXT.search(text or ""):
         return True
-    for topic in topics:
-        if _musculoskeletal_topic(topic):
-            continue
-        if _DEVICE_CONTEXT.search(_topic_blob(topic)):
-            return True
-        if _classify_topic(topic) in {"engineering", "computer_science"}:
-            return True
-    return False
+    return any(_DEVICE_CONTEXT.search(_topic_blob(topic)) for topic in topics)
 
 
 def _rehome_device_ergonomics(

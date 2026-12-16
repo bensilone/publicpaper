@@ -1294,14 +1294,6 @@ def test_topic_names_correct_a_wrong_parent():
         _propose("WMSDs risk factors among shift workers with chronic low back pain", wmsd, current="medicine")
         == "medicine"
     )
-    assert _propose("Work-posture recognition and musculoskeletal pain", wmsd, current="medicine") == "medicine"
-    lamp = _topic(
-        "Social Sciences",
-        "Social Sciences",
-        "Human Factors and Ergonomics",
-        "Ergonomics and Musculoskeletal Disorders",
-        score=0.7,
-    )
     activity = _topic(
         "Physical Sciences",
         "Computer Science",
@@ -1310,11 +1302,65 @@ def test_topic_names_correct_a_wrong_parent():
         score=0.45,
         field_id="https://openalex.org/fields/17",
     )
+    pose = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Vision and Pattern Recognition",
+        "Human Pose and Action Recognition",
+        score=0.4,
+        field_id="https://openalex.org/fields/17",
+    )
+    assert (
+        _propose(
+            "Current Trends in Artificial Intelligence for Recognizing Work Postures to Prevent injury",
+            wmsd,
+            activity,
+            pose,
+            current="medicine",
+        )
+        == "medicine"
+    )
+    emg = _topic(
+        "Life Sciences",
+        "Engineering",
+        "Biomedical Engineering",
+        "Muscle activation and electromyography studies",
+        score=0.4,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose("Seat-Height Effects During Seated Shoe Donning in Older Adults", wmsd, emg, current="medicine")
+        == "medicine"
+    )
+    vibration = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Mechanical Engineering",
+        "Vehicle Noise and Vibration Control",
+        score=0.4,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose(
+            "Visual-Inertial Fusion Framework for Isolating Seated Human-Body Vibration",
+            wmsd,
+            vibration,
+            current="medicine",
+        )
+        == "medicine"
+    )
+    lamp = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Musculoskeletal Disorders",
+        score=0.7,
+    )
     arduino = _topic(
         "Physical Sciences",
         "Engineering",
         "Electrical and Electronic Engineering",
-        "Arduino and IoT",
+        "Arduino and IoT Applications",
         score=0.3,
         field_id="https://openalex.org/fields/22",
     )

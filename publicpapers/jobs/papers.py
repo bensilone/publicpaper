@@ -1015,10 +1015,9 @@ def reclassify_stored(
     openalex_dois: set[str] = set()
     phase, ident = resume or ("", "")
     corpus_start = ident if phase == "corpus" else ""
-    # A paper-phase resume does not walk corpus rows, so rebuild the set of
-    # papers those rows already own. Otherwise the paper loop classifies them
-    # again and can disagree with the corpus row.
-    if phase == "paper":
+    # A resume that skips earlier corpus rows must still know which papers
+    # those rows own. Otherwise the paper loop classifies them on its own.
+    if phase == "paper" or (phase == "corpus" and ident):
         linked = set(
             session.scalars(select(CorpusPaper.paper_id).where(CorpusPaper.paper_id.is_not(None)))
         )

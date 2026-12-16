@@ -966,9 +966,16 @@ def _apply_title_phrase(
     if re.search(r"raman thermometry|milli-flows?", blob, re.I) and scores.get("math"):
         if any("applied mathematics" in _topic_blob(topic) for topic in topics):
             scores["physics"] = scores.pop("math")
-    if re.search(r"quantum neural network|quantum architecture search", blob, re.I) and scores.get("physics"):
-        if "computer_science" not in scores:
-            scores["computer_science"] = scores.pop("physics")
+    # Quantum computing written as a network: "quantum" plus CNN, convolutional,
+    # neural network, or architecture search. "quantum-classical convolutional
+    # neural networks" counts. A physics title that only says quantum does not.
+    if (
+        re.search(r"\bquantum\b", blob, re.I)
+        and re.search(r"\bcnn\b|convolutional|neural networks?|architecture search", blob, re.I)
+        and scores.get("physics")
+        and "computer_science" not in scores
+    ):
+        scores["computer_science"] = scores.pop("physics")
     if re.search(r"stream-of-consciousness", blob, re.I) and scores.get("social_science"):
         scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     if re.search(r"\bforecasting evaluation\b", blob, re.I) and set(scores) <= {"other", "math"}:
@@ -1232,18 +1239,15 @@ def medicine_may_leave(text: str) -> bool:
 
 
 def hold_medicine(current: str | None, proposed: str | None, text: str) -> str | None:
-    """Keep medicine unless the move is allowed.
+    """Keep medicine when the text is clinical.
 
-    A clinical title never leaves medicine. A move to biology also requires
-    clearly non-clinical basic science, so a cell or organism parent does not
-    override a patient-facing paper. A non-clinical move to chemistry or
-    psychology, such as a polymer or a hearing topic, still happens.
+    A clinical title never leaves. A biology OpenAlex topic with no clinical
+    signal may move, without a basic-science keyword. A non-clinical move to
+    chemistry or psychology, such as a polymer or a hearing topic, still happens.
     """
     if current != "medicine" or not proposed or proposed == "medicine":
         return proposed
     if clinical_medicine_text(text):
-        return "medicine"
-    if proposed == "biology" and not medicine_may_leave(text):
         return "medicine"
     return proposed
 

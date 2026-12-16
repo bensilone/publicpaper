@@ -49,6 +49,18 @@ def test_clinical_and_veterinary_medicine_are_not_rewritten():
         ("yeast cell culture assay", "13", "medicine", "biology"),
         ("mosquito bionomics in the dry season", "13", "medicine", "biology"),
         ("Leishmania transcriptome of the promastigote", "13", "medicine", "biology"),
+        (
+            "Synaptic effects of interleukin-6 on human iPSC-derived dopaminergic neurons",
+            "13",
+            "medicine",
+            "biology",
+        ),
+        (
+            "Circadian tryptophan metabolism contributes to systemic aryl hydrocarbon receptor activity",
+            "13",
+            "medicine",
+            "biology",
+        ),
         ("classroom achievement and schools", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "33", "medicine", None),
@@ -64,7 +76,7 @@ def test_clinical_and_veterinary_medicine_are_not_rewritten():
         assert got == expected, (title, got)
         if expected and expected != stored:
             counts[(stored, expected)] = counts.get((stored, expected), 0) + 1
-    assert counts[("medicine", "biology")] == 3
+    assert counts[("medicine", "biology")] == 5
     assert medicine_may_leave("A rare cause of partial small bowel obstruction") is False
     assert reclassify_field(
         "medicine",
@@ -328,11 +340,20 @@ def test_tester_papers_follow_the_topic_rules():
         "Quantum information",
         field_id="https://openalex.org/fields/31",
     )
-    assert _propose("A quantum neural network for architecture search", quantum, "physics") == "computer_science"
     assert (
-        _propose("Quantum architecture search for a variational circuit", quantum, "physics")
+        _propose(
+            "Symmetry-constrained hybrid quantum-classical convolutional neural networks "
+            "for rotation-robust face recognition",
+            quantum,
+            "physics",
+        )
         == "computer_science"
     )
+    assert (
+        _propose("Training-Free Quantum Architecture Search Under Realistic Noise", quantum, "physics")
+        == "computer_science"
+    )
+    assert _propose("Quantum optics of a trapped ion", quantum, "physics") == "physics"
 
 
 def test_paper_phase_resume_skips_papers_owned_by_a_corpus_row(client):
@@ -384,6 +405,73 @@ def test_paper_phase_resume_skips_papers_owned_by_a_corpus_row(client):
         assert reclassify_stored(session, {}, resume=("paper", "")) >= 1
         session.commit()
         assert session.get(Paper, owned.id).field == "social_science"
+        assert session.get(Paper, free.id).field == "computer_science"
+    finally:
+        session.close()
+
+
+def test_corpus_phase_resume_keeps_papers_owned_before_the_cursor(client):
+    """Papers owned by corpus rows before the cursor stay with that row."""
+    session = client.app.state.Session()
+    try:
+        early = Paper(
+            id=new_id(),
+            doi=None,
+            title="Deep learning and natural language processing",
+            authors=[],
+            year=2024,
+            field="social_science",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:early",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        free = Paper(
+            id=new_id(),
+            doi=None,
+            title="Deep learning and natural language processing",
+            authors=[],
+            year=2024,
+            field="social_science",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:free-corpus",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add_all([early, free])
+        session.flush()
+        session.add(
+            CorpusPaper(
+                id="aaa-before-cursor",
+                doi=None,
+                title="Deep learning and natural language processing",
+                field="social_science",
+                paper_id=early.id,
+                source_url="https://example.test/early",
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        session.add(
+            CorpusPaper(
+                id="zzz-after-cursor",
+                doi=None,
+                title="A short unrelated note",
+                field="other",
+                source_url="https://example.test/late",
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        session.commit()
+        assert reclassify_stored(session, {}, resume=("corpus", "mmm-cursor")) >= 1
+        session.commit()
+        assert session.get(Paper, early.id).field == "social_science"
+        assert session.get(CorpusPaper, "aaa-before-cursor").field == "social_science"
         assert session.get(Paper, free.id).field == "computer_science"
     finally:
         session.close()

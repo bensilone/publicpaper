@@ -218,7 +218,12 @@ def snap_to_sentences(text: str) -> str:
 def _code_listing(text: str) -> bool:
     """R or Python source, recognized by syntax density rather than a filename."""
     blob = text or ""
-    marks = blob.count("<-")
+    arrows = blob.count("<-")
+    # Two R assignments are a listing even with no braces. One assignment plus
+    # a library or function call is the same.
+    if arrows >= 2:
+        return True
+    marks = arrows
     if re.search(r"\blibrary\s*\(", blob):
         marks += 2
     if re.search(r"\bfunction\s*\(", blob):
@@ -238,6 +243,14 @@ def _latex_residue(text: str) -> bool:
     """Leftovers after math was stripped: begin/end, or repeated 'document'."""
     blob = text or ""
     if re.search(r"\\begin\b|\\end\b", blob):
+        return True
+    # A leftover "document" from \\begin{document} is not "this document".
+    if re.match(r"(?i)\s*document\b", blob):
+        return True
+    if re.search(r"(?i)\bdocument\b", blob) and re.search(
+        r"(?i)\b(?:the|this|a|an|our|their|its|that|each)\s+document\b",
+        blob,
+    ) is None:
         return True
     words = re.findall(r"[A-Za-z]+", blob)
     if not words:

@@ -333,3 +333,63 @@ def test_mojibake_is_repaired_and_item_status_is_public(client):
         session.close()
     again = client.get(f"/api/items/{item_id}", headers=auth("status-reader")).json()
     assert again["status"] == "retired"
+
+
+def test_startup_repairs_or_retires_a_mojibake_code_claim(client):
+    """The live claim still has kâ‚ and 10â€e. Startup scans stored code units."""
+    from publicpapers.checks.code_links import retire_unusable_code_units
+    from publicpapers.textrepair import still_garbled
+
+    repaired_claim = (
+        "The fitted model sets k\u00e2\u201a\u201a to 12 and the scale 10\u00e2\u20ace3 "
+        "parameters in the training configuration for the full participant sample."
+    )
+    broken_claim = (
+        "The fitted model sets k\u00e2\u201a to 12 and keeps the broken sequence "
+        "in the training configuration for the full participant sample."
+    )
+    assert "\u2082" in repair_text(repaired_claim)
+    assert still_garbled(repair_text(broken_claim)) is True
+    add_paper(client, doi="10.9/live-mojibake", field="math", texts=[("statistic", "A short note.")])
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/live-mojibake"))
+        whole = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=4,
+            text=unit_instructions(
+                claim=repaired_claim,
+                host="github",
+                url="https://github.com/example/study",
+                version="abc123",
+            ),
+            is_hidden_test=False,
+        )
+        broken = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=5,
+            text=unit_instructions(
+                claim=broken_claim,
+                host="github",
+                url="https://github.com/example/study",
+                version="abc123",
+            ),
+            is_hidden_test=False,
+        )
+        session.add_all([whole, broken])
+        session.commit()
+        retire_unusable_code_units(session)
+        session.commit()
+        kept = session.get(Item, whole.id)
+        assert kept.retired_at is None
+        assert "\u2082" in kept.text
+        assert "\u00e2\u201a" not in kept.text
+        assert session.get(Item, broken.id).retired_at is not None
+    finally:
+        session.close()

@@ -260,7 +260,11 @@ def claim_is_usable(sentence: str) -> bool:
     Captions, headers, ethics statements, and sentences with no computational
     detail are not.
     """
-    sentence = jats_to_plain(sentence)
+    from publicpapers.textrepair import repair_text, still_garbled
+
+    sentence = repair_text(jats_to_plain(sentence))
+    if still_garbled(sentence):
+        return False
     if not sentence or looks_like_caption(sentence) or _looks_like_header(sentence):
         return False
     if _ETHICS.search(sentence):
@@ -1252,8 +1256,21 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
     for item in list(
         session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
     ):
+        from publicpapers.textrepair import repair_text, still_garbled
+
+        original = item.text or ""
+        repaired = repair_text(original)
+        if repaired != original:
+            try:
+                with session.begin_nested():
+                    item.text = repaired
+                    session.flush()
+            except Exception as exc:
+                logger.warning("repaired_code_claim item skipped: %s", type(exc).__name__)
         claim = _field(item.text, "Claim")
-        if claim_is_usable(claim):
+        if still_garbled(claim) or still_garbled(item.text or ""):
+            claim = ""
+        if claim and claim_is_usable(claim):
             continue
         try:
             with session.begin_nested():

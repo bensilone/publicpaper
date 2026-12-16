@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -211,10 +213,15 @@ def _live_submission_uniqueness(engine) -> None:
     """
     if "submissions" not in set(inspect(engine).get_table_names()):
         return
-    with engine.begin() as conn:
-        if engine.dialect.name == "postgresql":
-            conn.execute(text("ALTER TABLE submissions DROP CONSTRAINT IF EXISTS uq_submission_once"))
-        else:
+    if engine.dialect.name == "postgresql":
+        with engine.connect() as conn:
+            present = conn.execute(
+                text("SELECT 1 FROM pg_constraint WHERE conname = 'uq_submission_once'")
+            ).first()
+        if present is not None:
+            _run_ddl(engine, "ALTER TABLE submissions DROP CONSTRAINT IF EXISTS uq_submission_once")
+    else:
+        with engine.begin() as conn:
             defined = conn.execute(
                 text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'submissions'")
             ).scalar()
@@ -271,11 +278,20 @@ def _live_submission_uniqueness(engine) -> None:
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_submissions_item_id ON submissions (item_id)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_submissions_fingerprint ON submissions (fingerprint)"))
                 conn.execute(text("PRAGMA foreign_keys=ON"))
-        conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_submission_live "
-                "ON submissions (contributor_id, item_id) WHERE voided_at IS NULL"
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_submission_live "
+                    "ON submissions (contributor_id, item_id) WHERE voided_at IS NULL"
+                )
             )
+        return
+    with engine.connect() as conn:
+        exists = _index_exists(conn, "uq_submission_live", engine.dialect.name)
+    if not exists:
+        _run_ddl(
+            engine,
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_submission_live "
+            "ON submissions (contributor_id, item_id) WHERE voided_at IS NULL",
         )
 
 
@@ -437,17 +453,67 @@ def ensure_open_question_index(engine) -> None:
         logger.warning("uq_open_question_extraction deferred: %s", type(exc).__name__)
 
 
-def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
-    """Idempotent. CREATE INDEX IF NOT EXISTS is safe on the existing production database.
+_INDEX_NAME = re.compile(
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
+    re.I,
+)
 
-    Consensus skips the corpus indexes. Those statements lock corpus_papers,
-    and the backfill is writing that table. The API boot still creates them.
+
+def _index_exists(conn, name: str, dialect: str) -> bool:
+    """True when the index is already in the catalog. This read takes no table lock."""
+    if dialect == "postgresql":
+        found = conn.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar()
+        return found is not None
+    row = conn.execute(
+        text("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = :name"),
+        {"name": name},
+    ).first()
+    return row is not None
+
+
+def _run_ddl(engine, statement: str) -> None:
+    """Run one DDL statement. Postgres gives up after a short lock wait.
+
+    A second boot that finds the object already present never calls this.
+    A lock timeout is logged and startup continues, so serving is not blocked
+    by a reclassify transaction.
     """
-    with engine.begin() as conn:
+    if engine.dialect.name != "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text(statement))
+        return
+    for attempt in range(3):
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+                conn.execute(text(statement))
+            return
+        except Exception as exc:
+            logger.warning("startup ddl deferred: %s", type(exc).__name__)
+            if attempt == 2:
+                return
+            time.sleep(0.2 * (attempt + 1))
+
+
+def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
+    """Create indexes that are missing. An index that already exists is not touched.
+
+    CREATE INDEX IF NOT EXISTS still takes a ShareLock. Checking the catalog
+    first means a normal boot locks nothing. The API boot skips corpus_papers
+    indexes; the corpus job creates those. Each new index is its own
+    transaction, so a wait on one table does not hold locks on the others.
+    """
+    pending: list[str] = []
+    with engine.connect() as conn:
         for statement in _INDEXES:
             if not corpus_indexes and "corpus_papers" in statement:
                 continue
-            conn.execute(text(statement))
+            match = _INDEX_NAME.search(statement)
+            if match and _index_exists(conn, match.group(1), engine.dialect.name):
+                continue
+            pending.append(statement)
+    for statement in pending:
+        _run_ddl(engine, statement)
 
 
 def _column_exists(conn, table: str, column: str) -> bool:

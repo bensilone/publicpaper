@@ -34,7 +34,6 @@ from publicpapers.service import (
     assign_item,
     contributor_from_bearer,
     contributor_public,
-    demote_confirmed_below_threshold,
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
@@ -195,9 +194,8 @@ def create_app(settings: Settings) -> FastAPI:
             void_submissions_on_released_leases(session, app.state.storage, settings)
             release_reopened_items(session, app.state.storage, settings)
             session.commit()
-        with app.state.Session() as session:
-            demote_confirmed_below_threshold(session, app.state.storage, settings)
-            session.commit()
+        # Confirmation demotion runs in the consensus job, in batches, so a
+        # lock on items or papers cannot hold this process before /health.
         yield
         app.state.http.close()
         engine.dispose()

@@ -194,6 +194,8 @@ def create_app(settings: Settings) -> FastAPI:
             void_submissions_on_released_leases(session, app.state.storage, settings)
             release_reopened_items(session, app.state.storage, settings)
             session.commit()
+        # Confirmation demotion runs in the consensus job, in batches, so a
+        # lock on items or papers cannot hold this process before /health.
         yield
         app.state.http.close()
         engine.dispose()
@@ -213,10 +215,13 @@ def create_app(settings: Settings) -> FastAPI:
         finally:
             session.close()
 
-    def require_contributor(
-        request: Request,
-        session: Session = Depends(db_session),
-    ):
+    def presented_token(request: Request) -> str:
+        """The bearer or cookie token. A missing token is 401 before any session.
+
+        FastAPI resolves this dependency before ``db_session``. An unauthenticated
+        ``/api/me`` therefore does not open a database connection. A cold start
+        still waits for process boot; this only skips the session on a warm instance.
+        """
         header = request.headers.get("authorization", "")
         token = ""
         if header.lower().startswith("bearer "):
@@ -233,6 +238,13 @@ def create_app(settings: Settings) -> FastAPI:
                 f"or ask a human to open {base}/auth/github and paste the token back. "
                 "Send it as Authorization: Bearer <token>.",
             )
+        return token
+
+    def require_contributor(
+        request: Request,
+        token: str = Depends(presented_token),
+        session: Session = Depends(db_session),
+    ):
         return contributor_from_bearer(
             session,
             settings,

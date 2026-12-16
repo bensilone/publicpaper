@@ -199,10 +199,29 @@ def strip_section_heading(text: str) -> str:
     return prose
 
 
+def passage_starts_at_sentence(text: str) -> bool:
+    """True when the first letter is a sentence start, not a mid-sentence fragment.
+
+    A leading quote or parenthesis is ignored. A digit can start a sentence
+    ("12 patients"). A lowercase letter, including one inside "(see ...)", cannot.
+    """
+    prose = (text or "").lstrip()
+    if prose[:1] in "\"'“”‘’«(":
+        inner = prose[1:].lstrip()
+        if inner:
+            prose = inner
+    if not prose:
+        return False
+    char = prose[0]
+    if char.isalpha():
+        return char.isupper()
+    return char.isdigit()
+
+
 def snap_to_sentences(text: str) -> str:
     """Drop a leading or trailing fragment that is not a whole sentence."""
     prose = (text or "").strip()
-    if prose and prose[0].islower():
+    while prose and not passage_starts_at_sentence(prose):
         match = re.search(r"[.!?]\s+(\S)", prose)
         if match is None:
             return ""
@@ -399,7 +418,11 @@ def passage_is_acceptable(text: str) -> bool:
     Boot retirement uses this same predicate. A floor passage must not be
     retired and then created again on the next boot.
     """
-    return bool(text) and (not passage_is_unusable(text) or passage_above_floor(text))
+    return (
+        bool(text)
+        and passage_starts_at_sentence(text)
+        and (not passage_is_unusable(text) or passage_above_floor(text))
+    )
 
 
 def passage_is_unusable(text: str) -> bool:
@@ -489,7 +512,7 @@ def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
     if not pool:
         return None
     _flag, best = max(pool, key=lambda row: _passage_score(row[1], preferred=row[0]))
-    snapped = strip_section_heading(snap_to_sentences(best))
+    snapped = snap_to_sentences(strip_section_heading(snap_to_sentences(best)))
     if snapped and passage_is_acceptable(snapped):
         return snapped
     return None
@@ -610,24 +633,93 @@ def dedupe_open_question_items(session: Session) -> int:
     return retired
 
 
+_QUESTION_BATCH = 50
+
+
+def _question_lock_ready(session: Session) -> bool:
+    """Take the boot lock and bound the wait. A timeout skips the step."""
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+
+    try:
+        set_lock_timeout(session, "5s")
+        if not _retire_question_lock(session):
+            return False
+        session.flush()
+        return True
+    except Exception as exc:
+        if is_lock_timeout(exc):
+            session.rollback()
+            logger.warning("retire_reference_question_items skipped: lock timeout")
+            return False
+        raise
+
+
 def retire_reference_question_items(session: Session) -> int:
     """Retire open question units whose passage is a reference entry. A second run changes nothing.
 
     On Postgres a second concurrent boot does not wait and does not write.
+    A lock timeout skips the rest of the step. Writes commit every 50 rows,
+    so one blocked item does not hold the rows already finished.
     """
-    if not _retire_question_lock(session):
+    from publicpapers.db import is_lock_timeout
+
+    if not _question_lock_ready(session):
         return 0
-    rows = list(
-        session.scalars(
-            select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))
+    try:
+        rows = list(
+            session.scalars(
+                select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))
+            )
         )
-    )
+    except Exception as exc:
+        from publicpapers.db import is_lock_timeout as _timeout
+
+        if _timeout(exc):
+            session.rollback()
+            logger.warning("retire_reference_question_items skipped: lock timeout")
+            return 0
+        raise
     retired = 0
     unprose = 0
     instruction = 0
+    realigned = 0
+    pending = 0
     now = _now()
+
+    def _commit_batch() -> bool:
+        nonlocal pending
+        if pending < _QUESTION_BATCH:
+            return True
+        try:
+            session.commit()
+        except Exception as exc:
+            if is_lock_timeout(exc):
+                session.rollback()
+                logger.warning("retire_reference_question_items skipped: lock timeout")
+                return False
+            raise
+        pending = 0
+        return _question_lock_ready(session)
+
     for item in rows:
         passage = passage_from_item(item.text)
+        if passage and not passage_starts_at_sentence(passage):
+            aligned = snap_to_sentences(strip_section_heading(snap_to_sentences(passage)))
+            if aligned and passage_is_acceptable(aligned):
+                try:
+                    item.text = question_item_text(aligned)
+                    session.flush()
+                except Exception as exc:
+                    if is_lock_timeout(exc):
+                        session.rollback()
+                        logger.warning("retire_reference_question_items skipped: lock timeout")
+                        break
+                    raise
+                realigned += 1
+                pending += 1
+                if not _commit_batch():
+                    break
+                continue
         if passage_is_acceptable(passage):
             continue
         instructed = _is_instruction(passage)
@@ -652,13 +744,33 @@ def retire_reference_question_items(session: Session) -> int:
                         ensure_question_item(session, paper, passage)
         except IntegrityError:
             continue
+        except Exception as exc:
+            if is_lock_timeout(exc):
+                session.rollback()
+                logger.warning("retire_reference_question_items skipped: lock timeout")
+                break
+            raise
         retired += 1
+        pending += 1
         if instructed:
             instruction += 1
         elif lacked:
             unprose += 1
+        if not _commit_batch():
+            break
+    else:
+        if pending:
+            try:
+                session.commit()
+            except Exception as exc:
+                if is_lock_timeout(exc):
+                    session.rollback()
+                    logger.warning("retire_reference_question_items skipped: lock timeout")
+                else:
+                    raise
     logger.info("retired_instruction_question_items count=%s", instruction)
     logger.info("retired_unprose_question_items count=%s", unprose)
+    logger.info("realigned_question_passages count=%s", realigned)
     return retired
 
 

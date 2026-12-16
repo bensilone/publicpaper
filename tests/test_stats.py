@@ -139,6 +139,33 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Open for work" in page.text
 
 
+def test_homepage_groups_a_large_pool_count(client, monkeypatch):
+    big = {
+        "papers_indexed": 12_345_678,
+        "papers": 1_000_000,
+        "papers_unchecked": 999_970,
+        "papers_in_progress": 20,
+        "papers_confirmed": 10,
+        "items_checked": 10_000_000,
+        "touches": 10_000_001,
+        "touches_24h": 1_234_567,
+        "contributors": 42,
+        "findings_consistent": 8,
+        "findings_flagged": 2,
+        "recent_confirmed": [],
+    }
+    monkeypatch.setattr("publicpapers.app.public_stats", lambda *args, **kwargs: big)
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "12,345,678" in page.text
+    assert "1,000,000" in page.text
+    assert "10,000,000" in page.text
+    assert "1,234,567" in page.text
+    css = client.get("/static/style.css").text
+    assert "minmax(9.5rem" not in css
+    assert "max-content" in css
+
+
 def test_papers_indexed_counts_the_corpus_pool(client):
     from publicpapers.models import CorpusPaper
 

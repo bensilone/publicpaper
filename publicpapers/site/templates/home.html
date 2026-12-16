@@ -63,7 +63,7 @@
 <section class="stats" aria-label="Progress">
   <div class="section-head">
     <h2>Progress</h2>
-    <p class="activity">{{ stats.touches_24h }} touches in the last 24 hours.</p>
+    <p class="activity">{{ "{:,}".format(stats.touches_24h) }} touches in the last 24 hours.</p>
   </div>
   {% set total = stats.papers %}
   <div class="bar" role="img" aria-label="{{ stats.papers_confirmed }} confirmed, {{ stats.papers_in_progress }} in progress, {{ stats.papers_unchecked }} not started, of {{ stats.papers }} studies">

@@ -98,6 +98,37 @@ def test_author_forms_normalize_to_surname_plus_initial():
     assert len(set(digests)) == 1
 
 
+def test_surname_first_without_a_comma_matches_either_order():
+    """Majer Olivia is the same author as Olivia Majer. Title, DOI, and year already matched."""
+    from publicpapers.checks.references import authors_match
+
+    record = ["Olivia Majer", "John Smith", "Ada Lovelace", "Alan Roe", "Grace Hopper"]
+    surname_first = ["Majer Olivia", "Smith John", "Lovelace Ada", "Roe Alan", "Hopper Grace"]
+    label, evidence = reference_result(
+        _extraction(
+            title="Sleep and serotonin in healthy adults",
+            authors=surname_first,
+            year=2019,
+            doi="10.5555/majer",
+        ),
+        _work(authors=record, year=2019, doi="10.5555/majer"),
+    )
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
+    assert evidence["authors_jaccard"] == 1.0
+    assert evidence["title_matches"] is True
+    assert evidence["year_matches"] is True
+    for printed in ("Majer, Olivia", "Majer O.", "O. Majer", "Olivia Majer", "Majer Olivia"):
+        ok, score = authors_match([printed], ["Olivia Majer"], et_al=False)
+        assert ok is True, printed
+        assert score == 1.0
+    ok, score = authors_match(["Ann Lee"], ["Lee Wong"], et_al=False)
+    assert ok is False
+    assert score == 0.0
+    ok, _ = authors_match(["Johannes van der Waals"], ["van der Waals, Johannes"], et_al=False)
+    assert ok is True
+
+
 def test_accented_surnames_fold_before_comparison():
     from publicpapers.checks.references import canonical_author, fold_text
     from publicpapers.grounding import assert_grounded

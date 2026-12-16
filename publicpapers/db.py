@@ -48,6 +48,7 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
         from publicpapers.ledger import backfill_confirmed_checks
 
         written = backfill_confirmed_checks(session)
+        session.commit()
         from publicpapers.discovery import retire_reference_question_items
 
         retired = retire_reference_question_items(session)
@@ -457,6 +458,24 @@ _INDEX_NAME = re.compile(
     r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
     re.I,
 )
+
+
+def is_lock_timeout(exc: BaseException) -> bool:
+    """True when Postgres refused to wait for a row or table lock."""
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if code == "55P03":
+        return True
+    message = str(exc).casefold()
+    return "lock timeout" in message or "locknotavailable" in message or "55p03" in message
+
+
+def set_lock_timeout(session, delay: str = "5s") -> None:
+    """Bound the lock wait for this transaction. SQLite has no lock timeout."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text(f"SET LOCAL lock_timeout = '{delay}'"))
 
 
 def _index_exists(conn, name: str, dialect: str) -> bool:

@@ -229,8 +229,10 @@ h1 { font-size: clamp(2.1rem, 4vw, 3.3rem); line-height: 1.12; margin: 0 0 0.8re
 
 .hero-stats {
   margin: 1.15rem 0 0;
+  max-width: none;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .pair {
@@ -319,6 +321,8 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .steps p, .muted, .activity, .chip-note, .paper-meta { color: var(--muted); }
 
+.activity { font-variant-numeric: tabular-nums; }
+
 .stats {
   margin: 2rem 0;
   background: transparent;
@@ -368,12 +372,16 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .swatch.open { background: var(--open); }
 
 .stat-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
   gap: 0.7rem;
 }
 
 .stat-grid li {
+  flex: 1 1 auto;
+  min-width: min(100%, max-content);
+  max-width: 100%;
   background: transparent;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -382,9 +390,17 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .stat-grid strong {
   display: block;
-  font-size: 1.85rem;
-  line-height: 1.05;
+  width: max-content;
+  max-width: 100%;
+  font-size: clamp(1.15rem, 0.95rem + 1.5vw, 1.85rem);
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat-grid li span {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .terminal { margin: 1.4rem 0; padding-top: 0; overflow: hidden; }

@@ -143,6 +143,32 @@ def test_title_only_unresolved_is_neutral():
     assert evidence["resolved"] is False
 
 
+def test_missing_token_does_not_open_a_session(client):
+    """GET /api/me with no token is 401 before a database session. join.txt never opens one."""
+    opened = {"n": 0}
+    original = client.app.state.Session
+
+    def counting():
+        opened["n"] += 1
+        return original()
+
+    client.app.state.Session = counting
+    try:
+        missing = client.get("/api/me")
+        assert missing.status_code == 401
+        assert missing.json()["error"] == "token_missing"
+        assert opened["n"] == 0
+        join = client.get("/join.txt")
+        assert join.status_code == 200
+        assert "exactly one check type" in join.text
+        assert opened["n"] == 0
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert opened["n"] == 0
+    finally:
+        client.app.state.Session = original
+
+
 def test_auth_errors_name_the_sign_in_paths(client, tmp_path):
     missing = client.get("/api/me")
     assert missing.status_code == 401

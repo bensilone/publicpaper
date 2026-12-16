@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from publicpapers.config import Settings, get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.models import Item, JobWatermark, MetadataSuggestion, MetadataVote, Paper, Submission
-from publicpapers.service import ensure_hidden_tests, recompute_papers
+from publicpapers.service import demote_confirmed_below_threshold, ensure_hidden_tests, recompute_papers
 from publicpapers.storage import Storage, build_storage
 from publicpapers.suggestions import resolve_open_suggestions
 
@@ -80,6 +80,11 @@ def run_consensus(
     log.info("consensus phase=hidden_tests")
     ensure_hidden_tests(session, storage)
     session.commit()
+    # Confirmed rows are not in the incremental watermark. Recompute them so a
+    # higher bar returns a public pass or flag to in review without deleting it.
+    demoted = demote_confirmed_below_threshold(session, storage, settings)
+    session.commit()
+    log.info("consensus demoted clean=%s flag=%s", demoted["clean"], demoted["flag"])
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
 
     watermark = None if full else _watermark(session)

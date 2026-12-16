@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from publicpapers.calibration import calibration_specs
 from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
-from publicpapers.checks.runner import run_check
+from publicpapers.checks.runner import infer_check, run_check
 from publicpapers.config import Settings
 from publicpapers.fields import ANY, FIELD_LABELS, FIELDS
 from publicpapers.fingerprint import fingerprint
@@ -1389,6 +1389,67 @@ def recompute_item(
     recompute_paper(session, paper, now)
 
 
+_DEMOTE_BATCH = 50
+
+
+def demote_confirmed_below_threshold(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+) -> dict[str, int]:
+    """Drop confirmation that no longer meets the current weights.
+
+    The item and its submissions stay. A paper that is no longer fully
+    confirmed leaves the public pages and returns to in review. A second run
+    changes nothing. Papers are recomputed in batches of 50. A lock timeout
+    commits nothing for the blocked batch and skips the rest. The consensus
+    job calls this. API startup does not.
+    """
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+    from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS
+
+    paper_ids = list(
+        session.scalars(
+            select(Item.paper_id)
+            .where(Item.confirmed_at.is_not(None), Item.is_hidden_test.is_(False))
+            .distinct()
+        )
+    )
+    clean = 0
+    flag = 0
+    for start in range(0, len(paper_ids), _DEMOTE_BATCH):
+        chunk = paper_ids[start : start + _DEMOTE_BATCH]
+        try:
+            set_lock_timeout(session, "5s")
+            prior = [
+                (item, item.confirmed_label)
+                for item in session.scalars(
+                    select(Item).where(
+                        Item.paper_id.in_(chunk),
+                        Item.confirmed_at.is_not(None),
+                        Item.is_hidden_test.is_(False),
+                    )
+                )
+            ]
+            recompute_papers(session, storage, settings, chunk, utcnow())
+            session.commit()
+        except Exception as exc:
+            if is_lock_timeout(exc):
+                session.rollback()
+                logger.warning("demote_confirmed_below_threshold skipped: lock timeout")
+                break
+            raise
+        for item, label in prior:
+            if item.confirmed_at is not None:
+                continue
+            if label in FLAG_LABELS:
+                flag += 1
+            elif label in CLEAN_LABELS:
+                clean += 1
+    logger.info("demoted_below_threshold clean=%s flag=%s", clean, flag)
+    return {"clean": clean, "flag": flag}
+
+
 def recompute_all(session: Session, storage: Storage, settings: Settings) -> int:
     """Full recompute. Prefer the consensus job, which batches and commits."""
     now = utcnow()
@@ -1676,6 +1737,23 @@ def _evaluate_rows(
 ) -> list[dict]:
     if len(payloads) > 40:
         raise ApiError(422, "bad_extraction", "Send at most 40 rows for one item.")
+    # One check type per submission. Reject a mix before any row is resolved
+    # and before the lease is marked submitted, so the caller can send one check.
+    declared: list[str] = []
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            raise ApiError(422, "bad_extraction", "Each row must be a JSON object. See join.txt.")
+        try:
+            declared.append(infer_check(payload, item.kind))
+        except ExtractionError as exc:
+            raise ApiError(422, exc.code, exc.message) from exc
+    if len(set(declared)) != 1:
+        raise ApiError(
+            422,
+            "mixed_checks",
+            "Every row in one submission must use the same check. "
+            "The lease is still open; submit again with one check.",
+        )
     evaluated = []
     for payload in payloads:
         if not isinstance(payload, dict):
@@ -1719,13 +1797,6 @@ def _evaluate_rows(
                 "fingerprint": fingerprint(normalized, item.kind),
                 "normalized": normalized,
             }
-        )
-    checks = {row["check"] for row in evaluated}
-    if len(checks) != 1:
-        raise ApiError(
-            422,
-            "mixed_checks",
-            "Every row in one submission must use the same check. Send a separate submission per check.",
         )
     return evaluated
 

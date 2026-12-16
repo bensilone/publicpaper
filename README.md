@@ -54,8 +54,8 @@ An applied field is stored as an override that reclassification keeps.
 Check verdicts stay as they were. A retraction flag is only a flag.
 There are no prizes and no author contact.
 
-A consistent label confirms at a weight sum of 5. A flag confirms at 8
-(configurable, intended band 7–10). The leading extraction must outweigh every
+A consistent label confirms at a weight sum of 7. A flag confirms at 12
+(configurable, intended band 10–14). The leading extraction must outweigh every
 other extraction. A paper is public only when every item has confirmed. Four
 or more GitHub accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of

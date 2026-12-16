@@ -215,12 +215,52 @@ def snap_to_sentences(text: str) -> str:
     return prose
 
 
+def _code_listing(text: str) -> bool:
+    """R or Python source, recognized by syntax density rather than a filename."""
+    blob = text or ""
+    marks = blob.count("<-")
+    if re.search(r"\blibrary\s*\(", blob):
+        marks += 2
+    if re.search(r"\bfunction\s*\(", blob):
+        marks += 2
+    if re.search(r"\bdef\s+\w+\s*\(", blob):
+        marks += 2
+    if re.search(r"\bimport\s+[A-Za-z_]", blob):
+        marks += 1
+    braces = blob.count("{") + blob.count("}")
+    semis = blob.count(";")
+    if marks >= 3:
+        return True
+    return marks >= 2 and (braces >= 2 or semis >= 2)
+
+
+def _latex_residue(text: str) -> bool:
+    """Leftovers after math was stripped: begin/end, or repeated 'document'."""
+    blob = text or ""
+    if re.search(r"\\begin\b|\\end\b", blob):
+        return True
+    words = re.findall(r"[A-Za-z]+", blob)
+    if not words:
+        return False
+    document = sum(1 for word in words if word.casefold() == "document")
+    if document >= 2 and document / len(words) >= 0.12:
+        return True
+    tokens = blob.split()
+    if document >= 1 and len(tokens) >= 12:
+        short = sum(1 for token in tokens if len(re.sub(r"[^A-Za-z0-9]", "", token)) <= 2)
+        if short / len(tokens) >= 0.4:
+            return True
+    return False
+
+
 def _hard_nonprose(text: str) -> bool:
     """Tables, key-resource lists, checklists, and symbol lists.
 
     LaTeX is not rejected here. Callers convert it first, then reject whatever
     markup is still left.
     """
+    if _code_listing(text) or _latex_residue(text):
+        return True
     if text.count("|") >= 3:
         return True
     folded = text.casefold()
@@ -850,7 +890,7 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
     """
     from sqlalchemy import or_
 
-    from publicpapers.textrepair import repair_text
+    from publicpapers.textrepair import repair_text, still_garbled
 
     if not _retire_question_lock(session):
         return 0, 0
@@ -863,6 +903,7 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
                 or_(
                     Item.text.contains("â€"),
                     Item.text.contains("â€™"),
+                    Item.text.contains("â‚"),
                     Item.text.contains("Ã"),
                     Item.text.contains("Î³"),
                     Item.text.contains("\ufffd"),
@@ -880,7 +921,10 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
             item.text = fixed
             repaired += 1
         sample = passage_from_item(item.text) if item.kind == "question_extraction" else item.text
-        if not _mojibake(sample):
+        if item.kind == "code_consistency":
+            if not still_garbled(item.text):
+                continue
+        elif not _mojibake(sample):
             continue
         try:
             with session.begin_nested():

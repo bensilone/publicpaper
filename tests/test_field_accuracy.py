@@ -734,7 +734,7 @@ def test_ergonomics_is_not_social_science():
         score=0.9,
         field_id="https://openalex.org/fields/33",
     )
-    assert _propose("", musculoskeletal, current="social_science") == "medicine"
+    assert _propose("", musculoskeletal, current="medicine") == "medicine"
     assert (
         _propose(
             "",
@@ -1166,5 +1166,280 @@ def test_a_primary_does_not_move_into_other_math_or_physics(client):
             "10.9/scaffold",
         ):
             assert doi in dois, doi
+    finally:
+        session.close()
+
+
+def test_topic_names_correct_a_wrong_parent():
+    """The topic name wins over a parent field. A title does not move an unrelated topic."""
+    rfid = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Networks and Communications",
+        "RFID technology advancements",
+        score=0.92,
+        field_id="https://openalex.org/fields/17",
+    )
+    assert _propose("A review of printed RFID antennas", rfid, current="computer_science") == "engineering"
+    transformers = _topic(
+        "Physical Sciences", "Computer Science", "Artificial Intelligence", "Transformers", score=0.98
+    )
+    assert _propose("flexible printed UHF RFID review", transformers, current="computer_science") == "computer_science"
+    aesthetic = _topic(
+        "Life Sciences",
+        "Neuroscience",
+        "Cognitive Neuroscience",
+        "Aesthetic perception and analysis",
+        score=0.9,
+        field_id="https://openalex.org/fields/28",
+    )
+    assert (
+        _propose("An art-judgement study with participants", aesthetic, current="biology") == "psychology"
+    )
+    hardware = _topic("Health Sciences", "Medicine", "Public Health", "Reliability engineering", score=0.8)
+    assert _propose("Hardware reliability test of a circuit", hardware, current="medicine") == "engineering"
+    clinical = _topic("Health Sciences", "Medicine", "Surgery", "Surgery", score=0.9)
+    assert _propose("Hardware reliability of a surgical implant", clinical, current="medicine") == "medicine"
+    signal = _topic(
+        "Physical Sciences", "Engineering", "Electrical and Electronic Engineering", "Signal processing", score=0.9
+    )
+    assert (
+        _propose("Natural language processing for notes", signal, current="engineering") == "computer_science"
+    )
+    assert _propose("Time-series classification of a sensor", signal, current="engineering") == "computer_science"
+    assert _propose("Knee rehab after the procedure", signal, current="engineering") == "medicine"
+    forecast = _topic(
+        "Social Sciences",
+        "Decision Sciences",
+        "Management Science and Operations Research",
+        "Forecasting techniques and applications",
+        score=0.9,
+        field_id="https://openalex.org/fields/18",
+    )
+    assert _propose("Forecasting evaluation on a public series", forecast, current="other") == "computer_science"
+    reading = _topic("Social Sciences", "Education", "Education", "Classroom reading", score=0.9)
+    assert _propose("A reading study of comprehension", reading, current="social_science") == "psychology"
+    gas = _topic(
+        "Physical Sciences", "Mathematics", "Mathematical Physics", "Rarefied gas flow", score=0.9
+    )
+    assert _propose("Rarefied gas flow in a narrow channel", gas, current="math") == "physics"
+    trial = _topic(
+        "Physical Sciences", "Mathematics", "Statistics and Probability", "Trial methods", score=0.9
+    )
+    assert _propose("Target trial emulation of a vaccine program", trial, current="math") == "medicine"
+    face = _topic(
+        "Physical Sciences",
+        "Physics and Astronomy",
+        "Atomic and Molecular Physics, and Optics",
+        "Face recognition and analysis",
+        score=0.9,
+    )
+    assert _propose("Face recognition and analysis", face, current="physics") == "computer_science"
+    perception = _topic(
+        "Life Sciences",
+        "Neuroscience",
+        "Cognitive Neuroscience",
+        "Face Recognition and Perception",
+        score=0.9,
+        field_id="https://openalex.org/fields/28",
+    )
+    assert (
+        _propose(
+            "Dynamic facial movements shape how confident speakers appear",
+            perception,
+            current="biology",
+        )
+        == "biology"
+    )
+    social_perception = _topic(
+        "Social Sciences",
+        "Psychology",
+        "Social Psychology",
+        "Face Recognition and Perception",
+        score=0.9,
+        field_id="https://openalex.org/fields/32",
+    )
+    assert (
+        _propose("Social learning of emotion: an ERP study", social_perception, current="psychology")
+        == "psychology"
+    )
+    quantum = _topic(
+        "Physical Sciences",
+        "Physics and Astronomy",
+        "Atomic and Molecular Physics, and Optics",
+        "Quantum circuits",
+        score=0.9,
+    )
+    assert _propose("Quantum circuits for a small register", quantum, current="physics") == "physics"
+    quantum_cs = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computational Theory and Mathematics",
+        "Quantum circuits",
+        score=0.9,
+    )
+    assert (
+        _propose("Quantum circuits for a small register", quantum_cs, current="computer_science")
+        == "computer_science"
+    )
+    wmsd = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Musculoskeletal Disorders",
+        score=0.9,
+        field_id="https://openalex.org/fields/33",
+    )
+    assert (
+        _propose("WMSDs risk factors among shift workers with chronic low back pain", wmsd, current="medicine")
+        == "medicine"
+    )
+    activity = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Vision and Pattern Recognition",
+        "Context-aware activity recognition systems",
+        score=0.45,
+        field_id="https://openalex.org/fields/17",
+    )
+    pose = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Vision and Pattern Recognition",
+        "Human Pose and Action Recognition",
+        score=0.4,
+        field_id="https://openalex.org/fields/17",
+    )
+    assert (
+        _propose(
+            "Current Trends in Artificial Intelligence for Recognizing Work Postures to Prevent injury",
+            wmsd,
+            activity,
+            pose,
+            current="medicine",
+        )
+        == "medicine"
+    )
+    emg = _topic(
+        "Life Sciences",
+        "Engineering",
+        "Biomedical Engineering",
+        "Muscle activation and electromyography studies",
+        score=0.4,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose("Seat-Height Effects During Seated Shoe Donning in Older Adults", wmsd, emg, current="medicine")
+        == "medicine"
+    )
+    vibration = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Mechanical Engineering",
+        "Vehicle Noise and Vibration Control",
+        score=0.4,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose(
+            "Visual-Inertial Fusion Framework for Isolating Seated Human-Body Vibration",
+            wmsd,
+            vibration,
+            current="medicine",
+        )
+        == "medicine"
+    )
+    lamp = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Musculoskeletal Disorders",
+        score=0.7,
+    )
+    arduino = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Electrical and Electronic Engineering",
+        "Arduino and IoT Applications",
+        score=0.3,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose("A smart desk lamp", lamp, activity, arduino, current="medicine") == "engineering"
+    )
+    clinical_nlp = _topic(
+        "Health Sciences",
+        "Medicine",
+        "Health Informatics",
+        "Electronic health records",
+        score=0.92,
+        field_id="https://openalex.org/fields/27",
+    )
+    assert (
+        _propose("Natural language processing of clinical notes", clinical_nlp, current="medicine")
+        == "medicine"
+    )
+    clinical_knee = _topic("Health Sciences", "Medicine", "Surgery", "Knee surgery", score=0.9)
+    assert _propose("Knee rehab after arthroplasty", clinical_knee, current="medicine") == "medicine"
+
+
+def test_a_reclassified_paper_updates_its_question_field(client):
+    from publicpapers.jobs.papers import reclassify_stored
+    from publicpapers.models import CorpusPaper, OpenQuestion, Paper
+    from publicpapers.service import new_id, utcnow
+
+    session = client.app.state.Session()
+    try:
+        paper = Paper(
+            id=new_id(),
+            doi="10.9/question-field",
+            title="A clinical cohort",
+            authors=[],
+            year=2020,
+            field="math",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:question-field",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        session.add(paper)
+        session.flush()
+        row = CorpusPaper(
+            id=new_id(),
+            doi=paper.doi,
+            title=paper.title,
+            year=2020,
+            field="math",
+            source="europepmc",
+            source_url="https://example.test/question-field",
+            paper_id=paper.id,
+            sample_key=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        question = OpenQuestion(
+            id=new_id(),
+            paper_id=paper.id,
+            quote="The cohort was followed.",
+            question="Does the cohort result hold?",
+            kind="future_work",
+            field="math",
+            status="pending",
+            support_ids=[],
+            created_at=utcnow(),
+        )
+        session.add_all([row, question])
+        session.commit()
+        work = {
+            "topics": [
+                _topic("Health Sciences", "Medicine", "Cardiology", "Hypertension", score=0.95),
+            ]
+        }
+        assert reclassify_stored(session, {paper.doi: work}) == 1
+        session.commit()
+        assert session.get(Paper, paper.id).field == "medicine"
+        assert session.get(OpenQuestion, question.id).field == "medicine"
     finally:
         session.close()

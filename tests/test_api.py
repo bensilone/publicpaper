@@ -1109,7 +1109,7 @@ def test_dev_auth_rejects_outside_localhost(tmp_path):
         database_url="sqlite+pysqlite:///:memory:",
         storage_dir=str(tmp_path),
         dev_auth=True,
-        public_base_url="https://publicpapers.io",
+        public_base_url="https://publicpaper.org",
     )
     try:
         settings.assert_dev_auth_is_local()

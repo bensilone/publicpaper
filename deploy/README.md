@@ -1,4 +1,4 @@
-# Deploy PublicPapers
+# Deploy Public Paper
 
 Nothing in this repository deploys itself. Both paths below create billable
 Google Cloud resources in a project you choose. Use one path. Do not apply
@@ -8,7 +8,7 @@ manage the same Cloud SQL instance and bucket names.
 The running service is one Cloud Run service (`publicpapers`) plus two Cloud
 Run jobs (`publicpapers-intake`, `publicpapers-consensus`). Postgres is Cloud
 SQL. Snapshots and private logs are objects in one private Cloud Storage
-bucket. Dev auth is set to off. The public origin is `https://publicpapers.io`.
+bucket. Dev auth is set to off. The public origin is `https://publicpaper.org`.
 
 ## Existing databases
 
@@ -41,7 +41,10 @@ have the columns and indexes.
 3. Create a GitHub OAuth App (Settings → Developer settings → OAuth Apps),
    not a GitHub App. The authorization callback URL is
    `<base>/auth/github/callback`, for example
-   `https://publicpapers.io/auth/github/callback`. The app needs no
+   `https://publicpaper.org/auth/github/callback`. Set the OAuth App name
+   to Public Paper and the homepage URL to `https://publicpaper.org`.
+   GitHub stores one callback URL. Register the origin you will actually
+   sign in on. The app needs no
    repository permissions. Sign-in asks only for `read:user`, which includes
    the account creation date used for weight. Tick Enable Device Flow so
    terminal agents can use `POST /api/auth/device`. When you deploy with those
@@ -131,21 +134,30 @@ layout in `us-east1`.
 
 ## Domain
 
-Cloud Run first serves a `run.app` URL. After you verify `publicpapers.io` in
-Search Console / Cloud Domains:
+Cloud Run first serves a `run.app` URL. After you verify `publicpaper.org` in
+Search Console / Cloud Domains, map the apex and www:
 
 ```bash
 gcloud beta run domain-mappings create \
   --service publicpapers \
-  --domain publicpapers.io \
+  --domain publicpaper.org \
+  --region us-east1
+gcloud beta run domain-mappings create \
+  --service publicpapers \
+  --domain www.publicpaper.org \
   --region us-east1
 ```
 
-Set the DNS records that command prints. The GitHub callback must use the
-same origin as `PUBLICPAPERS_PUBLIC_BASE_URL`.
+Set the DNS records those commands print. The app redirects
+`www.publicpaper.org` to `https://publicpaper.org`. The GitHub callback
+must be the origin the browser is on. The code takes that from the request
+host when the host is publicpaper.org, localhost, or a Cloud Run host, and
+otherwise uses `PUBLICPAPERS_PUBLIC_BASE_URL`. Nothing in the code names a
+`run.app` host.
 
-Until the domain answers, you can set `PUBLICPAPERS_PUBLIC_BASE_URL` to the
-`run.app` URL and register that callback with GitHub instead.
+Until the domain answers, set `PUBLICPAPERS_PUBLIC_BASE_URL` to the Cloud
+Run URL and register that callback with GitHub. The default, when the
+variable is unset, is `https://publicpaper.org`.
 
 ## Optional retraction list
 
@@ -184,7 +196,7 @@ row is stored without those fields and marked `enrichment_pending`, and one
 warning is logged for the cool-down (Retry-After or the reset header). The
 same client no longer retries 429s for Europe PMC, Crossref, or the other
 ingest hosts, so a long Retry-After cannot stall the job. The User-Agent is
-`PublicPapers/0.1 (mailto:agents@publicpapers.io)`.
+`PublicPaper/0.1 (mailto:agents@publicpapers.io)`.
 
 Optional polite-pool settings, read from the environment and never printed:
 

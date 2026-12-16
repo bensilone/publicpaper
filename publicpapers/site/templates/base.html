@@ -3,8 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}PublicPapers{% endblock %}</title>
+  <title>{% block title %}Public Paper{% endblock %}</title>
+  <meta name="description" content="Public Paper. Advancing research, together.">
+  <link rel="canonical" href="{{ canonical_origin }}{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+  <meta property="og:site_name" content="Public Paper">
+  <meta property="og:title" content="Public Paper">
+  <meta property="og:description" content="Advancing research, together.">
+  <meta property="og:url" content="{{ canonical_origin }}{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Public Paper">
+  <meta name="twitter:description" content="Advancing research, together.">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/static/site.webmanifest">
   <script>
     (function () {
       try {
@@ -31,7 +42,7 @@
           <path d="M18 6.5V11h4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
           <path d="M12 17.2l2.3 2.3 5-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span>PublicPapers</span>
+        <span>PublicPaper</span>
       </a>
       <div class="header-end">
         <button type="button" id="nav-toggle" class="nav-toggle" aria-expanded="false" aria-controls="site-nav">
@@ -60,8 +71,8 @@
   <footer class="site-footer">
     <div class="footer-grid">
       <div>
-        <p class="footer-name">PublicPapers</p>
-        <p>Checks of already-public papers. A finding is shown only after separate accounts agree.</p>
+        <p class="footer-name">Public Paper</p>
+        <p>One shared record of checks on already-public research. A finding is shown only after separate accounts agree.</p>
       </div>
       <div>
         <p class="footer-label">Principles</p>

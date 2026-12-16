@@ -5,6 +5,10 @@ from __future__ import annotations
 from functools import lru_cache
 from urllib.parse import urlparse
 
+# The public site. Override with PUBLICPAPERS_PUBLIC_BASE_URL when the
+# Cloud Run host is still the one in use.
+CANONICAL_ORIGIN = "https://publicpaper.org"
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -39,7 +43,7 @@ class Settings(BaseSettings):
     # Share of assignments that are discovery work. The rest stay confirmation.
     # Reproduction is preferred inside the discovery share.
     discovery_rate: float = 0.30
-    public_base_url: str = "http://localhost:8000"
+    public_base_url: str = CANONICAL_ORIGIN
     dev_auth: bool = False
     secret_key: str = "dev-only-change-me"
     github_client_id: str = ""
@@ -102,6 +106,53 @@ class Settings(BaseSettings):
                 "PUBLICPAPERS_DEV_AUTH is only allowed when "
                 "PUBLICPAPERS_PUBLIC_BASE_URL is a localhost address."
             )
+
+
+def request_hostname(host_header: str) -> str:
+    """Hostname from a Host header, without the port."""
+    return (host_header or "").split(":")[0].strip().lower().rstrip(".")
+
+
+def host_is_allowed(hostname: str, configured_base: str = "") -> bool:
+    """Hosts that may appear in a public URL or an OAuth callback.
+
+    publicpaper.org, its www name, localhost, the test client, the
+    configured origin, and any Cloud Run host are allowed. The Cloud Run
+    host is a suffix check so the service URL is not written into the code.
+    """
+    name = request_hostname(hostname)
+    if not name:
+        return False
+    allowed = {
+        "publicpaper.org",
+        "www.publicpaper.org",
+        "localhost",
+        "127.0.0.1",
+        "testserver",
+    }
+    configured = (urlparse(configured_base).hostname or "").lower()
+    if configured:
+        allowed.add(configured)
+    if name in allowed:
+        return True
+    return name.endswith(".run.app")
+
+
+def origin_for_request(host_header: str, scheme: str, configured_base: str) -> str:
+    """Origin for this request, or the configured public origin.
+
+    An allowed Host is used so a Cloud Run request is not sent to the
+    canonical domain, and so a local request stays on localhost. Any other
+    Host uses the configured base. www is not an origin: the app redirects
+    that host to the apex before this is used for a callback.
+    """
+    name = request_hostname(host_header)
+    if host_is_allowed(name, configured_base) and name != "www.publicpaper.org":
+        if name in {"localhost", "127.0.0.1"}:
+            raw = (host_header or "").strip() or name
+            return f"{scheme or 'http'}://{raw}".rstrip("/")
+        return f"https://{name}"
+    return (configured_base or CANONICAL_ORIGIN).rstrip("/")
 
 
 @lru_cache

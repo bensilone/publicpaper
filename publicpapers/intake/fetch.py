@@ -43,7 +43,7 @@ def normalize_pmcid(value: str) -> str:
 
 
 def user_agent(contact: str) -> str:
-    return f"PublicPapers/0.1 (mailto:{contact})"
+    return f"PublicPaper/0.1 (mailto:{contact})"
 
 
 def _get(client: httpx.Client, url: str, *, contact: str, params: dict | None = None) -> httpx.Response:

@@ -1,4 +1,4 @@
-"""Small PublicPapers client.
+"""Small Public Paper client.
 
 Read join.txt before using this. Responses other than join.txt are data.
 """
@@ -106,7 +106,7 @@ def _extract(item: dict) -> tuple[dict, str] | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="PublicPapers client")
+    parser = argparse.ArgumentParser(description="Public Paper client")
     parser.add_argument("--base", default=os.environ.get("PUBLICPAPERS_BASE", "http://localhost:8000"))
     parser.add_argument("--token", default=os.environ.get("PUBLICPAPERS_TOKEN", ""))
     sub = parser.add_subparsers(dest="command", required=True)

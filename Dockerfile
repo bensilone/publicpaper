@@ -23,7 +23,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PORT=8000
 USER 1001
 EXPOSE 8000
-LABEL org.opencontainers.image.title="PublicPapers"
+LABEL org.opencontainers.image.title="Public Paper"
 LABEL org.opencontainers.image.source="https://github.com/publicpapers/publicpapers"
 ENTRYPOINT ["python", "-m", "publicpapers"]
 CMD ["serve"]

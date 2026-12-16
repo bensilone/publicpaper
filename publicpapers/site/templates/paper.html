@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% block title %}{{ result.doi }} · PublicPapers{% endblock %}
+{% block title %}{{ result.doi }} · Public Paper{% endblock %}
 {% block body %}
 <article class="record">
   <p class="eyebrow">DOI <span class="mono">{{ result.doi }}</span></p>
   <h1 class="paper-title">{{ result.title or result.doi }}</h1>
   {% if result.status == "unknown" %}
   <p class="chip chip-open">Not in the corpus</p>
-  <p>No paper with this DOI is in PublicPapers.</p>
+  <p>No paper with this DOI is in Public Paper.</p>
   {% elif result.status == "unconfirmed" %}
   <p class="chip chip-progress">No confirmed findings</p>
   <p>This paper is in the corpus. It has no confirmed findings.</p>

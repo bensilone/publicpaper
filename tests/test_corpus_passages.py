@@ -335,6 +335,59 @@ def test_mojibake_is_repaired_and_item_status_is_public(client):
     assert again["status"] == "retired"
 
 
+def test_flattened_math_code_claim_is_retired(client):
+    """The live claim lost its subscripts and left a broken exponent."""
+    from publicpapers.checks.code_links import claim_is_usable, retire_unusable_code_units
+
+    stored = (
+        "Global fit was applied for k\u2090, k d , R max , and tc parameters "
+        "with default initial values 10e5, 10\u2013e, Y max , 10e8 initial values."
+    )
+    assert claim_is_usable(stored) is False
+    derivative = (
+        "The fitted model uses 12 parameters and the growth rate for function diversity "
+        "( d D / d t ) is reported for the training configuration of the full sample."
+    )
+    equation = (
+        "The fitted model uses 12 parameters when joining an existing function with k individuals, "
+        "q k , is [2] q k = k in the training configuration of the full sample."
+    )
+    assert claim_is_usable(derivative) is True
+    assert claim_is_usable(equation) is True
+    assert claim_is_usable(
+        "The fitted model uses 12 free parameters and a 10-fold split in the training configuration."
+    )
+    assert claim_is_usable(
+        "The fitted model uses 12 free parameters and initial value 10e5 in the training configuration."
+    )
+    add_paper(client, doi="10.9/flat-math", field="math", texts=[("statistic", "A short note.")])
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/flat-math"))
+        item = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=4,
+            text=unit_instructions(
+                claim=stored,
+                host="github",
+                url="https://github.com/example/fit",
+                version="abc123",
+            ),
+            is_hidden_test=False,
+        )
+        session.add(item)
+        session.commit()
+        retire_unusable_code_units(session)
+        session.commit()
+        assert session.get(Item, item.id).retired_at is not None
+    finally:
+        session.close()
+
+
 def test_startup_repairs_or_retires_a_mojibake_code_claim(client):
     """The live claim still has kâ‚ and 10â€e. Startup scans stored code units."""
     from publicpapers.checks.code_links import retire_unusable_code_units

@@ -103,7 +103,8 @@ _OPENALEX_FIELD = {
     "agricultural and biological sciences": "biology",
     "immunology and microbiology": "biology",
     "neuroscience": "biology",
-    "veterinary": "biology",
+    # Veterinary medicine is medicine. Field id 34 is the same fact.
+    "veterinary": "medicine",
     "chemistry": "chemistry",
     "chemical engineering": "chemistry",
     # Materials Science stays chemistry. It was already mapped there, and a
@@ -313,7 +314,7 @@ _FIELD_ID_BUCKET = {
     "31": "physics",
     "32": "psychology",
     "33": "social_science",
-    "34": "biology",
+    "34": "medicine",
     "35": "medicine",
     "36": "medicine",
 }
@@ -1182,6 +1183,25 @@ def decide_field(
     return explain_field(work, title=title, abstract=abstract, current=current or None)
 
 
+def clinical_medicine_text(text: str) -> bool:
+    """A clinical or veterinary case, not a bare organism or cell word.
+
+    Breast cancer, a cat with lymphadenitis, and serum creatinine in dogs
+    stay medicine. "Cell biology" with no patient, disease, or animal case
+    does not.
+    """
+    return _CLINICAL_MEDICINE.search(text or "") is not None
+
+
+_CLINICAL_MEDICINE = re.compile(
+    r"\bclinical\b|\bpatients?\b|\bcancer\b|\bcarcinoma|\btumou?rs?\b|"
+    r"\blymphadenitis\b|\bcreatinine\b|\bveterinary\b|\bdogs?\b|\bcats?\b|"
+    r"\bserum\b|\bdiagnos|\bdiseases?\b|\bsurgery\b|\bhospital\b|"
+    r"\bbreast cancer\b|\bdental\b|\bdentistry\b|\bregistry trial\b",
+    re.I,
+)
+
+
 def reclassify_field(current: str, *, title: str = "", journal: str = "", subject: str = "") -> str:
     """Field for a stored paper from the text we still have.
 
@@ -1193,6 +1213,9 @@ def reclassify_field(current: str, *, title: str = "", journal: str = "", subjec
     """
     del journal
     blob = " ".join(part for part in (subject, title) if part)
+    # A dental registry trial filed as math is medicine, not "other".
+    if current in {"math", "other", "physics"} and clinical_medicine_text(blob):
+        return "medicine"
     mapped = field_from_text(blob)
     if mapped:
         return mapped

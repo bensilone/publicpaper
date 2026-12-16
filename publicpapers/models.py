@@ -418,3 +418,5 @@ class JobWatermark(Base):
 
     name: Mapped[str] = mapped_column(String(32), primary_key=True)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Reclassify stores "corpus:<id>" or "paper:<id>" so the next run resumes.
+    cursor: Mapped[str | None] = mapped_column(Text, nullable=True)

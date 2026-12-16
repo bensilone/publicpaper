@@ -149,6 +149,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "metadata_suggestions", "withdraw_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "touched_at", "TIMESTAMPTZ", "DATETIME")
     _add_nullable_text(engine, "papers", "abstract_text")
+    _add_nullable_text(engine, "job_watermarks", "cursor")
     _add_nullable_text(engine, "corpus_papers", "abstract_text")
     _add_nullable_json(engine, "papers", "topics_json")
     _add_nullable_json(engine, "corpus_papers", "topics_json")

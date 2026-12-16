@@ -165,18 +165,48 @@ def family_name(raw: str) -> str:
     return _split_author(raw)[0]
 
 
-def canonical_author(raw: str) -> str:
-    """Surname plus the first initial, when one was printed.
-
-    "Cavender-Bares J", "J. Cavender-Bares", and "Jeannine Cavender-Bares"
-    all become "cavender-bares j".
-    """
-    surname, initials = _split_author(raw)
+def _author_key(surname: str, initials: str) -> str:
     if not surname:
         return ""
     if initials:
         return f"{surname} {initials[0]}"
     return surname
+
+
+def canonical_author(raw: str) -> str:
+    """Surname plus the first initial, when one was printed.
+
+    "Cavender-Bares J", "J. Cavender-Bares", and "Jeannine Cavender-Bares"
+    all become "cavender-bares j". A comma or a trailing initial marks the
+    surname. Two full words and no comma stay given-name first, so agreement
+    between submissions does not flip "Olivia Majer" into "Majer Olivia".
+    """
+    surname, initials = _split_author(raw)
+    return _author_key(surname, initials)
+
+
+def author_keys(raw: str) -> list[str]:
+    """Readings of one printed name, including surname-first with no comma.
+
+    "Majer Olivia" is also "Olivia Majer". Initials and a comma already name
+    the surname, so those forms keep a single reading.
+    """
+    keys: list[str] = []
+    primary = canonical_author(raw)
+    if primary:
+        keys.append(primary)
+    text = re.sub(r"\bet\s+al\.?$", "", (raw or "").strip(), flags=re.I).strip(" ,;")
+    if not text or "," in (raw or ""):
+        return keys
+    parts = _tokens(text)
+    if len(parts) < 2 or any(_is_initial(part) for part in parts):
+        return keys
+    if _token_key(parts[0]) in _PARTICLES:
+        return keys
+    swapped = _author_key(_norm_name(parts[0]), _initial_letters(" ".join(parts[1:])))
+    if swapped and swapped not in keys:
+        keys.append(swapped)
+    return keys
 
 
 def family_set(names: list[str]) -> set[str]:
@@ -238,17 +268,17 @@ def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
 
 
 def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tuple[bool, float]:
-    left = [key for key in (canonical_author(name) for name in extracted) if key]
-    right = [key for key in (canonical_author(name) for name in record) if key]
+    left = [keys for keys in (author_keys(name) for name in extracted) if keys]
+    right = [keys for keys in (author_keys(name) for name in record) if keys]
     if not left or not right:
         return False, 0.0
     used: set[int] = set()
     matched = 0
-    for name in left:
+    for keys in left:
         for index, other in enumerate(right):
             if index in used:
                 continue
-            if _authors_compatible(name, other):
+            if any(_authors_compatible(name, candidate) for name in keys for candidate in other):
                 used.add(index)
                 matched += 1
                 break

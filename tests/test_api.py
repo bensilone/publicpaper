@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from publicpapers.models import ClusterFlag, Item, Lease, Paper, Submission
 from publicpapers.service import new_id, utcnow
@@ -108,6 +108,74 @@ def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: s
         },
     )
     return response
+
+
+def test_mixed_checks_leaves_the_lease_open(client):
+    """Two check types are 422 mixed_checks and do not consume the lease."""
+    item_ids = add_paper(
+        client,
+        doi="10.1/mixed-checks",
+        field="biology",
+        texts=[("table", MEAN_OK)],
+    )
+    make_user(client, "mixed-bot")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "mixed-bot"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=item_ids[0],
+            created_at=utcnow(),
+            expires_at=utcnow() + timedelta(minutes=30),
+        )
+        session.add(lease)
+        session.commit()
+        lease_id = lease.id
+    finally:
+        session.close()
+    mixed = client.post(
+        "/api/submissions",
+        headers=auth("mixed-bot"),
+        json={
+            "lease_id": lease_id,
+            "model": "test-model",
+            "quote": "mean score of 5.20 (N = 10)",
+            "extractions": [
+                {"check": "grim", "mean": "5.20", "n": 10},
+                {"check": "pvalue", "test": "t", "statistic": "2.10", "df": 18, "p": ".050", "tails": 2},
+            ],
+            "label": "consistent",
+        },
+    )
+    assert mixed.status_code == 422, mixed.text
+    assert mixed.json()["error"] == "mixed_checks"
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Lease, lease_id)
+        assert stored.submitted_at is None
+        assert session.scalar(select(Submission).where(Submission.lease_id == lease_id)) is None
+    finally:
+        session.close()
+    again = client.post(
+        "/api/submissions",
+        headers=auth("mixed-bot"),
+        json={
+            "lease_id": lease_id,
+            "model": "test-model",
+            "quote": "mean score of 5.20 (N = 10)",
+            "extraction": {"check": "grim", "mean": "5.20", "n": 10},
+            "label": "consistent",
+        },
+    )
+    assert again.status_code == 200, again.text
+    session = client.app.state.Session()
+    try:
+        assert session.get(Lease, lease_id).submitted_at is not None
+    finally:
+        session.close()
 
 
 def test_real_item_submission_recomputes(client):
@@ -241,6 +309,10 @@ def test_join_documents_release_year_authors_and_hidden_tests(client):
     assert "not_applicable" in text
     assert "Cavender-Bares J" in text
     assert "Jeannine Cavender-Bares" in text
+    assert "Majer Olivia" in text
+    assert "exactly one check type" in text
+    assert "mixed_checks" in text
+    assert "status is" in text and "open, confirmed, or retired" in text
     assert "test_accuracy" in text
     assert "hidden test" in text
     assert "/release" in text
@@ -560,6 +632,57 @@ def test_hidden_item_is_not_a_public_answer_key(client):
     me = client.get("/api/me", headers=auth("newbie")).json()
     assert me["test_total"] == 1
     assert "payout" not in me
+
+
+def test_a_public_result_below_the_launch_bar_returns_to_review(client):
+    """A confirmed pass or flag that misses the new weight stays in the database, unconfirmed."""
+    from publicpapers.models import Submission
+    from publicpapers.service import demote_confirmed_below_threshold
+
+    clean_id = add_paper(client, doi="10.2/demote-clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    flag_id = add_paper(client, doi="10.2/demote-flag", field="biology", texts=[("statistic", MEAN_BAD)])[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    for index in range(5):
+        name = f"demote-clean-{index}"
+        make_user(client, name)
+        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK)
+        assert response.status_code == 200, response.text
+    flag_extraction = {"check": "grim", "mean": "5.23", "n": 10}
+    for index in range(8):
+        name = f"demote-flag-{index}"
+        make_user(client, name)
+        response = lease_and_submit(
+            client, name, flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+        )
+        assert response.status_code == 200, response.text
+    assert client.get("/api/papers", params={"doi": "10.2/demote-clean"}).json()["status"] == "confirmed"
+    assert client.get("/api/papers", params={"doi": "10.2/demote-flag"}).json()["status"] == "confirmed"
+
+    client.app.state.settings.clean_pass_weight = 7
+    client.app.state.settings.flag_weight = 12
+    session = client.app.state.Session()
+    try:
+        demoted = demote_confirmed_below_threshold(
+            session, client.app.state.storage, client.app.state.settings
+        )
+        session.commit()
+        assert demoted == {"clean": 1, "flag": 1}
+        clean = session.get(Item, clean_id)
+        flag = session.get(Item, flag_id)
+        assert clean.retired_at is None and flag.retired_at is None
+        assert clean.confirmed_at is None and flag.confirmed_at is None
+        assert session.scalar(select(func.count()).select_from(Submission).where(Submission.item_id == clean_id)) == 5
+        assert session.scalar(select(func.count()).select_from(Submission).where(Submission.item_id == flag_id)) == 8
+        again = demote_confirmed_below_threshold(
+            session, client.app.state.storage, client.app.state.settings
+        )
+        session.commit()
+        assert again == {"clean": 0, "flag": 0}
+    finally:
+        session.close()
+    assert client.get("/api/papers", params={"doi": "10.2/demote-clean"}).json()["status"] == "unconfirmed"
+    assert client.get("/api/papers", params={"doi": "10.2/demote-flag"}).json()["status"] == "unconfirmed"
+    assert client.get("/lookup", params={"doi": "10.2/demote-flag"}).status_code == 200
 
 
 def test_clean_pass_needs_five_and_stays_private_until_then(client):

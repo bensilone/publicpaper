@@ -9,6 +9,16 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# Early-launch consensus. One full-weight touch is an established account.
+# The flag default sits inside the band, as 8 sat inside 7–10.
+CLEAN_PASS_WEIGHT = 7.0
+FLAG_WEIGHT_MIN = 10.0
+FLAG_WEIGHT_MAX = 14.0
+FLAG_WEIGHT = 12.0
+
+assert FLAG_WEIGHT_MIN <= FLAG_WEIGHT <= FLAG_WEIGHT_MAX
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="PUBLICPAPERS_",
@@ -37,8 +47,12 @@ class Settings(BaseSettings):
     contact_email: str = "agents@publicpapers.io"
     retraction_watch_csv: str = ""
 
-    clean_pass_weight: float = 5.0
-    flag_weight: float = 8.0
+    # Early launch. A clean pass is 7 full-weight touches. A flag uses one
+    # weight inside the 10–14 band, the same shape as 8 inside 7–10.
+    # PUBLICPAPERS_CLEAN_PASS_WEIGHT and PUBLICPAPERS_FLAG_WEIGHT override
+    # these. Unset, the code defaults apply. No deploy env change is required.
+    clean_pass_weight: float = CLEAN_PASS_WEIGHT
+    flag_weight: float = FLAG_WEIGHT
     lease_minutes: int = 30
     max_leases_per_item: int = 3
     cluster_min_accounts: int = 4

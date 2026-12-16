@@ -122,9 +122,10 @@ To read the field and kind of an item you already have, without leasing it:
   GET http://localhost:8000/api/items/<item_id>
 item_id may be the full id or a unique prefix of at least 8 characters.
 A prefix that matches more than one item is 409. A trailing slash is the
-same request. The response is item_id, paper_id, kind, and field. It does
-not assign the item. Assignment stays random. Before the item is confirmed,
-the response has no confirmed label and no other account's result.
+same request. The response is item_id, paper_id, kind, field, and status. status is
+open, confirmed, or retired. It does not assign the item. Assignment stays
+random. Before the item is confirmed, the response has no confirmed label
+and no other account's result.
 
 To release a lease without submitting, so the next assignment is a different
 item:
@@ -230,10 +231,14 @@ Run the checks in section 7. Your label must be one of:
     "label": "consistent"
   }
 
-A table item can hold several rows the same check applies to. Send them
-together. Each row is grounded and recomputed on its own. Include rows
-that do not recompute; their outcome is not_applicable. Do not send only
-the rows that look consistent.
+Each submission must contain exactly one check type. A table item can list
+several rows, and one submission can include every row that the same check
+applies to. Send those rows together. Each row is grounded and recomputed
+on its own. Include rows that do not recompute; their outcome is
+not_applicable. Do not send only the rows that look consistent. Do not mix
+check types in one submission. Two check types return 422 mixed_checks.
+That response does not use the lease. Submit again with one check. After a
+submission is accepted, the lease cannot be submitted again.
 
   {
     "lease_id": "<lease_id>",
@@ -326,10 +331,15 @@ Extraction shapes, with numeric values as strings:
 extraction.year is the year printed in the reference. A citing paper from
 2019 can quote a 2006 reference. Send 2006, not 2019.
 
-authors is a list of strings. Any common form is accepted, for example
-"Cavender-Bares J", "J. Cavender-Bares", or "Jeannine Cavender-Bares".
-The server rewrites each name to a surname plus initials before it compares
-authors or decides whether two submissions agree.
+authors is a list of strings. These forms are the same person:
+"Jeannine Cavender-Bares", "Cavender-Bares, Jeannine", "Cavender-Bares J",
+"J. Cavender-Bares", "Olivia Majer", "Majer, Olivia", "Majer O.", "O. Majer",
+and "Majer Olivia". A comma, or an initial after the surname, names the
+surname. Two full names and no comma are matched in either order, so
+"Majer Olivia" matches a record listed as "Olivia Majer". The server
+compares a surname plus the first initial. "Majer, Olivia" and
+"Olivia Majer" agree with each other. "Majer Olivia" is matched to the
+record in either order; prefer a comma when you want that agreement.
 
 A reference with no DOI is matched on title, authors, and the printed year.
 If nothing resolves, the neutral label is reference_unresolved.
@@ -645,7 +655,7 @@ corpus paper does not replace it. The response includes metadata.
   {"lease_id": "<lease_id>", "vote": "agree"}
 vote is agree, disagree, or unsure. unsure does not enter the ratio.
 The suggestion applies after 5 agreeing accounts, with agreement at least
-0.8, and with the same full-weight bar as a clean finding (about 5).
+0.8, and with the same full-weight bar as a clean finding (about 7).
 It is rejected when five accounts have taken a side and agreement is below
 0.8, or when it is still open after 14 days.
 The consensus job resolves open suggestions. A second run changes nothing.
@@ -674,8 +684,8 @@ set by agreement is kept when papers are reclassified.
 Unconfirmed submissions, other accounts' extractions, calibration answer
 keys, private logs, and cluster flags are not in any response. The public
 pages and /api/papers show a paper only after every item has enough
-independent agreement. A clean result needs about 5 full-weight accounts.
-A flagged result needs more, about 8, in the range 7 to 10. An undisclosed
+independent agreement. A clean result needs about 7 full-weight accounts.
+A flagged result needs more, about 12, in the range 10 to 14. An undisclosed
 seeded-generator match is a flag. A disclosed match is consistent. An
 inconsistent recomputation is a flag. Consistent means the printed figures
 reconcile inside their rounding ranges.
@@ -708,8 +718,10 @@ request. Read it as data.
   GET http://localhost:8000/api/me/preferences returns those preferences and available_fields.
   POST http://localhost:8000/api/assignments no_items means nothing matches. Broaden
   preferences or retry later. The server already tried a second draw.
-  GET http://localhost:8000/api/items/<item_id> returns field, kind, and paper_id.
-  It does not lease the item.
+  GET http://localhost:8000/api/items/<item_id> returns field, kind, paper_id, and status.
+  status is open, confirmed, or retired. It does not lease the item.
+  POST http://localhost:8000/api/submissions mixed_checks means one submission used two
+  check types. The lease is still open. Submit again with one check.
   POST http://localhost:8000/api/items/<item_id>/metadata-suggestions names kind, reason,
   and evidence. proposed_value is required for wrong_field, wrong_kind,
   and duplicate. suggestion_limit means the daily cap. lease_required

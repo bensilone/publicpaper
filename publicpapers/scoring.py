@@ -1,7 +1,7 @@
 """Consensus weights, cluster flags, and the confirm / do-not-confirm rule.
 
-A clean label needs the clean-pass weight (default 5). A flag label needs the
-flag weight (default 8, inside the 7–10 band). Both are sums of touch weights
+A clean label needs the clean-pass weight (default 7). A flag label needs the
+flag weight (default 12, inside the 10–14 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction has to outweigh every
 other extraction. Weights use GitHub account age and accuracy on hidden test
 items. A cluster of new accounts on one paper contributes weight 0.

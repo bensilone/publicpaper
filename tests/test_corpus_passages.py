@@ -127,6 +127,78 @@ def test_captions_preamble_and_claims():
     assert not chosen.lower().startswith("improved after")
 
 
+def test_a_mid_sentence_passage_is_aligned_or_skipped(client):
+    """A question passage starts at a sentence. A fragment that cannot is skipped."""
+    from publicpapers.discovery import (
+        passage_from_item,
+        passage_is_acceptable,
+        passage_starts_at_sentence,
+        question_item_text,
+        retire_reference_question_items,
+        select_question_passage,
+    )
+    from publicpapers.models import Paper
+
+    sentence = (
+        "The treated group improved after adjustment for age and site in the primary analysis. "
+        "The control group did not show the same change over the follow-up window of the trial. "
+    )
+    good = sentence * 3
+    assert passage_is_acceptable(good) is True
+    broken = good[0].lower() + good[1:]
+    assert passage_starts_at_sentence(broken) is False
+    chosen = select_question_passage([("statistic", "Results. " + broken)])
+    assert chosen is not None
+    assert passage_starts_at_sentence(chosen) is True
+    assert chosen.startswith("The control")
+    nowhere = broken.replace("The ", "the ")
+    assert select_question_passage([("statistic", nowhere)]) is None
+    assert passage_is_acceptable(nowhere) is False
+
+    add_paper(client, doi="10.9/mid-sentence", field="biology", texts=[("statistic", "A short note.")])
+    add_paper(client, doi="10.9/mid-sentence-skip", field="biology", texts=[("statistic", "A short note.")])
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/mid-sentence"))
+        other = session.scalar(select(Paper).where(Paper.doi == "10.9/mid-sentence-skip"))
+        aligned_id = new_id()
+        skipped_id = new_id()
+        session.add(
+            Item(
+                id=aligned_id,
+                paper_id=paper.id,
+                kind="question_extraction",
+                position=4,
+                text=question_item_text(broken),
+                is_hidden_test=False,
+            )
+        )
+        session.add(
+            Item(
+                id=skipped_id,
+                paper_id=other.id,
+                kind="question_extraction",
+                position=4,
+                text=question_item_text(nowhere),
+                is_hidden_test=False,
+            )
+        )
+        session.commit()
+        retired = retire_reference_question_items(session)
+        session.commit()
+        aligned = session.get(Item, aligned_id)
+        skipped = session.get(Item, skipped_id)
+        assert aligned.retired_at is None
+        assert passage_starts_at_sentence(passage_from_item(aligned.text)) is True
+        assert passage_from_item(aligned.text).startswith("The control")
+        assert skipped.retired_at is not None
+        assert retired >= 1
+    finally:
+        session.close()
+
+
 def test_a_passage_does_not_start_with_a_section_label():
     body = "The treated group improved after adjustment for age and site. " * 8
     introduced = select_question_passage([("statistic", "Introduction " + body)])

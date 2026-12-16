@@ -734,7 +734,7 @@ def test_ergonomics_is_not_social_science():
         score=0.9,
         field_id="https://openalex.org/fields/33",
     )
-    assert _propose("", musculoskeletal, current="social_science") == "engineering"
+    assert _propose("", musculoskeletal, current="medicine") == "medicine"
     assert (
         _propose(
             "",
@@ -1235,6 +1235,34 @@ def test_topic_names_correct_a_wrong_parent():
         score=0.9,
     )
     assert _propose("Face recognition and analysis", face, current="physics") == "computer_science"
+    perception = _topic(
+        "Life Sciences",
+        "Neuroscience",
+        "Cognitive Neuroscience",
+        "Face Recognition and Perception",
+        score=0.9,
+        field_id="https://openalex.org/fields/28",
+    )
+    assert (
+        _propose(
+            "Dynamic facial movements shape how confident speakers appear",
+            perception,
+            current="biology",
+        )
+        == "biology"
+    )
+    social_perception = _topic(
+        "Social Sciences",
+        "Psychology",
+        "Social Psychology",
+        "Face Recognition and Perception",
+        score=0.9,
+        field_id="https://openalex.org/fields/32",
+    )
+    assert (
+        _propose("Social learning of emotion: an ERP study", social_perception, current="psychology")
+        == "psychology"
+    )
     quantum = _topic(
         "Physical Sciences",
         "Physics and Astronomy",
@@ -1254,14 +1282,59 @@ def test_topic_names_correct_a_wrong_parent():
         _propose("Quantum circuits for a small register", quantum_cs, current="computer_science")
         == "computer_science"
     )
+    wmsd = _topic(
+        "Social Sciences",
+        "Social Sciences",
+        "Human Factors and Ergonomics",
+        "Ergonomics and Musculoskeletal Disorders",
+        score=0.9,
+        field_id="https://openalex.org/fields/33",
+    )
+    assert (
+        _propose("WMSDs risk factors among shift workers with chronic low back pain", wmsd, current="medicine")
+        == "medicine"
+    )
+    assert _propose("Work-posture recognition and musculoskeletal pain", wmsd, current="medicine") == "medicine"
     lamp = _topic(
         "Social Sciences",
         "Social Sciences",
         "Human Factors and Ergonomics",
         "Ergonomics and Musculoskeletal Disorders",
-        score=0.86,
+        score=0.7,
     )
-    assert _propose("A smart desk lamp for activity recognition", lamp, current="medicine") == "engineering"
+    activity = _topic(
+        "Physical Sciences",
+        "Computer Science",
+        "Computer Vision and Pattern Recognition",
+        "Context-aware activity recognition systems",
+        score=0.45,
+        field_id="https://openalex.org/fields/17",
+    )
+    arduino = _topic(
+        "Physical Sciences",
+        "Engineering",
+        "Electrical and Electronic Engineering",
+        "Arduino and IoT",
+        score=0.3,
+        field_id="https://openalex.org/fields/22",
+    )
+    assert (
+        _propose("A smart desk lamp", lamp, activity, arduino, current="medicine") == "engineering"
+    )
+    clinical_nlp = _topic(
+        "Health Sciences",
+        "Medicine",
+        "Health Informatics",
+        "Electronic health records",
+        score=0.92,
+        field_id="https://openalex.org/fields/27",
+    )
+    assert (
+        _propose("Natural language processing of clinical notes", clinical_nlp, current="medicine")
+        == "medicine"
+    )
+    clinical_knee = _topic("Health Sciences", "Medicine", "Surgery", "Knee surgery", score=0.9)
+    assert _propose("Knee rehab after arthroplasty", clinical_knee, current="medicine") == "medicine"
 
 
 def test_a_reclassified_paper_updates_its_question_field(client):

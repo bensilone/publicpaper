@@ -492,7 +492,7 @@ _TOPIC_LABEL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hardware reliability", re.I), "engineering"),
     (re.compile(r"natural language processing|\bnlp\b|time[- ]series classification", re.I), "computer_science"),
     (re.compile(r"knee[- ]rehab|total knee arthroplasty|knee rehabilitation", re.I), "medicine"),
-    (re.compile(r"face recognition", re.I), "computer_science"),
+    (re.compile(r"face recognition and analysis", re.I), "computer_science"),
     (re.compile(r"rarefied gas", re.I), "physics"),
     (re.compile(r"target trial", re.I), "medicine"),
     (re.compile(r"forecasting techniques|forecasting evaluation", re.I), "computer_science"),
@@ -509,14 +509,18 @@ def _topic_label_field(name: str) -> str | None:
 
 
 def _ergonomics_field(name: str) -> str | None:
-    """Human-factors ergonomics is engineering, including a desk-lamp study.
+    """Human-factors ergonomics is engineering. Musculoskeletal ergonomics is medicine.
 
     OpenAlex moved these topics under Social Sciences in November 2026. The
-    earlier home was biomedical engineering. A musculoskeletal word in the
-    same topic name does not make the paper medicine.
+    earlier home of human factors was biomedical engineering. A musculoskeletal
+    disorder topic stays medicine unless the paper's other topics or its title
+    are a device, which ``explain_field`` decides.
     """
-    if "ergonomic" not in (name or "").casefold():
+    key = (name or "").casefold()
+    if "ergonomic" not in key:
         return None
+    if re.search(r"musculoskeletal|\bwmsd\b", key):
+        return "medicine"
     return "engineering"
 
 
@@ -530,12 +534,23 @@ def _classify_topic(topic: dict) -> str | None:
     if _EDU_ARTS.search(topic_blob) and _CLINICAL.search(topic_blob) is None:
         return "social_science"
     # A topic name outranks a parent field that OpenAlex assigned too broadly.
+    # The topic's own name wins over its subfield, so musculoskeletal
+    # ergonomics is medicine even when the subfield is Human Factors.
     named_label = _topic_label_field(display) or _topic_label_field(_label(sub_block))
     if named_label:
         return named_label
-    ergonomics = _ergonomics_field(display) or _ergonomics_field(_label(sub_block))
-    if ergonomics:
-        return ergonomics
+    if re.search(r"face recognition", display, re.I) and re.search(
+        r"computer|engineering",
+        f"{_label(sub_block)} {_label(field_block)}",
+        re.I,
+    ):
+        return "computer_science"
+    display_ergo = _ergonomics_field(display)
+    if display_ergo:
+        return display_ergo
+    sub_ergo = _ergonomics_field(_label(sub_block))
+    if sub_ergo == "engineering":
+        return "engineering"
     # Bioinformatics and chemical engineering keep their existing fields even
     # when the numeric id sits under Computer Science or Engineering.
     # A biology-looking subfield does not override a medicine or engineering parent.
@@ -823,16 +838,84 @@ def _neuroscience_topic(topics: list[dict]) -> bool:
     return False
 
 
-def _apply_title_phrase(text: str, scores: dict[str, float], topics: list[dict]) -> None:
-    """A specific title phrase moves a known wrong parent. A high unrelated topic stays.
+_CLINICAL_TOPIC = re.compile(
+    r"surgery|patient|disease|cancer|clinical|epidemi|cardio|nursing|hospital|ehr\b|health record",
+    re.I,
+)
+_DEVICE_CONTEXT = re.compile(r"\b(arduino|\biot\b|desk lamp|activity recognition)\b", re.I)
 
-    RFID in the title does not move a computer-science topic whose name is not RFID.
-    Quantum circuits stay with the topic. Hardware reliability leaves medicine
-    only when the topic itself is not clinical.
+
+def _topic_blob(topic: dict) -> str:
+    field = topic.get("field") if isinstance(topic.get("field"), dict) else {}
+    sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
+    return " ".join((str(topic.get("display_name") or ""), _label(sub), _label(field)))
+
+
+def _musculoskeletal_topic(topic: dict) -> bool:
+    name = str(topic.get("display_name") or "").casefold()
+    return "ergonomic" in name and re.search(r"musculoskeletal|\bwmsd\b", name) is not None
+
+
+def _primary_is_clinical(topics: list[dict]) -> bool:
+    """The primary topic name is clinical. A Medicine parent alone is not enough.
+
+    Hardware reliability is filed under Medicine and is not clinical. A clinical
+    NLP or knee paper names the clinical topic and must keep it.
+    """
+    if not topics:
+        return False
+    return _CLINICAL_TOPIC.search(_topic_blob(topics[0])) is not None
+
+
+def _device_context(text: str, topics: list[dict]) -> bool:
+    """A desk lamp, Arduino, or IoT paper, or a sibling engineering or CS topic."""
+    if _DEVICE_CONTEXT.search(text or ""):
+        return True
+    for topic in topics:
+        if _musculoskeletal_topic(topic):
+            continue
+        if _DEVICE_CONTEXT.search(_topic_blob(topic)):
+            return True
+        if _classify_topic(topic) in {"engineering", "computer_science"}:
+            return True
+    return False
+
+
+def _rehome_device_ergonomics(
+    text: str,
+    scores: dict[str, float],
+    scored: list[tuple[str | None, float, dict]],
+) -> None:
+    """Musculoskeletal ergonomics stays medicine unless the paper is a device."""
+    topics = [topic for _field, _weight, topic in scored]
+    if not _device_context(text, topics):
+        return
+    moved = 0.0
+    for field, weight, topic in scored:
+        if field == "medicine" and _musculoskeletal_topic(topic):
+            moved += weight
+    if moved <= 0 or "medicine" not in scores:
+        return
+    scores["medicine"] = scores.get("medicine", 0.0) - moved
+    if scores["medicine"] <= 0:
+        scores.pop("medicine", None)
+    scores["engineering"] = scores.get("engineering", 0.0) + moved
+
+
+def _apply_title_phrase(
+    text: str,
+    scores: dict[str, float],
+    topics: list[dict],
+    primary_field: str | None,
+) -> None:
+    """A title phrase may correct an engineering primary. A clinical primary stays.
+
+    NLP in a title does not move a medicine topic. Knee rehab does not move a
+    clinical topic. Hardware reliability leaves medicine only when the topic
+    name itself is not clinical.
     """
     blob = text or ""
-    primary = str(topics[0].get("display_name") or "") if topics else ""
-    clinical = bool(re.search(r"surgery|patient|disease|cancer|clinical|epidemi|cardio", primary, re.I))
+    clinical = _primary_is_clinical(topics)
     if (
         re.search(r"\bhardware reliability\b", blob, re.I)
         and scores.get("medicine", 0.0) >= scores.get("engineering", 0.0)
@@ -840,11 +923,21 @@ def _apply_title_phrase(text: str, scores: dict[str, float], topics: list[dict])
         and not clinical
     ):
         scores["engineering"] = scores.get("engineering", 0.0) + scores.pop("medicine")
-    if re.search(r"\bknee[- ]rehab\b|\bknee rehabilitation\b", blob, re.I) and scores.get("engineering"):
+    if (
+        re.search(r"\bknee[- ]rehab\b|\bknee rehabilitation\b", blob, re.I)
+        and primary_field == "engineering"
+        and not clinical
+        and scores.get("engineering")
+    ):
         scores["medicine"] = scores.get("medicine", 0.0) + scores.pop("engineering")
-    if re.search(r"\bnatural language processing\b|\btime[- ]series classification\b", blob, re.I):
-        if scores.get("engineering") and "computer_science" not in scores:
-            scores["computer_science"] = scores.pop("engineering")
+    if (
+        re.search(r"\bnatural language processing\b|\btime[- ]series classification\b", blob, re.I)
+        and primary_field == "engineering"
+        and not clinical
+        and scores.get("engineering")
+        and "computer_science" not in scores
+    ):
+        scores["computer_science"] = scores.pop("engineering")
     if re.search(r"\bforecasting evaluation\b", blob, re.I) and set(scores) <= {"other", "math"}:
         if scores:
             scores.clear()
@@ -932,7 +1025,8 @@ def explain_field(
         scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
     elif personality_anxiety(text) and _language_or_arts(topics) and scores.get("social_science"):
         scores["psychology"] = scores.get("psychology", 0.0) + scores.pop("social_science")
-    _apply_title_phrase(text, scores, topics)
+    _rehome_device_ergonomics(text, scores, scored)
+    _apply_title_phrase(text, scores, topics, scored[0][0] if scored else None)
     bonus = keyword_field(text)
     if _keyword_applies(scores, topics, bonus, current):
         scores[bonus] = scores.get(bonus, 0.0) + _KEYWORD_WEIGHT

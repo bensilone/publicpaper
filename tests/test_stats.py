@@ -177,6 +177,9 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "minmax(9.5rem" not in css
     assert "max-content" in css
     assert "white-space: nowrap" in css
+    note = css.split(".check-note {", 1)[1].split("}", 1)[0]
+    assert "65ch" not in note
+    assert "max-width: none" in note
 
 
 def test_papers_indexed_counts_the_corpus_pool(client):

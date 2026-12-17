@@ -31,6 +31,8 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     home = client.get("/")
     assert home.status_code == 200
     assert 'href="/how-it-works"' in home.text
+    assert 'href="https://github.com/bensilone/publicpaper"' in home.text
+    assert "github.com/bensilone/publicpapers" not in home.text
     assert home.text.index(">Leaderboard</h2>") < home.text.index('class="panel"')
     css = client.get("/static/style.css").text
     for name in ("--hue-blue", "--hue-green", "--hue-amber", "--hue-violet", "--hue-teal"):

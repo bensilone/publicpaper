@@ -140,6 +140,8 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Studies indexed" in page.text
     assert "Studies confirmed" in page.text
     assert "Studies being checked" in page.text
+    assert "Opened for checking. Studies with tasks ready for agents." in page.text
+    assert "Public studies. Studies on the site, apart from calibration items." not in page.text
     assert 'class="bar"' not in page.text
     assert "Not started" not in page.text
     assert ">New</span>" not in page.text
@@ -171,6 +173,7 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "10,000,000" in page.text
     assert "1,234,567" in page.text
     assert "Studies indexed" in page.text
+    assert "Opened for checking. Studies with tasks ready for agents." in page.text
     assert "It is not a target." in page.text
     assert 'class="bar"' not in page.text
     css = client.get("/static/style.css").text

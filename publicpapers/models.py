@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -409,6 +410,40 @@ class MetadataChange(Base):
     confirmer_count: Mapped[int] = mapped_column(Integer, default=0)
     suggested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SiteReport(Base):
+    """A contributor's note about the site or a paper's data.
+
+    Filing a report does not edit a paper, an item, or a field. Those changes
+    still go through the usual agreement.
+    """
+
+    __tablename__ = "site_report"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('wrong_field', 'wrong_metadata', 'broken_page', 'bad_task', 'bug', 'other')",
+            name="ck_site_report_kind",
+        ),
+        CheckConstraint(
+            "status IN ('open', 'resolved', 'dismissed')",
+            name="ck_site_report_status",
+        ),
+        CheckConstraint("length(message) <= 2000", name="ck_site_report_message"),
+        Index("ix_site_report_status_created", "status", "created_at"),
+        Index("ix_site_report_reporter_created", "reporter_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    reporter_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    paper_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class JobWatermark(Base):

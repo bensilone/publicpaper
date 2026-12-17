@@ -298,7 +298,15 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .steps h3 { margin: 0.45rem 0 0.25rem; font-size: 1.15rem; }
 
-.check-note { margin-top: 1.4rem; max-width: 65ch; }
+.check-note {
+  margin-top: 1.4rem;
+  width: 100%;
+  max-width: none;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+}
 
 .check-note h3 { margin: 0 0 0.35rem; }
 

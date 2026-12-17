@@ -116,8 +116,22 @@ def _tokens(raw: str) -> list[str]:
     return [part for part in raw.replace(".", " ").split() if part]
 
 
+def _initial_chars(token: str) -> str:
+    """Letters in one initial or a hyphenated initial group, else empty.
+
+    "-C", "M-C", and "S" are initials. "Hong" and a bare "SH" are words.
+    """
+    folded = fold_text(token).strip(" .")
+    if not folded:
+        return ""
+    pieces = [part for part in re.split(r"-+", folded) if part]
+    if pieces and all(len(part) == 1 and part.isalpha() for part in pieces):
+        return "".join(pieces)
+    return ""
+
+
 def _is_initial(token: str) -> bool:
-    return len(token) == 1 and token.isalpha()
+    return bool(_initial_chars(token))
 
 
 def _token_key(token: str) -> str:
@@ -125,16 +139,63 @@ def _token_key(token: str) -> str:
 
 
 def _first_letter(token: str) -> str:
+    chars = _initial_chars(token)
+    if chars:
+        return chars
     for char in _token_key(token):
         if char.isalpha():
             return char
     return ""
 
 
+def squash_initials(value: str) -> str:
+    """Drop dots, hyphens, and spaces that only separate initials.
+
+    "M.-C.", "M. -C.", "M-C", and "M C" all become "mc". Words stay words,
+    so a hyphen inside a surname is left in place.
+    """
+    text = fold_text(value)
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index].isalpha() and _isolated_letter(text, index):
+            letters = [text[index]]
+            cursor = index + 1
+            while True:
+                probe = cursor
+                separated = False
+                while probe < len(text) and text[probe] in " .-":
+                    separated = True
+                    probe += 1
+                if separated and probe < len(text) and text[probe].isalpha() and _isolated_letter(text, probe):
+                    letters.append(text[probe])
+                    cursor = probe + 1
+                    continue
+                break
+            out.append("".join(letters))
+            if cursor < len(text) and text[cursor] == ".":
+                cursor += 1
+            index = cursor
+            continue
+        out.append(text[index])
+        index += 1
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _isolated_letter(text: str, index: int) -> bool:
+    before = index == 0 or not text[index - 1].isalpha()
+    after = index + 1 == len(text) or not text[index + 1].isalpha()
+    return before and after
+
+
 def _initial_letters(raw: str) -> str:
     letters = []
     for token in _tokens(raw):
         if _token_key(token) in _PARTICLES:
+            continue
+        chars = _initial_chars(token)
+        if chars:
+            letters.append(chars)
             continue
         letter = _first_letter(token)
         if letter:

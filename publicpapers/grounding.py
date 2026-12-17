@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from publicpapers.checks.errors import ExtractionError
-from publicpapers.checks.references import family_name, fold_text
+from publicpapers.checks.references import family_name, fold_text, squash_initials
 from publicpapers.checks.runner import infer_check
 
 _MIN_QUOTE = 8
@@ -138,6 +138,24 @@ def _ground_numbers(quote: str, fields: list[tuple[str, object]]) -> None:
         occupied.append(span)
 
 
+def _author_in_quote(author: str, quote: str) -> bool:
+    """True when the printed name is in the quote.
+
+    Hyphens, dots, and spaces inside initials are ignored on both sides, so
+    "M.-C." matches "M. -C.", "M-C", and "M C". The surname still has to be
+    the one that was printed.
+    """
+    family = family_name(author)
+    if family and appears(family, quote):
+        return True
+    folded_quote = squash_initials(quote)
+    folded_author = squash_initials(author)
+    if folded_author and folded_author in folded_quote:
+        return True
+    folded_family = squash_initials(family) if family else ""
+    return bool(folded_family) and folded_family in folded_quote
+
+
 def _require_in_quote(value: object, quote: str, field: str) -> None:
     if value is None:
         return
@@ -158,9 +176,8 @@ def _require_in_quote(value: object, quote: str, field: str) -> None:
             # Family names and title words are checked as a phrase for titles,
             # and per author string.
             if field == "authors":
-                family = family_name(item)
-                if family and not appears(family, quote):
-                    raise _missing_from_quote(field, family)
+                if item.strip() and not _author_in_quote(item, quote):
+                    raise _missing_from_quote(field, family_name(item) or item.strip())
             elif item.strip() and not appears(item, quote):
                 raise _missing_from_quote(field, item)
 

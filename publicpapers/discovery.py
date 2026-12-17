@@ -463,47 +463,107 @@ def _passage_score(text: str, *, preferred: bool) -> float:
     return (100 if preferred else 0) + len(sentences) * 10 + min(len(text), 2500) / 50
 
 
-def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
-    """Prose from results, discussion, limitations, future work, conclusions, or an abstract.
+_HEADING_BREAK = re.compile(
+    r"(?<=[.!?])\s+(?=(?:Abstract|Introduction|Background|Methods|Materials and methods|"
+    r"Results|Discussion|Limitations|Conclusions?|Future work)\b)",
+    re.I,
+)
 
-    References, bibliography, acknowledgements, funding, author notes, tables,
-    and figure-only fragments are left out. LaTeX is converted first. When no
-    passage clears the strict check, the best passage above a lower floor is used.
+
+def _passage_blocks(raw: str) -> list[str]:
+    """Paragraphs, and heading-separated stretches inside one snippet.
+
+    Blank lines and a later section heading are boundaries. Sentences from
+    different blocks are not joined.
     """
     from publicpapers.textrepair import repair_text
 
-    preferred: list[str] = []
-    other: list[str] = []
+    text = repair_text(raw or "")
+    blocks: list[str] = []
+    for piece in re.split(r"\n\s*\n", text):
+        plain = latex_to_plain(" ".join(piece.split()))
+        if not plain:
+            continue
+        for part in _HEADING_BREAK.split(plain):
+            cleaned = part.strip()
+            if cleaned:
+                blocks.append(cleaned)
+    return blocks
+
+
+def _normalized_excerpt(text: str) -> str:
+    return " ".join(latex_to_plain(text or "").split())
+
+
+def passage_is_stitched(passage: str, parts: list[tuple[str, str]]) -> bool:
+    """True when two snippets each contribute a sentence and no snippet holds both.
+
+    A passage that is one contiguous excerpt of a single snippet is contained
+    in that snippet. A passage whose source text is not among the snippets is
+    left alone. Only a join of disjoint snippets is detected.
+    """
+    needle = _normalized_excerpt(passage)
+    if len(needle) < 80:
+        return False
+    sources = [
+        _normalized_excerpt(raw)
+        for kind, raw in parts
+        if kind in {"statistic", "table"} and raw
+    ]
+    if not sources or any(needle in source for source in sources):
+        return False
+    owners: list[int] = []
+    for sentence in _sentences(needle):
+        if len(sentence) < 40:
+            continue
+        found = [index for index, source in enumerate(sources) if sentence in source]
+        if len(found) == 1:
+            owners.append(found[0])
+    return len(set(owners)) >= 2
+
+
+def select_question_passage(parts: list[tuple[str, str]]) -> str | None:
+    """Prose from one paragraph of results, discussion, limitations, or an abstract.
+
+    References, bibliography, acknowledgements, funding, author notes, tables,
+    and figure-only fragments are left out. LaTeX is converted first. Sentences
+    are joined only inside one paragraph of one snippet. A later heading, a
+    blank line, or another snippet is a boundary. When no passage clears the
+    strict check, the best passage above a lower floor is used.
+    """
+    candidates: list[tuple[bool, str]] = []
     for kind, raw in parts:
         if kind in {"reference", "code_consistency"}:
             continue
-        blob = latex_to_plain(repair_text(" ".join((raw or "").split())))
-        if (
-            not blob
-            or _is_instruction(blob)
-            or _FRONT.search(blob[:160])
-            or looks_like_caption(blob)
-            or _package_dominated(blob)
-        ):
-            continue
-        if _mojibake(blob) or _hard_nonprose(blob) or len(_LATEX.findall(blob)) >= 3:
-            continue
-        bucket = preferred if _PREFER.search(blob) else other
-        for sentence in _sentences(blob):
-            if len(sentence) < 25 or _citation_sentence(sentence):
+        for blob in _passage_blocks(raw):
+            if (
+                not blob
+                or _is_instruction(blob)
+                or _FRONT.search(blob[:160])
+                or looks_like_caption(blob)
+                or _package_dominated(blob)
+            ):
                 continue
-            bucket.append(sentence)
-    if not preferred and not other:
-        return None
-    candidates: list[tuple[bool, str]] = []
-    if preferred:
-        candidates.append((True, _join_sentences(preferred, _MIN_PASSAGE)))
-        candidates.append((True, _join_sentences(preferred, _FLOOR_PASSAGE)))
-    if other:
-        candidates.append((False, _join_sentences(other, _MIN_PASSAGE)))
-    if preferred and other:
-        candidates.append((True, _join_sentences(preferred + other, _MIN_PASSAGE)))
-    usable = [(preferred_flag, passage) for preferred_flag, passage in candidates if passage and not passage_is_unusable(passage)]
+            if _mojibake(blob) or _hard_nonprose(blob) or len(_LATEX.findall(blob)) >= 3:
+                continue
+            sentences = [
+                sentence
+                for sentence in _sentences(blob)
+                if len(sentence) >= 25 and not _citation_sentence(sentence)
+            ]
+            if not sentences:
+                continue
+            preferred = _PREFER.search(blob) is not None
+            limits = (_MIN_PASSAGE, _FLOOR_PASSAGE) if preferred else (_MIN_PASSAGE,)
+            for limit in limits:
+                joined = _join_sentences(sentences, limit)
+                if joined:
+                    candidates.append((preferred, joined))
+    usable = [
+        (preferred_flag, passage)
+        for preferred_flag, passage in candidates
+        if passage and not passage_is_unusable(passage)
+    ]
     pool = usable or [
         (preferred_flag, passage)
         for preferred_flag, passage in candidates
@@ -682,6 +742,7 @@ def retire_reference_question_items(session: Session) -> int:
     retired = 0
     unprose = 0
     instruction = 0
+    stitched = 0
     realigned = 0
     pending = 0
     now = _now()
@@ -721,6 +782,32 @@ def retire_reference_question_items(session: Session) -> int:
                     break
                 continue
         if passage_is_acceptable(passage):
+            source_parts = list(
+                session.execute(
+                    select(Item.kind, Item.text).where(
+                        Item.paper_id == item.paper_id,
+                        Item.kind.in_(("statistic", "table")),
+                    )
+                ).all()
+            )
+            if not passage_is_stitched(passage, [(kind, text) for kind, text in source_parts]):
+                continue
+            try:
+                with session.begin_nested():
+                    item.retired_at = now
+                    _release_open_leases(session, item.id, now)
+                    session.flush()
+            except Exception as exc:
+                if is_lock_timeout(exc):
+                    session.rollback()
+                    logger.warning("retire_reference_question_items skipped: lock timeout")
+                    break
+                raise
+            retired += 1
+            stitched += 1
+            pending += 1
+            if not _commit_batch():
+                break
             continue
         instructed = _is_instruction(passage)
         lacked = (not instructed) and passage_lacks_prose(passage)
@@ -770,6 +857,7 @@ def retire_reference_question_items(session: Session) -> int:
                     raise
     logger.info("retired_instruction_question_items count=%s", instruction)
     logger.info("retired_unprose_question_items count=%s", unprose)
+    logger.info("retired_stitched_question_items count=%s", stitched)
     logger.info("realigned_question_passages count=%s", realigned)
     return retired
 

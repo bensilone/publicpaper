@@ -475,25 +475,118 @@ def attach_code_links(
     return created
 
 
-def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = None) -> bool:
-    """A library the paper uses, not the repository that holds its own code.
+_OWN_CODE = re.compile(
+    r"code availability|data availability|source code|"
+    r"\b(?:our|the) (?:source )?code\b|"
+    r"\bcode (?:and data )?(?:is|are) available\b|"
+    r"\b(?:scripts|implementation) (?:is|are) available\b|"
+    r"\bour (?:implementation|scripts|repository|code|software)\b|"
+    r"\banalysis scripts\b|"
+    r"\bwe (?:deposited|released|provide)\b|"
+    r"\bdata (?:is|are) available\b",
+    re.I,
+)
+_TOOL_USE = re.compile(
+    r"\b(?:trimmed|visuali[sz]ed|plotted|processed|aligned|filtered|called|"
+    r"assembled|annotated|clustered|normali[sz]ed|imputed|designed|predicted)\s+"
+    r"(?:with|using|via)\b|"
+    r"\b(?:plotted|visuali[sz]ed|drawn)\s+using\b|"
+    r"\b(?:using|with|via)\s+(?:the\s+)?(?:[\w.-]+\s+){0,4}"
+    r"(?:package|library|software|tool|module|toolkit)\b|"
+    r"\b(?:r|python)\s+(?:package|library)\b|"
+    r"\b(?:package|library|software|toolkit|module)\b|"
+    r"\bversion\s+v?\d|"
+    r"\bimplemented in\b",
+    re.I,
+)
+_REFERENCE_SECTION = re.compile(r"\b(?:references|bibliography|acknowledg\w*)\b", re.I)
 
-    The denylist is the main reject. A code or data availability statement, or
-    a repository whose owner matches an author or an organization named in the
-    paper, is the paper's own code. A nearby "with", "used", or "via" does not
-    override either of those.
+
+def _url_indexes(text: str, url: str) -> list[int]:
+    folded = text.casefold()
+    needle = url.casefold()
+    found: list[int] = []
+    start = 0
+    while True:
+        index = folded.find(needle, start)
+        if index < 0:
+            return found
+        found.append(index)
+        start = index + max(len(needle), 1)
+
+
+def _sentence_at(text: str, index: int, length: int) -> str:
+    """The sentence that contains the link, plus a short heading just before it."""
+    start = max(0, index - 400)
+    for mark in (". ", ".\n", "\n"):
+        found = text.rfind(mark, 0, index)
+        if found >= 0:
+            start = max(start, found + len(mark))
+    end = min(len(text), index + length + 240)
+    for mark in (". ", ".\n", "\n"):
+        found = text.find(mark, index + length)
+        if found >= 0:
+            end = min(end, found + 1)
+    heading = text[max(0, index - 220) : index]
+    return heading + text[start:end]
+
+
+def _in_reference_section(text: str, index: int) -> bool:
+    look = text[max(0, index - 1200) : index]
+    folded = look.casefold()
+    own = max(folded.rfind("code availability"), folded.rfind("data availability"))
+    ref = -1
+    for match in _REFERENCE_SECTION.finditer(look):
+        ref = match.start()
+    return ref >= 0 and ref > own
+
+
+def _tool_use(window: str, link: DetectedLink) -> bool:
+    if _TOOL_USE.search(window):
+        return True
+    name = (link.record_id or "").split("/")[-1]
+    if len(name) < 3:
+        return False
+    return (
+        re.search(
+            rf"\b(?:using|with|via)\s+(?:the\s+)?(?:[\w.-]+\s+){{0,4}}{re.escape(name)}\b",
+            window,
+            re.I,
+        )
+        is not None
+    )
+
+
+def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = None) -> bool:
+    """A library or tool the paper uses, not the repository that holds its own code.
+
+    A known dependency is always rejected. A code or data availability statement,
+    or a sentence that introduces the study's own code, keeps the link. So does a
+    repository whose owner matches an author. A tool-use sentence does not: trimmed
+    with, visualized with, plotted using, package, library, software, version, an
+    inline tool citation, or a references or acknowledgements section.
     """
     ident = (link.record_id or "").casefold()
     owner, _, name = ident.partition("/")
     if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES or owner in _DEPENDENCY_NAMES:
         return True
-    if _owns_code(text, link.url) or _owner_matches_authors(link, authors):
+    if _owner_matches_authors(link, authors):
         return False
-    index = text.casefold().find(link.url.casefold())
-    if index < 0:
+    indexes = _url_indexes(text, link.url)
+    if not indexes:
         return False
-    window = text[max(0, index - 48) : index].casefold()
-    return re.search(r"\b(library|package|import)\b", window) is not None
+    for index in indexes:
+        window = _sentence_at(text, index, len(link.url))
+        if _OWN_CODE.search(window):
+            return False
+    for index in indexes:
+        window = _sentence_at(text, index, len(link.url))
+        if _in_reference_section(text, index) or _tool_use(window, link):
+            return True
+        before = text[max(0, index - 48) : index]
+        if re.search(r"\b(library|package|import)\b", before, re.I):
+            return True
+    return False
 
 
 def _owner_matches_authors(link: DetectedLink, authors: list | None) -> bool:
@@ -516,23 +609,6 @@ def _owner_matches_authors(link: DetectedLink, authors: list | None) -> bool:
         if len(surname) >= 4 and (surname == owner or owner.startswith(surname)):
             return True
     return False
-
-
-def _owns_code(text: str, url: str) -> bool:
-    index = text.casefold().find(url.casefold())
-    if index < 0:
-        return False
-    window = text[max(0, index - 500) : index + len(url) + 80].casefold()
-    return (
-        re.search(
-            r"code availability|data availability|source code|our code|"
-            r"available at|available via|available from|available on|"
-            r"code is available|data (?:is|are) available|"
-            r"we (?:deposited|released|provide)",
-            window,
-        )
-        is not None
-    )
 
 
 def _github_token() -> str:
@@ -1308,7 +1384,7 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
         session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
     ):
         link = normalize_code_url(_field(item.text, "Repository"))
-        if link is None or not _is_hard_dependency(link):
+        if link is None or not _stored_unit_is_dependency(session, item, link):
             continue
         try:
             with session.begin_nested():
@@ -1320,6 +1396,36 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
         dependency += 1
     logger.info("retired_dependency_code_units count=%s", dependency)
     return bad, data
+
+
+def _stored_unit_is_dependency(session: Session, item: Item, link: DetectedLink) -> bool:
+    """True when this open unit points at a tool rather than the study's code.
+
+    The claim and the paper's other snippets are the context. A tool name in
+    one of those snippets is read together with the repository URL.
+    """
+    if _is_hard_dependency(link):
+        return True
+    claim = _field(item.text, "Claim")
+    snippets = session.scalars(
+        select(Item.text).where(
+            Item.paper_id == item.paper_id,
+            Item.id != item.id,
+            Item.kind.in_(("statistic", "table", "reference")),
+        )
+    )
+    blob = "\n".join([claim, *[snippet or "" for snippet in snippets]])
+    name = (link.record_id or "").split("/")[-1]
+    if link.url.casefold() not in blob.casefold() and len(name) >= 4:
+        extra = []
+        for sentence in re.split(r"(?<=[.?!])\s+|\n+", blob):
+            if re.search(rf"\b{re.escape(name)}\b", sentence, re.I):
+                extra.append(sentence.rstrip(" .") + f" {link.url}.")
+        if extra:
+            blob = blob + "\n" + " ".join(extra)
+    paper = session.get(Paper, item.paper_id)
+    authors = list(paper.authors or []) if paper is not None else []
+    return _is_dependency_link(link, blob, authors=authors)
 
 
 def _is_hard_dependency(link: DetectedLink) -> bool:

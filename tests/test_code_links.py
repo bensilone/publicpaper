@@ -590,6 +590,84 @@ def test_an_author_owned_repo_is_not_blocked_by_a_nearby_library_word():
     assert _is_dependency_link(vision, mentioned, authors=["PyTorch Team"]) is True
 
 
+def test_third_party_tools_are_not_code_units_and_open_ones_are_retired(client, caplog):
+    """A study's own repository stays. sickle, RFdiffusion, corrplot, and ggpmisc do not."""
+    import logging
+
+    from publicpapers.checks.code_links import _is_dependency_link
+
+    own = (
+        f"{CLAIM} Code is available at https://github.com/lab/study-scripts. "
+        "Our implementation of the 12-parameter fit is in that repository."
+    )
+    tools = (
+        "Reads were trimmed with sickle (https://github.com/najoshi/sickle) version 1.33. "
+        "Backbones were designed using RFdiffusion (https://github.com/rosettacommons/rfdiffusion). "
+        "Correlations were visualized with the corrplot package https://github.com/taiyun/corrplot. "
+        "The relationship was plotted using ggpmisc https://github.com/aphalo/ggpmisc version 0.4. "
+        "Analysis scripts for this study are available at https://github.com/lab/study-scripts."
+    )
+    reset_pin_pause()
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/tools")
+        created = attach_code_links(session, paper, own + " " + tools, client=_Http(_github), token="gh-test")
+        session.commit()
+        texts = list(
+            session.scalars(select(Item.text).where(Item.paper_id == paper.id, Item.kind == "code_consistency"))
+        )
+        assert created >= 1
+        joined = "\n".join(texts)
+        assert "lab/study-scripts" in joined
+        for repo in ("najoshi/sickle", "rosettacommons/rfdiffusion", "taiyun/corrplot", "aphalo/ggpmisc"):
+            assert repo not in joined
+            link = normalize_code_url(f"https://github.com/{repo}")
+            assert link is not None
+            assert _is_dependency_link(link, tools) is True
+        kept = normalize_code_url("https://github.com/lab/study-scripts")
+        assert kept is not None
+        assert _is_dependency_link(kept, tools) is False
+
+        sickle = unit_instructions(
+            claim=CLAIM,
+            host="github",
+            url="https://github.com/najoshi/sickle",
+            version=SHA,
+        )
+        open_item = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="code_consistency",
+            position=9,
+            text=sickle,
+            is_hidden_test=False,
+        )
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind="statistic",
+                position=10,
+                text="Reads were trimmed with sickle before the 12-parameter fit was estimated.",
+                is_hidden_test=False,
+            )
+        )
+        session.add(open_item)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        retire_unusable_code_units(session)
+        session.commit()
+        assert session.get(Item, open_item.id).retired_at is not None
+        assert "retired_dependency_code_units count=" in caplog.text
+        assert "retired_dependency_code_units count=0" not in caplog.text
+        caplog.clear()
+        retire_unusable_code_units(session)
+        assert "retired_dependency_code_units count=0" in caplog.text
+    finally:
+        session.close()
+        reset_pin_pause()
+
+
 def test_boot_retires_a_dependency_unit(client, caplog):
     import logging
 

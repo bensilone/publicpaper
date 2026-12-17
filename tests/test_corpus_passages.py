@@ -199,6 +199,88 @@ def test_a_mid_sentence_passage_is_aligned_or_skipped(client):
         session.close()
 
 
+def test_a_passage_does_not_stitch_disjoint_snippets():
+    anxiety = (
+        "Results. The Beck Anxiety Inventory factor analysis used 12 items and a two-factor solution. "
+        "The confirmatory fit for the anxiety scale was acceptable in the student sample of 240 participants. "
+        "The second factor explained a smaller share of the variance after the rotation was applied. "
+    )
+    treatment = (
+        "The ordinal logistic regression of the intravenous treatment used 8 ordered outcomes. "
+        "The treatment coefficient was estimated with a proportional-odds model in the trial cohort. "
+        "The confidence interval for the treatment effect excluded the null after adjustment for site. "
+    )
+    anxiety = (anxiety * 3).strip()
+    treatment = (treatment * 3).strip()
+    chosen = select_question_passage([("statistic", anxiety), ("statistic", treatment)])
+    assert chosen is not None
+    assert ("Beck" in chosen) != ("intravenous" in chosen)
+    same_item = anxiety + "\n\n" + treatment
+    from_one = select_question_passage([("statistic", same_item)])
+    assert from_one is not None
+    assert ("Beck" in from_one) != ("intravenous" in from_one)
+
+
+def test_a_stitched_question_passage_is_retired(client, caplog):
+    import logging
+
+    from publicpapers.discovery import passage_from_item, question_item_text, retire_reference_question_items
+    from publicpapers.models import Paper
+
+    anxiety = (
+        "Results. The Beck Anxiety Inventory factor analysis used 12 items and a two-factor solution. "
+        "The confirmatory fit for the anxiety scale was acceptable in the student sample of 240 participants. "
+    ) * 3
+    treatment = (
+        "The ordinal logistic regression of the intravenous treatment used 8 ordered outcomes. "
+        "The treatment coefficient was estimated with a proportional-odds model in the trial cohort. "
+    ) * 3
+    add_paper(
+        client,
+        doi="10.9/stitched",
+        field="biology",
+        texts=[("statistic", anxiety), ("statistic", treatment)],
+    )
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/stitched"))
+        stitched = question_item_text(anxiety.strip() + " " + treatment.strip())
+        item = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="question_extraction",
+            position=8,
+            text=stitched,
+            is_hidden_test=False,
+        )
+        session.add(item)
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        assert retire_reference_question_items(session) >= 1
+        session.commit()
+        assert session.get(Item, item.id).retired_at is not None
+        assert "retired_stitched_question_items count=1" in caplog.text
+        caplog.clear()
+        assert retire_reference_question_items(session) == 0
+        assert "retired_stitched_question_items count=0" in caplog.text
+        open_rows = list(
+            session.scalars(
+                select(Item).where(
+                    Item.paper_id == paper.id,
+                    Item.kind == "question_extraction",
+                    Item.retired_at.is_(None),
+                )
+            )
+        )
+        for row in open_rows:
+            passage = passage_from_item(row.text)
+            assert ("Beck" in passage) != ("intravenous" in passage)
+    finally:
+        session.close()
+
+
 def test_a_passage_does_not_start_with_a_section_label():
     body = "The treated group improved after adjustment for age and site. " * 8
     introduced = select_question_passage([("statistic", "Introduction " + body)])

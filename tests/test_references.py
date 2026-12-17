@@ -415,3 +415,76 @@ def test_abbreviated_author_list_reports_the_printed_count():
 
     _ok, full, _matched, _count = authors_match(["Lovelace, A."], record, et_al=False)
     assert round(full, 4) == 0.2
+
+
+def test_hyphenated_initials_match_the_quote_and_crossref():
+    """M.-C. is an initial, and S.H. is the same given name as S.-H."""
+    from publicpapers.checks.errors import ExtractionError
+    from publicpapers.checks.references import authors_match, family_name, squash_initials, work_from_crossref
+    from publicpapers.grounding import assert_grounded
+
+    assert family_name("Chalbot M.-C. G.") == "chalbot"
+    forms = ("M.-C.", "M. -C.", "M-C", "M C")
+    assert len({squash_initials(form) for form in forms}) == 1
+    quote_forms = (
+        "Chalbot M.-C. G. Air pollution and health. 2011.",
+        "Chalbot M. -C. G. Air pollution and health. 2011.",
+        "Chalbot M-C G. Air pollution and health. 2011.",
+        "Chalbot M C G. Air pollution and health. 2011.",
+    )
+    extraction = {
+        "check": "reference",
+        "title": "Air pollution and health",
+        "authors": ["Chalbot M.-C. G."],
+        "year": 2011,
+    }
+    for quote in quote_forms:
+        assert_grounded(extraction, quote, quote, "reference")
+    try:
+        assert_grounded(
+            {**extraction, "authors": ["Nobody Q."]},
+            quote_forms[0],
+            quote_forms[0],
+            "reference",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "number_not_in_quote"
+    else:
+        raise AssertionError("a name that is not in the quote was accepted")
+
+    message = {
+        "DOI": "10.1000/hong",
+        "title": ["A paper with five authors"],
+        "author": [
+            {"given": "Ada", "family": "Lovelace"},
+            {"given": "Alan", "family": "Roe"},
+            {"given": "Mina", "family": "Cho"},
+            {"given": "Grace", "family": "Hopper"},
+            {"given": "S.-H.", "family": "Hong"},
+        ],
+        "issued": {"date-parts": [[2018]]},
+    }
+    work = work_from_crossref(message)
+    assert work.authors[-1] == "S.-H. Hong"
+    printed = ["Ada Lovelace", "Alan Roe", "Mina Cho", "Grace Hopper", "Hong S.H."]
+    label, evidence = reference_result(
+        _extraction(title=work.title, authors=printed, year=2018, doi="10.1000/hong"),
+        work,
+    )
+    assert label == CONSISTENT
+    assert evidence["authors_printed_matched"] == "5/5"
+    assert evidence["authors_match"] is True
+    for form in ("S.H.", "S.-H.", "S H", "SH"):
+        ok, _score, matched, count = authors_match([f"Hong {form}"], ["S.-H. Hong"], et_al=True)
+        assert (ok, matched, count) == (True, 1, 1), form
+    ok, _score, matched, count = authors_match(["Hong Z.Q."], ["S.-H. Hong"], et_al=True)
+    assert ok is False
+    assert (matched, count) == (0, 1)
+    wrong = printed[:-1] + ["Hong Z.Q.", "et al."]
+    label, evidence = reference_result(
+        _extraction(title=work.title, authors=wrong, year=2018, doi="10.1000/hong"),
+        work,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_printed_matched"] == "4/5"
+    assert evidence["authors_match"] is False

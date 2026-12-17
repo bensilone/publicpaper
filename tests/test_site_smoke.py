@@ -42,6 +42,9 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert ".chip-inconsistent" in css
     assert "radial-gradient" not in css
     assert ".stat-grid li:nth-child(1) { background: var(--bg-elev); border-color: var(--hue-green); }" in css
+    assert "--hue-amber: #7a4e00;" in css
+    assert "--hue-amber: #e2b657;" in css
+    assert "#fdd663" not in css
     _assert_clean(page.text, "/how-it-works")
     # Test settings are clean pass 5 and flag weight 8. The page prints those.
     assert "total weight 5" in page.text

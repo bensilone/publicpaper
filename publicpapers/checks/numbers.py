@@ -27,7 +27,7 @@ def ascii_number(raw: str) -> str:
             chars.append(str(unicodedata.decimal(char)))
         else:
             chars.append(char)
-    return _drop_thousands_commas("".join(chars))
+    return _comma_decimal(_drop_thousands_commas("".join(chars)))
 
 
 _P_OPERATOR = re.compile(r"^(?:[pP]\s*)?(≤|≥|<=|>=|<|>|=)\s*(.+)$")
@@ -68,6 +68,15 @@ def _drop_thousands_commas(text: str) -> str:
         return sign + core.replace(",", "")
 
     return re.sub(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", repl, text)
+
+
+def _comma_decimal(text: str) -> str:
+    """3,7 and 12,34 are decimal commas. 1,234 has already lost its grouping comma.
+
+    One comma and then one or two digits, with no other separator. A second
+    comma, or a period, is left for the thousands rule or rejected.
+    """
+    return re.sub(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])", r"\1.\2", text)
 
 
 def decimal_places(raw: str) -> int:

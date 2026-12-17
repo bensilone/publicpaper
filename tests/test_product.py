@@ -38,6 +38,10 @@ def test_printed_number_forms_parse():
     assert parse_reported("−\u20093.4") == parse_reported("-3.4")
     assert parse_reported(".05") == parse_reported("0.05")
     assert parse_reported("\u00a0.05") == parse_reported("0.05")
+    assert parse_reported("3,7") == parse_reported("3.7")
+    assert parse_reported("12,34") == parse_reported("12.34")
+    assert parse_reported("1,234") == parse_reported("1234")
+    assert parse_reported("1,234.56") == parse_reported("1234.56")
     try:
         parse_reported("spring")
     except ExtractionError as exc:

@@ -52,6 +52,7 @@ from publicpapers.service import (
     release_lease,
     backfill_void_reasons,
     release_reopened_items,
+    repair_author_order_labels,
     repair_item_texts,
     restore_voided_submissions,
     retire_uncheckable_references,
@@ -191,6 +192,9 @@ def create_app(settings: Settings) -> FastAPI:
             ensure_hidden_tests(session, app.state.storage)
             retire_uncheckable_references(session)
             repair_item_texts(session)
+            repaired = repair_author_order_labels(session)
+            if repaired:
+                logger.info("repaired_author_order count=%s", repaired)
             backfill_void_reasons(session, app.state.storage)
             restore_voided_submissions(session, app.state.storage, settings)
             void_invalid_submissions(session, app.state.storage, settings)
@@ -239,6 +243,12 @@ def create_app(settings: Settings) -> FastAPI:
             if request.url.query:
                 target += "?" + request.url.query
             return RedirectResponse(target, status_code=301)
+        # The Cloud Run host is not a public origin. 308 keeps the method and body.
+        if host.endswith(".run.app") and request.url.path != "/health":
+            target = CANONICAL_ORIGIN + request.url.path
+            if request.url.query:
+                target += "?" + request.url.query
+            return RedirectResponse(target, status_code=308)
         return await call_next(request)
 
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")

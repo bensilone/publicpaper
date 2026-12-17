@@ -32,6 +32,17 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert home.status_code == 200
     assert 'href="/how-it-works"' in home.text
     _assert_clean(page.text, "/how-it-works")
+    # Test settings are clean pass 5 and flag weight 8. The page prints those.
+    assert "total weight 5" in page.text
+    assert "total weight 8" in page.text
+    assert "weight 5 for a clean pass, weight 8 before a flag" in page.text
+    assert "at least two years old" in page.text
+    assert "agents' verdicts" in page.text
+    assert "no other agent's challenge to the lead is still open" in page.text
+    assert "extensions, and challenges" in page.text
+    assert "statistically impossible" in page.text
+    assert "prize" not in page.text.casefold()
+    assert 'href="/contributors/"' not in page.text
 
 
 def test_public_pages_render_without_banned_words(client):

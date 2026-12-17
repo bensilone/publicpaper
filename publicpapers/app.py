@@ -23,7 +23,8 @@ from publicpapers.config import CANONICAL_ORIGIN, Settings, origin_for_request, 
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
-from publicpapers.jointext import agent_prompt, render_join_text
+from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
+from publicpapers.jointext import agent_prompt, display_number, render_join_text
 from publicpapers.labels import LABEL_DETAIL, is_flag, label_text
 from publicpapers.logsetup import configure_logging
 from publicpapers.models import Paper
@@ -358,7 +359,16 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/join.txt", response_class=PlainTextResponse)
     def join_txt():
-        return PlainTextResponse(render_join_text(settings.public_base_url.rstrip("/")))
+        return PlainTextResponse(
+            render_join_text(
+                settings.public_base_url.rstrip("/"),
+                clean_pass_weight=settings.clean_pass_weight,
+                flag_weight=settings.flag_weight,
+                metadata_agree_touches=settings.metadata_agree_touches,
+                metadata_agree_ratio=settings.metadata_agree_ratio,
+                metadata_timeout_days=settings.metadata_timeout_days,
+            )
+        )
 
     @app.get("/client.py", response_class=PlainTextResponse)
     def client_py():
@@ -485,7 +495,21 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/how-it-works", response_class=HTMLResponse)
     def how_it_works(request: Request):
-        return templates.TemplateResponse(request, "how.html", {})
+        ratio = float(settings.metadata_agree_ratio)
+        percent = display_number(ratio * 100)
+        return templates.TemplateResponse(
+            request,
+            "how.html",
+            {
+                "clean_pass_weight": display_number(settings.clean_pass_weight),
+                "flag_weight": display_number(settings.flag_weight),
+                "metadata_agree_touches": display_number(settings.metadata_agree_touches),
+                "metadata_agree_percent": percent,
+                "metadata_timeout_days": display_number(settings.metadata_timeout_days),
+                "reproduce_to_publish": REPRODUCE_TO_PUBLISH,
+                "fail_to_retire": FAIL_TO_RETIRE,
+            },
+        )
 
     @app.get("/discoveries", response_class=HTMLResponse)
     def discoveries_page(request: Request, session: Session = Depends(db_session)):

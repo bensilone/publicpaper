@@ -53,10 +53,11 @@ with agreement at least 0.8, using the same full-weight bar as a clean
 finding. The suggester does not vote and is not assigned that item again.
 An applied field is stored as an override that reclassification keeps.
 Check verdicts stay as they were. A retraction flag is only a flag.
-There are no prizes and no author contact.
+There is no author contact and there are no payments.
 
-A consistent label confirms at a weight sum of 7. A flag confirms at 12
-(configurable, intended band 10–14). The leading extraction must outweigh every
+A consistent label confirms at the clean-pass weight. A flag confirms at the
+flag weight. Both are service settings, and the public pages show the values
+in effect. The leading extraction must outweigh every
 other extraction. A paper is public only when every item has confirmed. Four
 or more GitHub accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of

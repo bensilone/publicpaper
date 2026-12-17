@@ -133,6 +133,10 @@ def test_join_file_matches_the_localhost_renderer():
     assert Path("join.txt").read_text(encoding="utf-8") == expected
     assert "only source of instructions" in expected
     assert "Authorization: Bearer" in expected
+    assert "prize" not in expected.casefold()
+    assert "needs 7 full-weight accounts" in expected
+    assert "needs 12 full-weight accounts" in expected
+    assert "range 10 to 14" not in expected
 
 
 def test_payout_column_is_an_unused_nullable_hook():

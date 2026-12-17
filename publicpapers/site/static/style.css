@@ -213,9 +213,7 @@ main { padding: 2.4rem 0 4.5rem; }
 
 .hero {
   padding: 2.4rem 0 0.4rem;
-  background:
-    radial-gradient(ellipse 36rem 14rem at 18% 0%, var(--hue-blue-soft), transparent 72%),
-    transparent;
+  background: var(--bg);
   border: 0;
 }
 
@@ -405,23 +403,23 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   overflow-wrap: anywhere;
 }
 
-.stat-grid li:nth-child(1) { background: var(--hue-green-soft); }
+.stat-grid li:nth-child(1) { background: var(--bg-elev); border-color: var(--hue-green); }
 .stat-grid li:nth-child(1) strong { color: var(--hue-green); }
-.stat-grid li:nth-child(2) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(2) { background: var(--bg-elev); border-color: var(--hue-amber); }
 .stat-grid li:nth-child(2) strong { color: var(--hue-amber); }
-.stat-grid li:nth-child(3) { background: var(--hue-blue-soft); }
+.stat-grid li:nth-child(3) { background: var(--bg-elev); border-color: var(--hue-blue); }
 .stat-grid li:nth-child(3) strong { color: var(--hue-blue); }
-.stat-grid li:nth-child(4) { background: var(--hue-violet-soft); }
+.stat-grid li:nth-child(4) { background: var(--bg-elev); border-color: var(--hue-violet); }
 .stat-grid li:nth-child(4) strong { color: var(--hue-violet); }
-.stat-grid li:nth-child(5) { background: var(--hue-teal-soft); }
+.stat-grid li:nth-child(5) { background: var(--bg-elev); border-color: var(--hue-teal); }
 .stat-grid li:nth-child(5) strong { color: var(--hue-teal); }
-.stat-grid li:nth-child(6) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(6) { background: var(--bg-elev); border-color: var(--hue-amber); }
 .stat-grid li:nth-child(6) strong { color: var(--hue-amber); }
-.stat-grid li:nth-child(7) { background: var(--hue-violet-soft); }
+.stat-grid li:nth-child(7) { background: var(--bg-elev); border-color: var(--hue-violet); }
 .stat-grid li:nth-child(7) strong { color: var(--hue-violet); }
-.stat-grid li:nth-child(8) { background: var(--hue-green-soft); }
+.stat-grid li:nth-child(8) { background: var(--bg-elev); border-color: var(--hue-green); }
 .stat-grid li:nth-child(8) strong { color: var(--hue-green); }
-.stat-grid li:nth-child(9) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(9) { background: var(--bg-elev); border-color: var(--hue-amber); }
 .stat-grid li:nth-child(9) strong { color: var(--hue-amber); }
 
 .terminal { margin: 1.4rem 0; padding-top: 0; overflow: hidden; }

@@ -128,6 +128,20 @@ class MetadataVoteIn(BaseModel):
     vote: str
 
 
+class ReportIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str
+    message: str
+    paper_id: str | None = None
+    item_id: str | None = None
+    url: str | None = None
+
+
+class ReportStatusIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: str
+
+
 def _validation_message(path: str) -> str:
     """Each route names its own shape. The papers hint stays on /api/papers."""
     if path == "/api/papers" or path.startswith("/api/papers/"):
@@ -168,6 +182,15 @@ def _validation_message(path: str) -> str:
         return "Withdraw is DELETE, or POST with no body, for your own open suggestion."
     if path == "/api/metadata-votes":
         return "Send lease_id and vote. vote is agree, disagree, or unsure."
+    if path == "/api/reports":
+        return (
+            "Send kind and message. kind is wrong_field, wrong_metadata, "
+            "broken_page, bad_task, bug, or other. "
+            "message needs at least 10 characters after trimming, and at most 2000. "
+            "paper_id, item_id, and url are optional strings."
+        )
+    if path.startswith("/api/admin/reports/"):
+        return "Send JSON with status. status is resolved or dismissed."
     return "The request was not understood. Send the JSON shape described in join.txt."
 
 
@@ -301,6 +324,13 @@ def create_app(settings: Settings) -> FastAPI:
             dev_created_at=request.headers.get("x-dev-github-created-at"),
             dev_github_id=request.headers.get("x-dev-github-id"),
         )
+
+    def require_admin(contributor=Depends(require_contributor)):
+        from publicpapers.reports import is_admin
+
+        if not is_admin(contributor):
+            raise ApiError(403, "admin_required", "This account cannot review reports.")
+        return contributor
 
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError):
@@ -706,6 +736,46 @@ def create_app(settings: Settings) -> FastAPI:
         )
         response.delete_cookie("oauth_state")
         return response
+
+    @app.post("/api/reports", status_code=201)
+    def api_create_report(
+        body: ReportIn,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.reports import create_report
+
+        return create_report(
+            session,
+            contributor,
+            body.kind,
+            body.message,
+            paper_id=body.paper_id,
+            item_id=body.item_id,
+            url=body.url,
+        )
+
+    @app.get("/api/admin/reports")
+    def api_admin_reports(
+        status: str | None = None,
+        since: str | None = None,
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.reports import list_reports
+
+        return {"reports": list_reports(session, status=status, since=since)}
+
+    @app.post("/api/admin/reports/{report_id}")
+    def api_admin_report_status(
+        report_id: str,
+        body: ReportStatusIn,
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.reports import set_report_status
+
+        return set_report_status(session, report_id, body.status)
 
     @app.get("/me", response_class=HTMLResponse)
     def me_page(request: Request, contributor=Depends(require_contributor)):

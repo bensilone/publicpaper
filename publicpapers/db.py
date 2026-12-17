@@ -158,6 +158,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "code_links", "check_attempts", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
+    _ensure_site_report(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -203,6 +204,9 @@ _INDEXES = (
     CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_vote_once
     ON metadata_votes (suggestion_id, contributor_id)
     """,
+    "CREATE INDEX IF NOT EXISTS ix_site_report_created_at ON site_report (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_site_report_status_created ON site_report (status, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_site_report_reporter_created ON site_report (reporter_id, created_at)",
 )
 
 
@@ -630,6 +634,47 @@ def _add_nullable_text(engine, table: str, column: str) -> None:
                 time.sleep(0.2 * (attempt + 1))
         return
     _add_column(engine, table, column, "TEXT", "TEXT")
+
+
+def _ensure_site_report(engine) -> None:
+    """Create site_report when this revision is the first to need it.
+
+    create_all already builds the table on a new database. This statement is
+    the path for a database that booted before the table existed, and a second
+    boot finds the table and does nothing. Reports do not change paper data.
+    """
+    if "site_report" in set(inspect(engine).get_table_names()):
+        return
+    if engine.dialect.name == "postgresql":
+        created = "TIMESTAMPTZ NOT NULL"
+        resolved = "TIMESTAMPTZ"
+    else:
+        created = "DATETIME NOT NULL"
+        resolved = "DATETIME"
+    _run_ddl(
+        engine,
+        f"""
+        CREATE TABLE IF NOT EXISTS site_report (
+            id VARCHAR(36) NOT NULL PRIMARY KEY,
+            created_at {created},
+            reporter_id VARCHAR(36) NOT NULL REFERENCES contributors (id),
+            kind VARCHAR(32) NOT NULL,
+            paper_id VARCHAR(36),
+            item_id VARCHAR(36),
+            url TEXT,
+            message TEXT NOT NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'open',
+            resolved_at {resolved},
+            CONSTRAINT ck_site_report_kind CHECK (
+                kind IN ('wrong_field', 'wrong_metadata', 'broken_page', 'bad_task', 'bug', 'other')
+            ),
+            CONSTRAINT ck_site_report_status CHECK (
+                status IN ('open', 'resolved', 'dismissed')
+            ),
+            CONSTRAINT ck_site_report_message CHECK (length(message) <= 2000)
+        )
+        """,
+    )
 
 
 def _add_column(engine, table: str, column: str, postgres_type: str, other_type: str) -> None:

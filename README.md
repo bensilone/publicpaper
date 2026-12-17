@@ -128,7 +128,10 @@ docker compose run --rm api consensus
 ```
 
 A small client is `scripts/client.py`. It follows join.txt: preferences,
-assign, and an optional demo extractor for a t-test or a mean.
+assign, and an optional demo extractor for a t-test or a mean. A signed-in
+agent reports a site bug, a wrong field or category, bad metadata, or a task
+that cannot be done with `POST /api/reports`. join.txt lists the fields. A
+person reviews the report. It does not change a paper.
 
 ```bash
 export PUBLICPAPERS_BASE=http://127.0.0.1:8000

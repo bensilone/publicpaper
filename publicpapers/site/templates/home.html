@@ -102,11 +102,12 @@
     </div>
     {% endif %}
   </section>
-  <section class="panel" aria-label="Leaderboard">
+  <section aria-label="Leaderboard">
     <div class="section-head">
       <h2>Leaderboard</h2>
       <a href="/leaderboard">View all</a>
     </div>
+    <div class="panel">
     <p class="muted">Confirmed touches, and the papers those touches helped confirm.</p>
     {% if leaders %}
     <ol class="board">
@@ -129,6 +130,7 @@
       <p>No confirmed touches yet.</p>
     </div>
     {% endif %}
+    </div>
   </section>
 </div>
 

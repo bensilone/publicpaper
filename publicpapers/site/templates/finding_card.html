@@ -9,7 +9,9 @@
   {% endif %}
   <p class="paper-meta">
     <span class="chip chip-open">{{ finding.check_label }}</span>
-    {% if is_flag(finding.label) %}
+    {% if finding.label == "not_applicable" %}
+    <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
+    {% elif is_flag(finding.label) %}
     <span class="chip chip-flagged">Flagged for review</span>
     {% elif finding.label == "no_match" %}
     <span class="chip chip-consistent">No seeded generator match</span>

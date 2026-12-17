@@ -31,6 +31,13 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     home = client.get("/")
     assert home.status_code == 200
     assert 'href="/how-it-works"' in home.text
+    assert home.text.index(">Leaderboard</h2>") < home.text.index('class="panel"')
+    css = client.get("/static/style.css").text
+    for name in ("--hue-blue", "--hue-green", "--hue-amber", "--hue-violet", "--hue-teal"):
+        assert name in css
+    assert ".field-biology" in css
+    assert ".chip-na" in css
+    assert ".chip-inconsistent" in css
     _assert_clean(page.text, "/how-it-works")
     # Test settings are clean pass 5 and flag weight 8. The page prints those.
     assert "total weight 5" in page.text

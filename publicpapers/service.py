@@ -2769,6 +2769,53 @@ def backfill_void_reasons(session: Session, storage: Storage | None = None) -> l
     return found
 
 
+def repair_author_order_labels(session: Session) -> int:
+    """Reference mismatches that are only author order become consistent.
+
+    The comparison itself ignores list order. Rows stored by an older check
+    still say mismatch. A second call changes nothing. Returns how many
+    labels changed. The scan is the count; only an order-only row is written.
+    """
+    from publicpapers.checks.references import authors_match
+    from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH
+
+    rows = session.scalars(
+        select(Submission).where(
+            Submission.server_label == REFERENCE_METADATA_MISMATCH,
+            Submission.voided_at.is_(None),
+        )
+    ).all()
+    changed = 0
+    now = utcnow()
+    for row in rows:
+        extraction = row.extraction if isinstance(row.extraction, dict) else {}
+        if extraction.get("check") != "reference":
+            continue
+        evidence = dict(row.server_evidence or {})
+        if evidence.get("title_matches") is not True:
+            continue
+        if evidence.get("year_matches") is False or evidence.get("doi_matches") is False:
+            continue
+        printed = extraction.get("authors") or []
+        record = evidence.get("record_authors") or []
+        if not isinstance(printed, list) or not isinstance(record, list):
+            continue
+        et_al = any("et al" in str(name).casefold() for name in printed)
+        ok, _score = authors_match(
+            [str(name) for name in printed],
+            [str(name) for name in record],
+            et_al=et_al,
+        )
+        if not ok:
+            continue
+        evidence["authors_match"] = True
+        row.server_evidence = evidence
+        row.server_label = CONSISTENT
+        row.touched_at = now
+        changed += 1
+    return changed
+
+
 def repair_item_texts(session: Session) -> list[str]:
     """Rewrite stored item text when encoding repair changes it.
 

@@ -960,18 +960,79 @@ def _primary_destination(row, paper, title: str, proposed: str | None) -> str | 
     if not _primary_only(row, paper):
         return proposed
     parent = _authoritative_field(row, paper)
-    if parent not in _OFFLINE_PARENTS:
-        return None
     stored = _stored_fields(row, paper)
-    if not stored or all(field == parent for field in stored):
+    blob = _row_text(row, paper, title)
+    if parent not in _OFFLINE_PARENTS:
+        # Math and physics are not offline parents, but a title can still correct them.
+        # Earth and planetary science (other) may leave a math filing. It does not
+        # pull a biology or chemistry row onto other.
+        if parent == "other" and set(stored) == {"math"}:
+            return "other"
+        if parent in {"math", "physics"}:
+            choice = _title_correction(parent, blob)
+            if (
+                choice
+                and choice != parent
+                and stored
+                and not all(field == choice for field in stored)
+                and "biology" not in stored
+                and not (
+                    "medicine" in stored
+                    and hold_medicine("medicine", choice, blob) == "medicine"
+                    and choice != "medicine"
+                )
+            ):
+                return choice
+        return None
+    # The parent id is the fallback. A title can correct it, and the same
+    # correction has to fire on every pass or the row flips back.
+    choice = _title_correction(parent, blob)
+    if not stored or all(field == choice for field in stored):
         return None
     if "biology" in stored:
         return None
-    blob = _row_text(row, paper, title)
-    if "medicine" in stored and hold_medicine("medicine", parent, blob) == "medicine" and parent != "medicine":
+    if "medicine" in stored and hold_medicine("medicine", choice, blob) == "medicine" and choice != "medicine":
         return None
-    if parent == "engineering" and _PLANT_NOT_ENGINEERING.search(blob):
+    if choice == "engineering" and _PLANT_NOT_ENGINEERING.search(blob):
         return None
+    return choice
+
+
+def _title_correction(parent: str | None, blob: str) -> str | None:
+    """A title signal the parent field id does not carry.
+
+    The same title produces the same field on every pass.
+    """
+    if parent == "engineering" and re.search(
+        r"\bnatural language\b|\btime[- ]series classification\b", blob, re.I
+    ):
+        return "computer_science"
+    if (
+        parent == "engineering"
+        and re.search(r"electrical stimulation", blob, re.I)
+        and re.search(r"\bpain\b|strength training", blob, re.I)
+    ):
+        return "medicine"
+    if parent in {"math", "physics"} and re.search(
+        r"\bexcess mortality\b|\bcovid-19\b|\btarget trial\b|\bheart failure\b", blob, re.I
+    ):
+        return "medicine"
+    if (
+        parent == "physics"
+        and re.search(r"\bquantum\b", blob, re.I)
+        and re.search(
+            r"quantum comput|quantum algorithm|convolutional|neural networks?|architecture search",
+            blob,
+            re.I,
+        )
+    ):
+        return "computer_science"
+    if (
+        parent == "computer_science"
+        and re.search(r"\brfid\b", blob, re.I)
+        and re.search(r"\bantennas?\b", blob, re.I)
+    ):
+        return "engineering"
     return parent
 
 

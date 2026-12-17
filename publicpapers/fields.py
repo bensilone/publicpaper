@@ -476,9 +476,18 @@ def _topic_key(topic: dict) -> tuple[str, str, str]:
     )
 
 
+def _topic_sort_key(topic: dict) -> float:
+    """Higher OpenAlex score first. Equal scores keep the order they arrived in."""
+    try:
+        return -float(topic.get("score") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _iter_topics(work: dict) -> list[dict]:
-    """Primary topic first. ``primary_topic`` wins when both are present."""
+    """Primary topic first, then the rest by score. Input order does not matter."""
     listed = [topic for topic in (work.get("topics") or []) if isinstance(topic, dict)]
+    listed.sort(key=_topic_sort_key)
     primary = work.get("primary_topic")
     if not isinstance(primary, dict):
         return listed
@@ -491,7 +500,8 @@ _TOPIC_LABEL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\brfid\b", re.I), "engineering"),
     (re.compile(r"art[- ]judg|aesthetic[- ]perception|aesthetic perception|perception and judg", re.I), "psychology"),
     (re.compile(r"hardware reliability", re.I), "engineering"),
-    (re.compile(r"natural language processing|\bnlp\b|time[- ]series classification", re.I), "computer_science"),
+    (re.compile(r"natural language|\bnlp\b|time[- ]series classification", re.I), "computer_science"),
+    (re.compile(r"quantum comput|quantum algorithm", re.I), "computer_science"),
     (re.compile(r"knee[- ]rehab|total knee arthroplasty|knee rehabilitation", re.I), "medicine"),
     (re.compile(r"face recognition and analysis", re.I), "computer_science"),
     (re.compile(r"rarefied gas", re.I), "physics"),
@@ -769,6 +779,11 @@ def _method_primary(topic: dict, classified: str | None) -> bool:
     Statistics and Modeling and Simulation are classified as math when they are
     the only topic. They still yield when a later discipline topic is present.
     """
+    display = str(topic.get("display_name") or "")
+    # Quantum computing filed under physics is computer science, and it is still
+    # a method: a later biology or medicine topic keeps the paper.
+    if classified == "computer_science" and re.search(r"quantum comput|quantum algorithm", display, re.I):
+        return True
     subfield = _label(topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {})
     if _math_method_subfield(topic) or "theoretical computer science" in subfield:
         return True
@@ -936,7 +951,7 @@ def _apply_title_phrase(
     ):
         scores["medicine"] = scores.get("medicine", 0.0) + scores.pop("engineering")
     if (
-        re.search(r"\bnatural language processing\b|\btime[- ]series classification\b", blob, re.I)
+        re.search(r"\bnatural language\b|\btime[- ]series classification\b", blob, re.I)
         and primary_field == "engineering"
         and not clinical
         and scores.get("engineering")
@@ -1046,9 +1061,10 @@ def explain_field(
             scores[primary_field] = scores.get(primary_field, 0.0) - scored[0][1]
             if scores[primary_field] <= 0:
                 scores.pop(primary_field, None)
+    # Do not require the stored field to already be math. A second pass would
+    # otherwise put the row back, because the phrase only fired on the first.
     if (
-        current == "math"
-        and topics
+        topics
         and _math_method_subfield(topics[0])
         and not later_discipline
         and _MORTALITY_PHRASE.search(text)
@@ -1260,7 +1276,9 @@ _CLINICAL_MEDICINE = re.compile(
     r"\btherap|\btreatments?\b|\bsyndrome\b|\bobstruction\b|\bstroke\b|"
     r"\binfections?\b|\bantibiotic|\bmicrobiota\b|\bfecal\b|\bepidural\b|"
     r"\bmaternal\b|\bfetal\b|\bdepression\b|\bhemolysis\b|\bred blood\b|"
-    r"\bliver cancer\b|\bheart failure\b|\bhyperbaric\b",
+    r"\bliver cancer\b|\bheart failure\b|\bhyperbaric\b|"
+    r"\bgonococc|\bexotropia\b|\bthromboembol|\bcerebrospinal\b|\bcsf\b|"
+    r"\bantimicrobial surveillance\b|\bsurveillance programme\b",
     re.I,
 )
 _BASIC_SCIENCE = re.compile(

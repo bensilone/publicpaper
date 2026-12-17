@@ -104,7 +104,7 @@ def test_keyword_breaks_a_near_tie_only_with_agreement():
     assert moved["field"] == "engineering"
     assert abs(moved["scores"]["engineering"] - (0.55 + _KEYWORD_WEIGHT)) < 1e-9
     stayed = explain_field(
-        {"topics": [medicine, biology]},
+        {"primary_topic": medicine, "topics": [biology, medicine]},
         title="hardware reliability test of a circuit",
         current="medicine",
     )

@@ -61,6 +61,15 @@ def test_clinical_and_veterinary_medicine_are_not_rewritten():
             "medicine",
             "biology",
         ),
+        (
+            "The WHO Enhanced Gonococcal Antimicrobial Surveillance Programme identifies ceftriaxone resistance",
+            "13",
+            "medicine",
+            None,
+        ),
+        ("Pseudomonas aeruginosa infection in patients in the ICU", "13", "medicine", None),
+        ("Virtual reality commentary on intermittent exotropia", "13", "medicine", None),
+        ("Venous thromboembolism and cerebrospinal fluid biomarkers", "13", "medicine", None),
         ("classroom achievement and schools", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "27", "social_science", "medicine"),
         ("breast cancer cohort in hospital", "33", "medicine", None),
@@ -239,11 +248,12 @@ def test_tester_papers_follow_the_topic_rules():
     )
     assert (
         _propose(
-            "Virtual commissioning of the Korea Light Source Hard X-ray Nanoprobe beamline",
+            "Virtual commissioning of the Korea Light Source Hard X-ray Nanoprobe beamline "
+            "with multilingual natural language control",
             beam,
             "engineering",
         )
-        == "engineering"
+        == "computer_science"
     )
     infrared = _topic(
         "Physical Sciences",

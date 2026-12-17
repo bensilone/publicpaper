@@ -268,6 +268,10 @@ def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
 
 
 def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tuple[bool, float]:
+    """True when the printed authors are the record authors, in any list order.
+
+    "Smith, Ada" then "Lovelace, Ada" matches "Ada Lovelace" then "Ada Smith".
+    """
     left = [keys for keys in (author_keys(name) for name in extracted) if keys]
     right = [keys for keys in (author_keys(name) for name in record) if keys]
     if not left or not right:

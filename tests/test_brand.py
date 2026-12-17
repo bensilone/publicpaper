@@ -61,11 +61,8 @@ def test_oauth_redirect_and_www_use_the_public_origin(tmp_path: Path):
         assert "run.app" not in location
     with TestClient(application, base_url="https://publicpaper-abc-uc.a.run.app") as cloud:
         started = cloud.get("/auth/github", follow_redirects=False)
-        assert started.status_code == 302
-        assert (
-            "redirect_uri=https%3A%2F%2Fpublicpaper-abc-uc.a.run.app%2Fauth%2Fgithub%2Fcallback"
-            in started.headers["location"]
-        )
+        assert started.status_code == 308
+        assert started.headers["location"] == "https://publicpaper.org/auth/github"
     with TestClient(application, base_url="https://www.publicpaper.org") as www:
         moved = www.get("/how-it-works", follow_redirects=False)
         assert moved.status_code == 301

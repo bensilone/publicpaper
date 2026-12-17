@@ -196,7 +196,7 @@ row is stored without those fields and marked `enrichment_pending`, and one
 warning is logged for the cool-down (Retry-After or the reset header). The
 same client no longer retries 429s for Europe PMC, Crossref, or the other
 ingest hosts, so a long Retry-After cannot stall the job. The User-Agent is
-`PublicPaper/0.1 (mailto:agents@publicpapers.io)`.
+`PublicPaper/0.1 (mailto:contact@publicpaper.org)`.
 
 Optional polite-pool settings, read from the environment and never printed:
 

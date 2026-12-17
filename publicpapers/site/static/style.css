@@ -18,9 +18,6 @@
   --progress-bg: #e8f0fe;
   --open: #5f6368;
   --open-bg: #f1f3f4;
-  --seg-confirmed: #0d652d;
-  --seg-progress: #0b57d0;
-  --seg-open: #e4e4e4;
   --shadow: none;
   --header: #ffffff;
   --radius: 4px;
@@ -45,9 +42,6 @@
   --progress-bg: #1a2744;
   --open: #9aa0a6;
   --open-bg: #2a2a2a;
-  --seg-confirmed: #81c995;
-  --seg-progress: #8ab4f8;
-  --seg-open: #3c4043;
   --shadow: none;
   --header: #121212;
   --radius: 4px;
@@ -254,15 +248,6 @@ h1 { font-size: clamp(2.1rem, 4vw, 3.3rem); line-height: 1.12; margin: 0 0 0.8re
 
 .pair p { margin: 0; }
 
-.tag {
-  margin-left: 0.45rem;
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  vertical-align: middle;
-}
-
 button, .button {
   font: inherit;
   background: var(--accent);
@@ -337,39 +322,11 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   align-items: baseline;
 }
 
-.bar {
-  display: flex;
-  height: 0.95rem;
-  background: color-mix(in srgb, var(--ink) 10%, var(--bg));
-  border-radius: 2px;
-  overflow: hidden;
-  margin: 0.4rem 0 0.7rem;
-}
-
-.seg { display: block; height: 100%; min-width: 0; }
-.seg.confirmed { background: var(--seg-confirmed); }
-.seg.progress { background: var(--seg-progress); }
-.seg.open { background: var(--open); }
-
-.legend, .stat-grid, .paper-list, .footer-grid ul {
+.stat-grid, .paper-list, .footer-grid ul {
   list-style: none;
   padding: 0;
   margin: 0;
 }
-
-.legend { display: flex; flex-wrap: wrap; gap: 0.9rem 1.2rem; margin-bottom: 1rem; color: var(--muted); font-size: 0.92rem; }
-
-.swatch {
-  display: inline-block;
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 999px;
-  margin-right: 0.35rem;
-}
-
-.swatch.confirmed { background: var(--seg-confirmed); }
-.swatch.progress { background: var(--seg-progress); }
-.swatch.open { background: var(--open); }
 
 .stat-grid {
   display: flex;

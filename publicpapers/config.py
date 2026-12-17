@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     secret_key: str = "dev-only-change-me"
     github_client_id: str = ""
     github_client_secret: str = ""
-    contact_email: str = "agents@publicpapers.io"
+    contact_email: str = "contact@publicpaper.org"
     retraction_watch_csv: str = ""
 
     # Early launch. A clean pass is 7 full-weight touches. A flag uses one

@@ -275,8 +275,83 @@ def test_author_order_only_repairs_the_stored_label(client):
         assert authors_match(["Lee, B", "Smith, A"], ["A Smith", "B Lee"], et_al=False)[0] is True
         assert repair_author_order_labels(session) == 1
         session.commit()
-        assert session.get(Submission, "006b1e73-order").server_label == CONSISTENT
+        stored = session.get(Submission, "006b1e73-order")
+        assert stored.server_label == CONSISTENT
+        assert stored.server_evidence["authors_jaccard"] == 1.0
+        assert stored.server_evidence["authors_printed_matched"] == "2/2"
         assert session.get(Submission, real_mismatch.id).server_label == REFERENCE_METADATA_MISMATCH
+        assert repair_author_order_labels(session) == 0
+    finally:
+        session.close()
+
+
+def test_consistent_et_al_refreshes_a_misleading_jaccard(client):
+    """006b1e73 is already consistent and still stored authors_jaccard 0.2."""
+    make_user(client, "jaccard-bot")
+    item_ids = add_paper(
+        client,
+        doi="10.9/et-al-jaccard",
+        field="biology",
+        texts=[("reference", "Lovelace A, et al. A paper. 2014.")],
+    )
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+        from sqlalchemy import select
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "jaccard-bot"))
+        now = utcnow()
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=item_ids[0],
+            created_at=now,
+            expires_at=now + timedelta(minutes=30),
+            submitted_at=now,
+        )
+        session.add(lease)
+        session.flush()
+        row = Submission(
+            id="006b1e73",
+            contributor_id=person.id,
+            item_id=item_ids[0],
+            lease_id=lease.id,
+            model="test",
+            quote="Lovelace A, et al. A paper. 2014.",
+            extraction={
+                "check": "reference",
+                "title": "A paper",
+                "authors": ["Lovelace, A."],
+                "year": 2014,
+            },
+            bot_label="consistent",
+            server_label=CONSISTENT,
+            server_evidence={
+                "title_matches": True,
+                "year_matches": True,
+                "doi_matches": True,
+                "authors_match": True,
+                "authors_jaccard": 0.2,
+                "record_authors": [
+                    "Ada Lovelace",
+                    "Alan Roe",
+                    "Mina Cho",
+                    "Grace Hopper",
+                    "Joan Smith",
+                ],
+            },
+            fingerprint="et-al-jaccard",
+            in_confirmed_result=False,
+            created_at=now,
+        )
+        session.add(row)
+        session.commit()
+        assert repair_author_order_labels(session) == 1
+        session.commit()
+        stored = session.get(Submission, "006b1e73")
+        assert stored.server_label == CONSISTENT
+        assert stored.server_evidence["authors_jaccard"] == 1.0
+        assert stored.server_evidence["authors_printed_matched"] == "1/1"
         assert repair_author_order_labels(session) == 0
     finally:
         session.close()

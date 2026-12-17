@@ -203,3 +203,7 @@ until you mean to spend project credit.
   are in [deploy/README.md](deploy/README.md).
 - Production hardening that is not required to run the MVP: per-account rate
   limits, a migration tool beyond `create_all`, and a human review queue.
+
+## License
+
+Licensed under the Apache License 2.0. See LICENSE.

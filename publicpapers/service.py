@@ -129,6 +129,7 @@ _PUBLIC_EVIDENCE = {
     "record_authors",
     "title_similarity",
     "authors_jaccard",
+    "authors_printed_matched",
     "year_matches",
     "title_matches",
     "authors_match",
@@ -2770,18 +2771,20 @@ def backfill_void_reasons(session: Session, storage: Storage | None = None) -> l
 
 
 def repair_author_order_labels(session: Session) -> int:
-    """Reference mismatches that are only author order become consistent.
+    """Refresh reference author comparisons that an older check got wrong.
 
-    The comparison itself ignores list order. Rows stored by an older check
-    still say mismatch. A second call changes nothing. Returns how many
-    labels changed. The scan is the count; only an order-only row is written.
+    List order, accented surnames, and an abbreviated author list no longer
+    fail when every printed author is on the record. The stored similarity
+    counts those printed authors. A second call changes nothing. Returns how
+    many rows were written.
     """
-    from publicpapers.checks.references import authors_match
+    from publicpapers.checks.references import authors_match, citation_has_et_al
     from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH
+    from publicpapers.models import Item
 
     rows = session.scalars(
         select(Submission).where(
-            Submission.server_label == REFERENCE_METADATA_MISMATCH,
+            Submission.server_label.in_((REFERENCE_METADATA_MISMATCH, CONSISTENT)),
             Submission.voided_at.is_(None),
         )
     ).all()
@@ -2800,15 +2803,27 @@ def repair_author_order_labels(session: Session) -> int:
         record = evidence.get("record_authors") or []
         if not isinstance(printed, list) or not isinstance(record, list):
             continue
-        et_al = any("et al" in str(name).casefold() for name in printed)
-        ok, _score = authors_match(
+        item = session.get(Item, row.item_id)
+        et_al = citation_has_et_al(printed, row.quote, item.text if item is not None else None)
+        ok, score, matched, printed_count = authors_match(
             [str(name) for name in printed],
             [str(name) for name in record],
             et_al=et_al,
         )
         if not ok:
             continue
+        rounded = round(score, 4)
+        fraction = f"{matched}/{printed_count}"
+        if (
+            row.server_label == CONSISTENT
+            and evidence.get("authors_match") is True
+            and evidence.get("authors_jaccard") == rounded
+            and evidence.get("authors_printed_matched") == fraction
+        ):
+            continue
         evidence["authors_match"] = True
+        evidence["authors_jaccard"] = rounded
+        evidence["authors_printed_matched"] = fraction
         row.server_evidence = evidence
         row.server_label = CONSISTENT
         row.touched_at = now

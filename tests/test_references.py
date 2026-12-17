@@ -119,13 +119,17 @@ def test_surname_first_without_a_comma_matches_either_order():
     assert evidence["title_matches"] is True
     assert evidence["year_matches"] is True
     for printed in ("Majer, Olivia", "Majer O.", "O. Majer", "Olivia Majer", "Majer Olivia"):
-        ok, score = authors_match([printed], ["Olivia Majer"], et_al=False)
+        ok, score, matched, printed_count = authors_match([printed], ["Olivia Majer"], et_al=False)
         assert ok is True, printed
         assert score == 1.0
-    ok, score = authors_match(["Ann Lee"], ["Lee Wong"], et_al=False)
+        assert (matched, printed_count) == (1, 1)
+    ok, score, matched, printed_count = authors_match(["Ann Lee"], ["Lee Wong"], et_al=False)
     assert ok is False
     assert score == 0.0
-    ok, _ = authors_match(["Johannes van der Waals"], ["van der Waals, Johannes"], et_al=False)
+    assert (matched, printed_count) == (0, 1)
+    ok, _score, _matched, _printed = authors_match(
+        ["Johannes van der Waals"], ["van der Waals, Johannes"], et_al=False
+    )
     assert ok is True
 
 
@@ -306,3 +310,108 @@ def test_crossref_and_openalex_parsers_share_the_retraction_list():
     )
     assert openalex.retracted is True
     assert openalex.authors == ["Ada Lovelace"]
+
+
+_HINOJOSA = {
+    "DOI": "10.1111/mec.15682",
+    "title": ["Rapid colour shift by reproductive character displacement in Cupido butterflies"],
+    "author": [
+        {"given": "Joan C.", "family": "Hinojosa"},
+        {"given": "Darina", "family": "Koubínová"},
+        {"given": "Vlad", "family": "Dincă"},
+        {"given": "Juan", "family": "Hernández\u2010Roldán"},
+        {"given": "Miguel L.", "family": "Munguira"},
+        {"given": "Enrique", "family": "García\u2010Barros"},
+        {"given": "Marta", "family": "Vila"},
+        {"given": "Nadir", "family": "Alvarez"},
+        {"given": "Marko", "family": "Mutanen"},
+        {"given": "Roger", "family": "Vila"},
+    ],
+    "issued": {"date-parts": [[2020, 11, 6]]},
+}
+
+
+def test_hinojosa_et_al_matches_the_crossref_authors():
+    """DOI 10.1111/mec.15682. The citation prints three names and et al."""
+    from publicpapers.checks.references import authors_match, canonical_author
+
+    work = work_from_crossref(_HINOJOSA)
+    assert work.authors[0] == "Joan C. Hinojosa"
+    assert work.authors[1] == "Darina Koubínová"
+    assert work.authors[2] == "Vlad Dincă"
+    printed = ["Hinojosa, J. C.", "Koubínová D.", "Dincă V."]
+    quote = "Hinojosa, J. C., Koubínová D., Dincă V., et al. 2020"
+    label, evidence = reference_result(
+        _extraction(
+            title=work.title,
+            authors=printed,
+            year=2020,
+            doi="10.1111/mec.15682",
+        ),
+        work,
+        quote=quote,
+    )
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
+    assert evidence["authors_printed_matched"] == "3/3"
+    assert evidence["authors_jaccard"] == 1.0
+    plain = ["Hinojosa, J. C.", "Koubinova D.", "Dinca V."]
+    ok, score, matched, count = authors_match(plain, work.authors, et_al=True)
+    assert (ok, score, matched, count) == (True, 1.0, 3, 3)
+    # The same three names, with no abbreviation in the citation, are not the whole record.
+    label, evidence = reference_result(
+        _extraction(title=work.title, authors=printed, year=2020, doi="10.1111/mec.15682"),
+        work,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_printed_matched"] == "3/3"
+    assert evidence["authors_jaccard"] == 0.3
+    # A name that is not on the record still fails, even with et al.
+    label, evidence = reference_result(
+        _extraction(
+            title=work.title,
+            authors=["Hinojosa, J. C.", "Koubínová D.", "Smith, Z.", "et al."],
+            year=2020,
+            doi="10.1111/mec.15682",
+        ),
+        work,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_match"] is False
+    assert evidence["authors_printed_matched"] == "2/3"
+    assert canonical_author("Hernández\u2010Roldán, J.") == canonical_author("Juan Hernandez-Roldan")
+    assert canonical_author("García\u2010Barros, E.") == "garcia-barros e"
+    assert canonical_author("Østergaard, A.") == canonical_author("Ostergaard A.")
+    assert canonical_author("Straße, K.") == canonical_author("Strasse K.")
+    assert canonical_author("Maria da Silva") == canonical_author("da Silva, Maria")
+    for phrase in ("and others", "y col."):
+        assert citation_phrase_matches(work, phrase)
+
+
+def citation_phrase_matches(work, phrase: str):
+    from publicpapers.checks.references import authors_match
+
+    ok, score, matched, count = authors_match(
+        ["Hinojosa, J. C.", "Koubínová D.", "Dincă V.", phrase],
+        work.authors,
+        et_al=True,
+    )
+    assert (ok, score, matched, count) == (True, 1.0, 3, 3)
+    return True
+
+
+def test_abbreviated_author_list_reports_the_printed_count():
+    """The 006b1e73 shape: one printed author, five on the record, formerly jaccard 0.2."""
+    record = ["Ada Lovelace", "Alan Roe", "Mina Cho", "Grace Hopper", "Joan Smith"]
+    label, evidence = reference_result(
+        _extraction(authors=["Lovelace, A.", "et al."], year=2014),
+        _work(authors=record),
+    )
+    assert label == CONSISTENT
+    assert evidence["authors_printed_matched"] == "1/1"
+    assert evidence["authors_jaccard"] == 1.0
+    # The old full-list overlap of that one name against five authors was 0.2.
+    from publicpapers.checks.references import authors_match
+
+    _ok, full, _matched, _count = authors_match(["Lovelace, A."], record, et_al=False)
+    assert round(full, 4) == 0.2

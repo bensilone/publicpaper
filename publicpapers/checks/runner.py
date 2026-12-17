@@ -82,7 +82,7 @@ def run_check(
     if kind == "pvalue":
         return pvalue_result(extraction)
     if kind == "reference":
-        return reference_result(extraction, work)
+        return reference_result(extraction, work, quote=quote, citation=item_text)
     if kind == "rng_match":
         return rng_result(extraction, item_kind=item_kind)
     if kind == "pct_count":

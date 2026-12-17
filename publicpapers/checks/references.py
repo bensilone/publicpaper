@@ -23,7 +23,22 @@ from publicpapers.labels import (
 )
 
 _TITLE_RATIO = 0.82
-_PARTICLES = {"van", "von", "de", "del", "da", "di", "la", "le", "der", "den"}
+_PARTICLES = {"van", "von", "de", "del", "da", "di", "la", "le", "der", "den", "dos", "das", "do", "du"}
+# Letters that do not decompose to a base letter plus a combining mark.
+_LETTER_FOLDS = {
+    "ø": "o",
+    "ł": "l",
+    "đ": "d",
+    "ð": "d",
+    "þ": "th",
+    "æ": "ae",
+    "œ": "oe",
+    "ı": "i",
+    "ħ": "h",
+    "ŧ": "t",
+    "ß": "ss",
+}
+_ET_AL = re.compile(r"\b(?:et\s+al\.?|and\s+others|y\s+col\.?)\b", re.I)
 
 
 @dataclass
@@ -67,6 +82,7 @@ def fold_text(value: str) -> str:
     text = "".join(char for char in text if unicodedata.category(char) != "Mn")
     text = text.casefold()
     text = "".join(char for char in text if unicodedata.category(char) != "Mn")
+    text = "".join(_LETTER_FOLDS.get(char, char) for char in text)
     for dash in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2212"):
         text = text.replace(dash, "-")
     for mark in ("’", "‘", "`", "ʼ", "ʻ", "´"):
@@ -126,11 +142,25 @@ def _initial_letters(raw: str) -> str:
     return "".join(letters)
 
 
+def citation_has_et_al(*parts: object) -> bool:
+    """True when the citation abbreviates the author list."""
+    chunks: list[str] = []
+    for part in parts:
+        if isinstance(part, str) and part.strip():
+            chunks.append(part)
+        elif isinstance(part, list):
+            chunks.extend(item for item in part if isinstance(item, str) and item.strip())
+    return _ET_AL.search("\n".join(chunks)) is not None
+
+
+def _without_et_al(text: str) -> str:
+    return _ET_AL.sub(" ", text).strip(" ,;")
+
+
 def _split_author(raw: str) -> tuple[str, str]:
     """Surname and initials from a name in any common printed form."""
-    text = raw.strip()
-    text = re.sub(r"\bet\s+al\.?$", "", text, flags=re.I).strip(" ,;")
-    if not text or text.casefold() in {"et al", "etal"}:
+    text = _without_et_al(raw.strip())
+    if not text or text.casefold() in {"et al", "etal", "and others", "y col"}:
         return "", ""
     if "," in text:
         left, right = text.split(",", 1)
@@ -195,7 +225,7 @@ def author_keys(raw: str) -> list[str]:
     primary = canonical_author(raw)
     if primary:
         keys.append(primary)
-    text = re.sub(r"\bet\s+al\.?$", "", (raw or "").strip(), flags=re.I).strip(" ,;")
+    text = _without_et_al((raw or "").strip())
     if not text or "," in (raw or ""):
         return keys
     parts = _tokens(text)
@@ -267,15 +297,22 @@ def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
     return matched, best
 
 
-def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tuple[bool, float]:
-    """True when the printed authors are the record authors, in any list order.
+def authors_match(
+    extracted: list[str], record: list[str], *, et_al: bool
+) -> tuple[bool, float, int, int]:
+    """Match printed authors to the record, in any list order.
 
+    Returns whether they match, the reported similarity, how many printed
+    authors were found, and how many printed authors there were.
     "Smith, Ada" then "Lovelace, Ada" matches "Ada Lovelace" then "Ada Smith".
+    An "et al." citation matches when every printed author is on the record.
+    Its similarity is that printed count, not the rest of the record.
     """
     left = [keys for keys in (author_keys(name) for name in extracted) if keys]
     right = [keys for keys in (author_keys(name) for name in record) if keys]
+    printed = len(left)
     if not left or not right:
-        return False, 0.0
+        return False, 0.0, 0, printed
     used: set[int] = set()
     matched = 0
     for keys in left:
@@ -286,11 +323,12 @@ def authors_match(extracted: list[str], record: list[str], *, et_al: bool) -> tu
                 used.add(index)
                 matched += 1
                 break
-    union = len(left) + len(right) - matched
-    score = matched / union if union else 0.0
     if et_al:
-        return matched == len(left), score
-    return score >= 0.5, score
+        score = matched / printed if printed else 0.0
+        return matched == printed, score, matched, printed
+    union = printed + len(right) - matched
+    score = matched / union if union else 0.0
+    return score >= 0.5, score, matched, printed
 
 
 def coerce_year(value: object) -> int | None:
@@ -324,7 +362,13 @@ def _authors(value: object) -> list[str]:
     return [item.strip() for item in value if item.strip()]
 
 
-def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, dict]:
+def reference_result(
+    extraction: dict,
+    work: ResolvedWork | None,
+    *,
+    quote: str | None = None,
+    citation: str | None = None,
+) -> tuple[str, dict]:
     if work is None:
         raise ExtractionError(
             "incomplete",
@@ -337,7 +381,7 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
     if raw_doi is not None and not isinstance(raw_doi, str):
         raise ExtractionError("bad_doi", "doi must be a string such as 10.1000/example, or omit it.")
     doi = norm_doi(raw_doi if isinstance(raw_doi, str) else None)
-    et_al = any("et al" in author.casefold() for author in authors)
+    et_al = citation_has_et_al(authors, quote, citation)
     # extraction.year is the year printed in the reference. work.year is the
     # cited record's own year. The citing paper's year is not compared here.
     cited_year = work.year
@@ -356,11 +400,16 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
     if not work.found:
         evidence["title_similarity"] = 0.0
         evidence["authors_jaccard"] = 0.0
+        evidence["authors_printed_matched"] = None
         evidence["year_matches"] = False
         return REFERENCE_UNRESOLVED, evidence
 
     title_ok, similarity = best_title_match(title, work)
-    author_ok, jaccard = authors_match(authors, work.authors, et_al=et_al) if authors else (True, 1.0)
+    if authors:
+        author_ok, jaccard, matched, printed = authors_match(authors, work.authors, et_al=et_al)
+        printed_matched = f"{matched}/{printed}"
+    else:
+        author_ok, jaccard, printed_matched = True, 1.0, None
     if doi and work.doi and norm_doi(work.doi) != doi:
         # The resolver was asked for this DOI, so a disagreement means the
         # record we got is not that DOI.
@@ -389,6 +438,7 @@ def reference_result(extraction: dict, work: ResolvedWork | None) -> tuple[str, 
         {
             "title_similarity": round(similarity, 4),
             "authors_jaccard": round(jaccard, 4),
+            "authors_printed_matched": printed_matched,
             "year_matches": year_ok if year_compared else None,
             "title_matches": title_ok or translated_title,
             "translated_title": translated_title,

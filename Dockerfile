@@ -24,6 +24,6 @@ ENV PATH="/opt/venv/bin:$PATH" \
 USER 1001
 EXPOSE 8000
 LABEL org.opencontainers.image.title="Public Paper"
-LABEL org.opencontainers.image.source="https://github.com/publicpapers/publicpapers"
+LABEL org.opencontainers.image.source="https://github.com/bensilone/publicpaper"
 ENTRYPOINT ["python", "-m", "publicpapers"]
 CMD ["serve"]

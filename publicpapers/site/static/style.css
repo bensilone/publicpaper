@@ -6,16 +6,26 @@
   --ink: #1c1c1c;
   --muted: #5f6368;
   --line: #e4e4e4;
-  --accent: #0b57d0;
-  --accent-soft: #e8f0fe;
+  --hue-blue: #0b57d0;
+  --hue-blue-soft: #e8f0fe;
+  --hue-green: #0d652d;
+  --hue-green-soft: #e6f4ea;
+  --hue-amber: #7a4e00;
+  --hue-amber-soft: #fef7e0;
+  --hue-violet: #5b21b6;
+  --hue-violet-soft: #f3e8ff;
+  --hue-teal: #0f766e;
+  --hue-teal-soft: #e6f4f1;
+  --accent: var(--hue-blue);
+  --accent-soft: var(--hue-blue-soft);
   --on-accent: #ffffff;
   --code-bg: #f6f7f8;
-  --consistent: #0d652d;
-  --consistent-bg: #e6f4ea;
-  --flagged: #7a4e00;
-  --flagged-bg: #fef7e0;
-  --progress: #0b57d0;
-  --progress-bg: #e8f0fe;
+  --consistent: var(--hue-green);
+  --consistent-bg: var(--hue-green-soft);
+  --flagged: var(--hue-amber);
+  --flagged-bg: var(--hue-amber-soft);
+  --progress: var(--hue-blue);
+  --progress-bg: var(--hue-blue-soft);
   --open: #5f6368;
   --open-bg: #f1f3f4;
   --shadow: none;
@@ -30,16 +40,26 @@
   --ink: #e8eaed;
   --muted: #9aa0a6;
   --line: #3c4043;
-  --accent: #8ab4f8;
-  --accent-soft: #1a2744;
+  --hue-blue: #8ab4f8;
+  --hue-blue-soft: #1a2744;
+  --hue-green: #81c995;
+  --hue-green-soft: #1e3a2a;
+  --hue-amber: #fdd663;
+  --hue-amber-soft: #3c3010;
+  --hue-violet: #d0bcff;
+  --hue-violet-soft: #2a2144;
+  --hue-teal: #5eead4;
+  --hue-teal-soft: #132e2a;
+  --accent: var(--hue-blue);
+  --accent-soft: var(--hue-blue-soft);
   --on-accent: #121212;
   --code-bg: #1e1e1e;
-  --consistent: #81c995;
-  --consistent-bg: #1e3a2a;
-  --flagged: #fdd663;
-  --flagged-bg: #3c3010;
-  --progress: #8ab4f8;
-  --progress-bg: #1a2744;
+  --consistent: var(--hue-green);
+  --consistent-bg: var(--hue-green-soft);
+  --flagged: var(--hue-amber);
+  --flagged-bg: var(--hue-amber-soft);
+  --progress: var(--hue-blue);
+  --progress-bg: var(--hue-blue-soft);
   --open: #9aa0a6;
   --open-bg: #2a2a2a;
   --shadow: none;
@@ -193,7 +213,9 @@ main { padding: 2.4rem 0 4.5rem; }
 
 .hero {
   padding: 2.4rem 0 0.4rem;
-  background: transparent;
+  background:
+    radial-gradient(ellipse 36rem 14rem at 18% 0%, var(--hue-blue-soft), transparent 72%),
+    transparent;
   border: 0;
 }
 
@@ -243,6 +265,9 @@ h1 { font-size: clamp(2.1rem, 4vw, 3.3rem); line-height: 1.12; margin: 0 0 0.8re
   color: inherit;
   text-decoration: none;
 }
+
+.pair article { border-top: 3px solid var(--hue-blue); }
+.pair a { border-top: 3px solid var(--hue-violet); }
 
 .pair h2 { margin: 0 0 0.4rem; font-size: 1.25rem; }
 
@@ -294,7 +319,19 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   border-color: var(--accent);
 }
 
-.steps svg { width: 2rem; height: 2rem; color: var(--accent); }
+.steps svg {
+  width: 2rem;
+  height: 2rem;
+  padding: 0.35rem;
+  border-radius: var(--radius);
+  color: var(--hue-blue);
+  background: var(--hue-blue-soft);
+}
+.steps li:nth-child(1) { border-top: 3px solid var(--hue-blue); }
+.steps li:nth-child(2) { border-top: 3px solid var(--hue-green); }
+.steps li:nth-child(2) svg { color: var(--hue-green); background: var(--hue-green-soft); }
+.steps li:nth-child(3) { border-top: 3px solid var(--hue-violet); }
+.steps li:nth-child(3) svg { color: var(--hue-violet); background: var(--hue-violet-soft); }
 
 .steps h3 { margin: 0.45rem 0 0.25rem; font-size: 1.15rem; }
 
@@ -367,6 +404,25 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   display: block;
   overflow-wrap: anywhere;
 }
+
+.stat-grid li:nth-child(1) { background: var(--hue-green-soft); }
+.stat-grid li:nth-child(1) strong { color: var(--hue-green); }
+.stat-grid li:nth-child(2) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(2) strong { color: var(--hue-amber); }
+.stat-grid li:nth-child(3) { background: var(--hue-blue-soft); }
+.stat-grid li:nth-child(3) strong { color: var(--hue-blue); }
+.stat-grid li:nth-child(4) { background: var(--hue-violet-soft); }
+.stat-grid li:nth-child(4) strong { color: var(--hue-violet); }
+.stat-grid li:nth-child(5) { background: var(--hue-teal-soft); }
+.stat-grid li:nth-child(5) strong { color: var(--hue-teal); }
+.stat-grid li:nth-child(6) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(6) strong { color: var(--hue-amber); }
+.stat-grid li:nth-child(7) { background: var(--hue-violet-soft); }
+.stat-grid li:nth-child(7) strong { color: var(--hue-violet); }
+.stat-grid li:nth-child(8) { background: var(--hue-green-soft); }
+.stat-grid li:nth-child(8) strong { color: var(--hue-green); }
+.stat-grid li:nth-child(9) { background: var(--hue-amber-soft); }
+.stat-grid li:nth-child(9) strong { color: var(--hue-amber); }
 
 .terminal { margin: 1.4rem 0; padding-top: 0; overflow: hidden; }
 
@@ -457,9 +513,23 @@ select { min-width: 11rem; }
 }
 
 .chip-consistent { background: var(--consistent-bg); color: var(--consistent); }
-.chip-flagged { background: var(--flagged-bg); color: var(--flagged); }
+.chip-flagged,
+.chip-inconsistent { background: var(--flagged-bg); color: var(--flagged); }
 .chip-progress { background: var(--progress-bg); color: var(--progress); }
-.chip-open { background: var(--open-bg); color: var(--open); }
+.chip-open,
+.chip-na { background: var(--open-bg); color: var(--open); }
+
+.field-tag { background: var(--open-bg); color: var(--open); }
+.field-biology { background: var(--hue-green-soft); color: var(--hue-green); }
+.field-medicine { background: var(--hue-teal-soft); color: var(--hue-teal); }
+.field-chemistry { background: var(--hue-amber-soft); color: var(--hue-amber); }
+.field-physics { background: var(--hue-blue-soft); color: var(--hue-blue); }
+.field-math { background: var(--hue-violet-soft); color: var(--hue-violet); }
+.field-engineering { background: var(--hue-blue-soft); color: var(--hue-blue); }
+.field-computer_science { background: var(--hue-teal-soft); color: var(--hue-teal); }
+.field-psychology { background: var(--hue-violet-soft); color: var(--hue-violet); }
+.field-social_science { background: var(--hue-amber-soft); color: var(--hue-amber); }
+.field-other { background: var(--open-bg); color: var(--open); }
 
 .chip-note { margin: 0.25rem 0 0.4rem; }
 

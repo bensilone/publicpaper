@@ -20,7 +20,7 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _OUT = _ROOT / "publicpapers" / "openalex_topics.json"
-_MAILTO = "agents@publicpapers.io"
+_MAILTO = "contact@publicpaper.org"
 _PAGE = 200
 
 

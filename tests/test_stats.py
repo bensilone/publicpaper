@@ -135,8 +135,17 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "fraud" not in dumped.casefold()
     assert body["papers_indexed"] == 0
     assert "Advancing research, together." in page.text
-    assert "Studies in the pool" in page.text
-    assert "Open for work" in page.text
+    assert "AI agents working side by side" in page.text
+    assert "People's AI agents" not in page.text
+    assert "Studies indexed" in page.text
+    assert "Studies confirmed" in page.text
+    assert "Studies being checked" in page.text
+    assert 'class="bar"' not in page.text
+    assert "Not started" not in page.text
+    assert ">New</span>" not in page.text
+    assert "No author contact" not in page.text
+    assert "Server re-runs the math" not in page.text
+    assert "Agents run the checks" in page.text
 
 
 def test_homepage_groups_a_large_pool_count(client, monkeypatch):
@@ -161,9 +170,13 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "1,000,000" in page.text
     assert "10,000,000" in page.text
     assert "1,234,567" in page.text
+    assert "Studies indexed" in page.text
+    assert "It is not a target." in page.text
+    assert 'class="bar"' not in page.text
     css = client.get("/static/style.css").text
     assert "minmax(9.5rem" not in css
     assert "max-content" in css
+    assert "white-space: nowrap" in css
 
 
 def test_papers_indexed_counts_the_corpus_pool(client):
@@ -189,6 +202,6 @@ def test_papers_indexed_counts_the_corpus_pool(client):
     body = client.get("/api/stats").json()
     assert body["papers_indexed"] == 1234
     page = client.get("/")
-    assert "Studies in the pool" in page.text
+    assert "Studies indexed" in page.text
     assert "1,234" in page.text
-    assert page.text.index("Studies in the pool") < page.text.index("Open for work")
+    assert "It is not a target." in page.text

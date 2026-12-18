@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     github_client_id: str = ""
     github_client_secret: str = ""
     contact_email: str = "contact@publicpaper.org"
+    # Paper pages and assignments look up publisher notices once. Tests turn
+    # this off so a request never calls Crossref, Europe PMC, or PubMed.
+    lookup_notices: bool = True
     retraction_watch_csv: str = ""
 
     # Early launch. A clean pass is 7 full-weight touches. A flag uses one

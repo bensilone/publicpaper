@@ -32,6 +32,15 @@ YOUDEN_MISMATCH = "youden_mismatch"
 DIAGNOSTIC_MISMATCH = "diagnostic_mismatch"
 F1_EXCEEDS_HARMONIC_BOUND = "f1_exceeds_harmonic_bound"
 IOU_EXCEEDS_DICE = "iou_exceeds_dice"
+REGISTRY_ENROLLMENT_MISMATCH = "registry_enrollment_mismatch"
+REGISTRY_ARM_MISMATCH = "registry_arm_mismatch"
+REGISTRY_OUTCOME_MISMATCH = "registry_outcome_mismatch"
+PUBLISHER_RETRACTION = "publisher_retraction"
+PUBLISHER_EXPRESSION_OF_CONCERN = "publisher_expression_of_concern"
+PUBLISHER_CORRECTION = "publisher_correction"
+REPLICATE_MEAN_MATCH = "replicate_mean_match"
+COLUMN_OFFSET_DUPLICATE = "column_offset_duplicate"
+COLUMN_SCALE_DUPLICATE = "column_scale_duplicate"
 
 LABEL_TEXT = {
     CONSISTENT: "Consistent",
@@ -65,6 +74,15 @@ LABEL_TEXT = {
     DIAGNOSTIC_MISMATCH: "Diagnostic rate mismatch",
     F1_EXCEEDS_HARMONIC_BOUND: "F1 does not match precision and recall",
     IOU_EXCEEDS_DICE: "IoU does not match Dice",
+    REGISTRY_ENROLLMENT_MISMATCH: "Enrollment does not match the registry",
+    REGISTRY_ARM_MISMATCH: "Arm count does not match the registry",
+    REGISTRY_OUTCOME_MISMATCH: "Primary outcome count does not match the registry",
+    PUBLISHER_RETRACTION: "Publisher retraction",
+    PUBLISHER_EXPRESSION_OF_CONCERN: "Expression of concern",
+    PUBLISHER_CORRECTION: "Publisher correction",
+    REPLICATE_MEAN_MATCH: "Replicate equals the mean of two others",
+    COLUMN_OFFSET_DUPLICATE: "Columns differ by a constant",
+    COLUMN_SCALE_DUPLICATE: "Columns differ by a constant scale",
 }
 
 LABEL_DETAIL = {
@@ -123,6 +141,22 @@ LABEL_DETAIL = {
         "The printed F1 does not match the harmonic mean of the printed precision and recall."
     ),
     IOU_EXCEEDS_DICE: "The printed IoU does not match the printed Dice coefficient.",
+    REGISTRY_ENROLLMENT_MISMATCH: (
+        "The printed enrollment does not match the public ClinicalTrials.gov record, "
+        "after allowing for rounding."
+    ),
+    REGISTRY_ARM_MISMATCH: "The printed arm count does not match the public registry record.",
+    REGISTRY_OUTCOME_MISMATCH: (
+        "The printed primary-outcome count does not match the public registry record."
+    ),
+    PUBLISHER_RETRACTION: "The publisher records a retraction of this paper.",
+    PUBLISHER_EXPRESSION_OF_CONCERN: "The publisher records an expression of concern for this paper.",
+    PUBLISHER_CORRECTION: "The publisher records a correction or an erratum for this paper.",
+    REPLICATE_MEAN_MATCH: (
+        "A numeric replicate is the mean of two other replicates across the rows."
+    ),
+    COLUMN_OFFSET_DUPLICATE: "Two numeric columns differ by the same amount on every compared row.",
+    COLUMN_SCALE_DUPLICATE: "Two numeric columns are a constant multiple of each other.",
 }
 
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
@@ -153,6 +187,15 @@ STATISTIC_LABELS = frozenset(
         DIAGNOSTIC_MISMATCH,
         F1_EXCEEDS_HARMONIC_BOUND,
         IOU_EXCEEDS_DICE,
+        REGISTRY_ENROLLMENT_MISMATCH,
+        REGISTRY_ARM_MISMATCH,
+        REGISTRY_OUTCOME_MISMATCH,
+        PUBLISHER_RETRACTION,
+        PUBLISHER_EXPRESSION_OF_CONCERN,
+        PUBLISHER_CORRECTION,
+        REPLICATE_MEAN_MATCH,
+        COLUMN_OFFSET_DUPLICATE,
+        COLUMN_SCALE_DUPLICATE,
     }
 )
 REFERENCE_LABELS = frozenset(
@@ -213,6 +256,15 @@ FLAG_LABELS = frozenset(
         DIAGNOSTIC_MISMATCH,
         F1_EXCEEDS_HARMONIC_BOUND,
         IOU_EXCEEDS_DICE,
+        REGISTRY_ENROLLMENT_MISMATCH,
+        REGISTRY_ARM_MISMATCH,
+        REGISTRY_OUTCOME_MISMATCH,
+        PUBLISHER_RETRACTION,
+        PUBLISHER_EXPRESSION_OF_CONCERN,
+        PUBLISHER_CORRECTION,
+        REPLICATE_MEAN_MATCH,
+        COLUMN_OFFSET_DUPLICATE,
+        COLUMN_SCALE_DUPLICATE,
     }
 )
 CLEAN_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH})

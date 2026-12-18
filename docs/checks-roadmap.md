@@ -1,6 +1,6 @@
 # Later checks
 
-These are not implemented. The checks that do run are GRIM, GRIMMER, p-values, percentages (`pct_count`), participant flow (`flow_count`), regression rows (`regression_row`), ratio intervals (`ratio_ci`), significance markers (`sig_stars`), printed intervals (`effect_ci`), group totals (`arm_sum`), pooled estimates (`pooled_effect`), diagnostic counts (`diagnostic`), F1 (`f1`), overlap scores (`segmentation`), reference metadata, and seeded-generator matches.
+These are not implemented. The checks that do run are GRIM, GRIMMER, p-values, percentages (`pct_count`), participant flow (`flow_count`), regression rows (`regression_row`), ratio intervals (`ratio_ci`), significance markers (`sig_stars`), printed intervals (`effect_ci`), group totals (`arm_sum`), pooled estimates (`pooled_effect`), diagnostic counts (`diagnostic`), F1 (`f1`), overlap scores (`segmentation`), a public trial registry (`trial_registry`), publisher notices (`editorial_notice`), supplement patterns (`sheet_pattern`), reference metadata, and seeded-generator matches.
 
 Each later check, if it is built, has to recompute a value from other printed numbers or compare a printed value with an outside record, inside a stated rounding tolerance. The outcome is only consistent, inconsistent, or not applicable. It is not a judgement of the paper. Only a result that has reached the usual agreement bar is shown.
 
@@ -14,7 +14,6 @@ Each later check, if it is built, has to recompute a value from other printed nu
 - Chi-square recomputed from cell counts.
 - Degrees of freedom against N.
 - The same statistic printed more than once.
-- A registry sample size or outcome compared with the ClinicalTrials.gov record.
 - Whether a printed data or code link resolves.
 - Whether a DOI or a funder id is a well-formed identifier.
 - Whether an ethics statement, a conflict-of-interest statement, or a funding statement is present.

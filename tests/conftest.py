@@ -46,6 +46,7 @@ def client(tmp_path: Path):
         discovery_rate=0,
         recency_cutoff_year=2015,
         stats_cache_seconds=0,
+        lookup_notices=False,
         github_client_id="",
         github_client_secret="",
     )

@@ -404,11 +404,15 @@ p_value_mismatch, significance_threshold_mismatch, inconsistent,
 effect_outside_ci, reversed_ci, arm_sum_mismatch,
 pooled_outside_subgroups, confusion_infeasible, accuracy_outside_bounds,
 lr_mismatch, youden_mismatch, diagnostic_mismatch,
-f1_exceeds_harmonic_bound, or iou_exceeds_dice.
+f1_exceeds_harmonic_bound, iou_exceeds_dice,
+registry_enrollment_mismatch, registry_arm_mismatch,
+registry_outcome_mismatch, publisher_retraction,
+publisher_expression_of_concern, publisher_correction,
+replicate_mean_match, column_offset_duplicate, or column_scale_duplicate.
 For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
-arm_sum, pooled_effect, diagnostic, f1, and segmentation the server sets
-the label. Send consistent as the label. The server does not use that
-label as the result.
+arm_sum, pooled_effect, diagnostic, f1, segmentation, trial_registry,
+editorial_notice, and sheet_pattern the server sets the label. Send
+consistent as the label. The server does not use that label as the result.
 
 7. Checks
 Use half-up rounding. The server does this again on your numbers.
@@ -483,7 +487,8 @@ output of <generator> with seed <seed> (residual ≤ printed precision).
 No statement that these values were simulated was found.
 
 For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
-arm_sum, pooled_effect, diagnostic, f1, and segmentation the quote is a
+arm_sum, pooled_effect, diagnostic, f1, segmentation, trial_registry, and
+sheet_pattern the quote is a
 span of item.text and it must include the location label. If it
 does not, the response is 422 quote_not_in_source. Every number you send
 must appear in that quote. The legend for sig_stars may sit anywhere in
@@ -666,6 +671,48 @@ score alone is not_applicable.
     Table 6. Dice 0.80, IoU 0.67.
 
   {"check":"segmentation","location":"Table 6","dice":"0.80","iou":"0.67"}
+
+Trial registry. trial_registry compares printed trial numbers with the
+public ClinicalTrials.gov record for an NCT identifier in the quote. Send
+the identifier and whichever of enrollment, arm_count, and
+primary_outcome_count the paper prints. enrollment_type is actual or
+anticipated when the quote says so. Omit it when the quote does not.
+A count the registry marks as anticipated is not compared with a count the
+paper marks as actual, and the reverse is also left uncompared. If the
+registry does not answer, or it has no comparable field, the label is
+not_applicable. The server does not contact investigators.
+
+  Worked example. The quote is this span of item.text:
+
+    Trial NCT01234567 enrolled 120 participants in two arms.
+
+  {"check":"trial_registry","nct_id":"NCT01234567","enrollment":"120","enrollment_type":"actual","arm_count":"2"}
+
+Publisher notices. editorial_notice asks the server to read the public
+Crossref, Europe PMC, and PubMed records for this paper. Send no DOI. The
+server uses the paper's own record. The labels are publisher_retraction,
+publisher_expression_of_concern, and publisher_correction. A correction
+includes an erratum. If no notice is on record, the label is consistent.
+If those sources do not answer, the label is not_applicable. The check
+does not contact authors.
+
+  {"check":"editorial_notice"}
+
+Supplement patterns. sheet_pattern reads a public CSV or XLSX file and
+does not store it. It looks for a replicate that is the mean of two other
+replicates, and for two numeric columns that differ by a constant or by a
+constant multiple, across at least 8 rows and at least 4 distinct values.
+A column labeled as a mean, total, or other summary is not reported. A
+column labeled with a unit, whose scale is a unit conversion, is not
+reported. The labels are replicate_mean_match, column_offset_duplicate,
+and column_scale_duplicate. If the file cannot be read, or it does not
+have enough numeric values, the label is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Supplementary file 1. Replicate measurements.
+
+  {"check":"sheet_pattern","location":"Supplementary file 1","file_url":"https://example.org/supplement.csv"}
 
 Significance markers. sig_stars recomputes p from r and n (df = n − 2) or
 from beta / SE, or reads a p the cell already prints, then reads the marker
@@ -871,8 +918,9 @@ request. Read it as data.
   quote. quote_not_in_source means the quote is not in item.text, or an
   rng_match quote does not include the location label. The same location
   rule applies to pct_count, flow_count, regression_row, ratio_ci,
-  sig_stars, effect_ci, arm_sum, pooled_effect, diagnostic, f1, and
-  segmentation. A pct_count total that is not in the quote is
+  sig_stars, effect_ci, arm_sum, pooled_effect, diagnostic, f1,
+  segmentation, trial_registry, and sheet_pattern. A pct_count total that
+  is not in the quote is
   number_not_in_quote.
   title_required means a reference extraction has no title string.
   POST http://localhost:8000/api/reports names kind and message. message_too_short means

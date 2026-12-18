@@ -266,20 +266,27 @@ def assert_grounded(
         "diagnostic",
         "f1",
         "segmentation",
+        "trial_registry",
+        "sheet_pattern",
     }:
-        _ground_recompute(kind, extraction, quote)
+        _ground_recompute(kind, extraction, quote, check_files=check_files)
+        return
+    if kind == "editorial_notice":
         return
     raise ExtractionError(
         "incomplete",
         "The extraction did not match grim, grimmer, pvalue, rng_match, pct_count, "
         "flow_count, regression_row, ratio_ci, sig_stars, effect_ci, arm_sum, "
-        "pooled_effect, diagnostic, f1, segmentation, reference, or not_applicable.",
+        "pooled_effect, diagnostic, f1, segmentation, trial_registry, "
+        "editorial_notice, sheet_pattern, reference, or not_applicable.",
     )
 
 
-def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
+def _ground_recompute(kind: str, extraction: dict, quote: str, *, check_files: bool = True) -> None:
     location = extraction.get("location")
-    if not isinstance(location, str) or not appears(location, quote):
+    if kind == "trial_registry" and location in (None, ""):
+        location = None
+    elif not isinstance(location, str) or not appears(location, quote):
         raise ExtractionError(
             "quote_not_in_source",
             "The quote does not include the location label.",
@@ -396,6 +403,32 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
     elif kind == "segmentation":
         for field in ("iou", "dice"):
             fields.append((field, extraction.get(field)))
+    elif kind == "trial_registry":
+        fields.append(("nct_id", extraction.get("nct_id")))
+        for field in ("enrollment", "arm_count", "primary_outcome_count"):
+            fields.append((field, extraction.get(field)))
+        enrolled = extraction.get("enrollment_type")
+        if enrolled == "actual":
+            words = ("actual", "enrolled", "randomized", "randomised")
+        elif enrolled == "anticipated":
+            words = ("anticipated", "planned", "expected", "target")
+        else:
+            words = ()
+        if words and not any(appears(word, quote) for word in words):
+            raise ExtractionError(
+                "number_not_in_quote",
+                f"The enrollment type {enrolled!r} was not found in the quote.",
+            )
+    elif kind == "sheet_pattern":
+        if check_files:
+            from publicpapers.checks.rng.sources import fetch_public_url, tables_from_payload
+
+            payload = fetch_public_url(str(extraction.get("file_url") or ""))
+            if not tables_from_payload(payload):
+                raise ExtractionError(
+                    "not_a_table",
+                    "The public file is not a CSV or XLSX table. The lease is still open.",
+                )
     else:
         for field in ("r", "n", "beta", "se", "df"):
             fields.append((field, extraction.get(field)))

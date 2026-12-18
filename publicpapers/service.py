@@ -105,6 +105,9 @@ FINDING_KINDS = (
     ("diagnostic", "Diagnostic counts"),
     ("f1", "F1"),
     ("segmentation", "Overlap"),
+    ("trial_registry", "Trial registry"),
+    ("editorial_notice", "Publisher notice"),
+    ("sheet_pattern", "Supplement"),
     ("code_consistency", "Code"),
 )
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
@@ -207,6 +210,20 @@ _PUBLIC_EVIDENCE = {
     "f1",
     "iou",
     "dice",
+    "nct_id",
+    "enrollment",
+    "enrollment_type",
+    "registry_enrollment",
+    "registry_enrollment_type",
+    "arm_count",
+    "registry_arms",
+    "primary_outcome_count",
+    "registry_outcomes",
+    "notices",
+    "notice_doi",
+    "lookup",
+    "columns",
+    "pattern",
 }
 
 
@@ -1007,7 +1024,13 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     return found[kind]
 
 
-def item_lookup(session: Session, item_id: str) -> dict:
+def item_lookup(
+    session: Session,
+    item_id: str,
+    *,
+    client=None,
+    refresh_notices: bool = False,
+) -> dict:
     """Field and kind for one item. This does not create a lease.
 
     ``item_id`` may be the full id or a unique prefix of at least 8
@@ -1024,6 +1047,10 @@ def item_lookup(session: Session, item_id: str) -> dict:
             raise ApiError(409, "ambiguous_id", f"Prefix {item_id} matches more than one item.") from exc
         raise ApiError(404, "item_not_found", "No item has that id.") from exc
     paper = session.get(Paper, item.paper_id)
+    if refresh_notices and paper is not None:
+        from publicpapers.notices import ensure_paper_notices
+
+        ensure_paper_notices(session, paper, client)
     if item.retired_at is not None:
         status = "retired"
     elif item.confirmed_at is not None:
@@ -1045,6 +1072,15 @@ def item_lookup(session: Session, item_id: str) -> dict:
         and item.confirmed_label
     ):
         body["confirmed_label"] = item.confirmed_label
+    from publicpapers.checks.registry import nct_ids
+    from publicpapers.notices import stored_notices
+
+    scanned = item.text or ""
+    abstract = getattr(paper, "abstract_text", None) if paper is not None else None
+    if abstract:
+        scanned = f"{scanned}\n{abstract}"
+    body["nct_ids"] = nct_ids(scanned)
+    body["notices"] = stored_notices(session, paper.id) if paper is not None else []
     return body
 
 
@@ -1057,8 +1093,24 @@ def _displayed_item_text(item: Item) -> str:
     return plain_unit_text(item.text or "")
 
 
-def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
-    """Data for the bot. No answer key, DOI, or title: the snippet is the document."""
+def assignment_payload(
+    lease: Lease,
+    item: Item,
+    paper: Paper | None,
+    notices: list | None = None,
+) -> dict:
+    """Data for the bot. No answer key, DOI, or title: the snippet is the document.
+
+    nct_ids are trial identifiers already printed in the snippet or abstract.
+    notices are publisher records already stored for this paper.
+    """
+    from publicpapers.checks.registry import nct_ids
+
+    text = _displayed_item_text(item)
+    scanned = text
+    abstract = getattr(paper, "abstract_text", None) if paper is not None else None
+    if abstract:
+        scanned = f"{text}\n{abstract}"
     return {
         "lease_id": lease.id,
         "expires_at": as_utc(lease.expires_at).isoformat(),
@@ -1068,7 +1120,9 @@ def assignment_payload(lease: Lease, item: Item, paper: Paper | None) -> dict:
             "field": None if paper is None or not paper.public else paper.field,
             # The paper that contains this snippet, not the year printed inside a reference.
             "citing_paper_year": None if paper is None or not paper.public else paper.year,
-            "text": _displayed_item_text(item),
+            "text": text,
+            "nct_ids": nct_ids(scanned),
+            "notices": list(notices or []),
         },
     }
 
@@ -1819,18 +1873,28 @@ def _evaluate_rows(
             "diagnostic",
             "f1",
             "segmentation",
+            "trial_registry",
+            "editorial_notice",
+            "sheet_pattern",
         }:
             needs_record = False
         work = None
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(normalized)
+        paper = session.get(Paper, item.paper_id) if check_name == "editorial_notice" else None
         label, evidence = run_check(
             normalized,
             item_kind=item.kind,
             work=work,
             quote=quote,
             item_text=item.text,
+            client=getattr(resolver, "client", None),
+            paper_doi=paper.doi if paper is not None else None,
         )
+        if paper is not None and evidence.get("lookup") == "ok":
+            from publicpapers.notices import replace_paper_notices
+
+            replace_paper_notices(session, paper, list(evidence.get("notices") or []))
         evaluated.append(
             {
                 "check": check_name,
@@ -2544,6 +2608,9 @@ def public_paper(session: Session, doi: str) -> dict:
     paper = session.scalar(select(Paper).where(Paper.doi == needle, Paper.public.is_(True)))
     if paper is None:
         return {"doi": needle, "status": "unknown"}
+    from publicpapers.notices import stored_notices
+
+    notices = stored_notices(session, paper.id)
     if paper.confirmed_at is None:
         return {
             "doi": paper.doi,
@@ -2551,6 +2618,7 @@ def public_paper(session: Session, doi: str) -> dict:
             "title": paper.title,
             "year": paper.year,
             "content_hash": paper.content_hash,
+            "notices": notices,
         }
     items = session.scalars(
         select(Item)
@@ -2580,6 +2648,7 @@ def public_paper(session: Session, doi: str) -> dict:
         "field": paper.field,
         "content_hash": paper.content_hash,
         "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
+        "notices": notices,
         "findings": findings,
     }
 
@@ -3546,6 +3615,9 @@ def recomputed_text(evidence: dict | None) -> str:
         "diagnostic",
         "f1",
         "segmentation",
+        "trial_registry",
+        "editorial_notice",
+        "sheet_pattern",
     }:
         summary = evidence.get("summary")
         if isinstance(summary, str) and summary.strip():

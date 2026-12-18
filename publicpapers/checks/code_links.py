@@ -140,6 +140,71 @@ _DEPENDENCY_REPOS = frozenset(
 _DEPENDENCY_NAMES = frozenset(
     {"rdkit", "numpy", "pytorch", "sklearn", "scikit-learn", "scipy", "pandas", "tensorflow", "keras", "matplotlib", "statsmodels", "networkx", "sympy", "biopython"}
 )
+# Established tools. The slug or the owner/repo is enough, because a stored
+# code item often has only the repository URL and not the methods sentence.
+# Short ambiguous names (star, blast, muscle) are omitted so a study repo
+# with that name is not retired.
+_TOOL_REPOS = frozenset(
+    {
+        "najoshi/sickle",
+        "aphalo/ggpmisc",
+        "taiyun/corrplot",
+        "rosettacommons/rfdiffusion",
+        "usadellab/trimmomatic",
+        "felixkrueger/trimgalore",
+        "marcelm/cutadapt",
+        "s-andrews/fastqc",
+        "arq5x/bedtools2",
+        "samtools/samtools",
+        "samtools/bcftools",
+        "alexdobin/star",
+        "benlangmead/bowtie2",
+        "lh3/bwa",
+        "lh3/minimap2",
+        "lh3/seqtk",
+        "ewels/multiqc",
+        "deeptools/deeptools",
+        "pysam-developers/pysam",
+        "scverse/scanpy",
+        "tidyverse/ggplot2",
+        "tidyverse/dplyr",
+        "satijalab/seurat",
+    }
+)
+_TOOL_SLUGS = frozenset(
+    {
+        "sickle",
+        "ggpmisc",
+        "corrplot",
+        "rfdiffusion",
+        "trimmomatic",
+        "trimgalore",
+        "cutadapt",
+        "fastqc",
+        "bedtools2",
+        "bowtie2",
+        "minimap2",
+        "seqtk",
+        "multiqc",
+        "deeptools",
+        "featurecounts",
+        "subread",
+        "stringtie",
+        "salmon",
+        "kallisto",
+        "pysam",
+        "scanpy",
+        "ggplot2",
+        "dplyr",
+        "tidyverse",
+        "deseq2",
+        "edger",
+        "phyloseq",
+        "seurat",
+        "samtools",
+        "bcftools",
+    }
+)
 _LISTING_HOSTS = frozenset(
     {
         "api.github.com",
@@ -496,6 +561,9 @@ _TOOL_USE = re.compile(
     r"\b(?:r|python)\s+(?:package|library)\b|"
     r"\b(?:package|library|software|toolkit|module)\b|"
     r"\bversion\s+v?\d|"
+    r"\bv\d+(?:\.\d+)+\b|"
+    r"\b(?:was|were)\s+used\b|"
+    r"\b(?:cran|bioconductor|bioconda|pypi)\b|"
     r"\bimplemented in\b",
     re.I,
 )
@@ -541,6 +609,21 @@ def _in_reference_section(text: str, index: int) -> bool:
     return ref >= 0 and ref > own
 
 
+def _url_sentence(text: str, index: int, length: int) -> str:
+    """Only the sentence that contains this URL, not the previous heading."""
+    start = max(0, index - 400)
+    for mark in (". ", ".\n", "\n"):
+        found = text.rfind(mark, 0, index)
+        if found >= 0:
+            start = max(start, found + len(mark))
+    end = min(len(text), index + length + 240)
+    for mark in (". ", ".\n", "\n"):
+        found = text.find(mark, index + length)
+        if found >= 0:
+            end = min(end, found + 1)
+    return text[start:end]
+
+
 def _tool_use(window: str, link: DetectedLink) -> bool:
     if _TOOL_USE.search(window):
         return True
@@ -560,32 +643,34 @@ def _tool_use(window: str, link: DetectedLink) -> bool:
 def _is_dependency_link(link: DetectedLink, text: str, authors: list | None = None) -> bool:
     """A library or tool the paper uses, not the repository that holds its own code.
 
-    A known dependency is always rejected. A code or data availability statement,
-    or a sentence that introduces the study's own code, keeps the link. So does a
-    repository whose owner matches an author. A tool-use sentence does not: trimmed
-    with, visualized with, plotted using, package, library, software, version, an
-    inline tool citation, or a references or acknowledgements section.
+    A known tool repository is always rejected, even when the stored item has
+    only the URL. A sentence that introduces the study's own code keeps that
+    URL. A tool sentence does not, even if an earlier heading says the code is
+    available. A repository whose owner matches an author is kept unless it is
+    already a known tool.
     """
-    ident = (link.record_id or "").casefold()
-    owner, _, name = ident.partition("/")
-    if ident in _DEPENDENCY_REPOS or name in _DEPENDENCY_NAMES or owner in _DEPENDENCY_NAMES:
+    if _is_hard_dependency(link):
         return True
     if _owner_matches_authors(link, authors):
         return False
     indexes = _url_indexes(text, link.url)
     if not indexes:
         return False
+    own = False
+    tool = False
     for index in indexes:
-        window = _sentence_at(text, index, len(link.url))
-        if _OWN_CODE.search(window):
-            return False
-    for index in indexes:
-        window = _sentence_at(text, index, len(link.url))
-        if _in_reference_section(text, index) or _tool_use(window, link):
-            return True
-        before = text[max(0, index - 48) : index]
-        if re.search(r"\b(library|package|import)\b", before, re.I):
-            return True
+        sentence = _url_sentence(text, index, len(link.url))
+        heading = text[max(0, index - 180) : index]
+        toolish = _tool_use(sentence, link)
+        ownish = _OWN_CODE.search(sentence) is not None or _OWN_CODE.search(heading) is not None
+        if ownish and not toolish:
+            own = True
+        elif toolish or _in_reference_section(text, index):
+            tool = True
+        elif re.search(r"\b(library|package|import)\b", text[max(0, index - 48) : index], re.I):
+            tool = True
+    if tool and not own:
+        return True
     return False
 
 
@@ -1430,7 +1515,13 @@ def _stored_unit_is_dependency(session: Session, item: Item, link: DetectedLink)
 
 def _is_hard_dependency(link: DetectedLink) -> bool:
     ident = (link.record_id or "").casefold()
-    return ident in _DEPENDENCY_REPOS or ident.split("/")[-1] in _DEPENDENCY_NAMES
+    name = ident.split("/")[-1]
+    if ident in _DEPENDENCY_REPOS or ident in _TOOL_REPOS:
+        return True
+    if name in _DEPENDENCY_NAMES or name in _TOOL_SLUGS:
+        return True
+    owner = ident.split("/")[0]
+    return owner in _DEPENDENCY_NAMES
 
 
 def retire_unusable_code_units(session: Session) -> tuple[int, int]:

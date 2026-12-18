@@ -283,6 +283,10 @@ class Submission(Base):
     # void_reason says why. An admin: prefix, and the reopen reason, are not restored.
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     void_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Optional record of the benign explanations the agent checked, and a short
+    # note of what that check found. Null when the client did not send them.
+    benign_explanations_checked: Mapped[list | None] = mapped_column(JSONValue, nullable=True)
+    disproval_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class PrivateLog(Base):

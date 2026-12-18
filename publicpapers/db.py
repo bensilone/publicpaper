@@ -164,6 +164,10 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_site_report(engine)
     _ensure_paper_notices(engine)
     _add_column(engine, "papers", "notices_checked_at", "TIMESTAMPTZ", "DATETIME")
+    # Nullable columns on submissions. No default, so the ALTER does not rewrite
+    # the table, and this path does not read corpus_papers.
+    _add_nullable_json(engine, "submissions", "benign_explanations_checked")
+    _add_nullable_text(engine, "submissions", "disproval_note")
     _ensure_corpus_field_counts(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)

@@ -25,13 +25,20 @@ _CHECKS = {
     "regression_row",
     "ratio_ci",
     "sig_stars",
+    "effect_ci",
+    "arm_sum",
+    "pooled_effect",
+    "diagnostic",
+    "f1",
+    "segmentation",
     "code_consistency",
     "not_applicable",
     "none",
 }
 _INCOMPLETE = (
     "The extraction is incomplete. Send the grim, grimmer, pvalue, rng_match, "
-    "pct_count, flow_count, regression_row, ratio_ci, sig_stars, or reference "
+    "pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci, "
+    "arm_sum, pooled_effect, diagnostic, f1, segmentation, or reference "
     "fields from join.txt, or {\"check\":\"not_applicable\",\"reason\":\"...\"} "
     "when the snippet has nothing those checks can recompute."
 )
@@ -95,6 +102,30 @@ def run_check(
         return ratio_result(extraction, quote=quote)
     if kind == "sig_stars":
         return stars_result(extraction)
+    if kind == "effect_ci":
+        from publicpapers.checks.arithmetic import effect_result
+
+        return effect_result(extraction)
+    if kind == "arm_sum":
+        from publicpapers.checks.arithmetic import arm_result
+
+        return arm_result(extraction)
+    if kind == "pooled_effect":
+        from publicpapers.checks.arithmetic import pooled_result
+
+        return pooled_result(extraction)
+    if kind == "diagnostic":
+        from publicpapers.checks.arithmetic import diagnostic_result
+
+        return diagnostic_result(extraction)
+    if kind == "f1":
+        from publicpapers.checks.arithmetic import f1_result
+
+        return f1_result(extraction)
+    if kind == "segmentation":
+        from publicpapers.checks.arithmetic import segmentation_result
+
+        return segmentation_result(extraction)
     if kind == "code_consistency":
         from publicpapers.checks.code_links import evaluate_code_claim
 

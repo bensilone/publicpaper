@@ -70,6 +70,30 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         return normalize_ratio(data, item_kind)
     if kind == "sig_stars":
         return normalize_stars(data, item_kind)
+    if kind == "effect_ci":
+        from publicpapers.checks.arithmetic import normalize_effect
+
+        return normalize_effect(data, item_kind)
+    if kind == "arm_sum":
+        from publicpapers.checks.arithmetic import normalize_arm
+
+        return normalize_arm(data, item_kind)
+    if kind == "pooled_effect":
+        from publicpapers.checks.arithmetic import normalize_pooled
+
+        return normalize_pooled(data, item_kind)
+    if kind == "diagnostic":
+        from publicpapers.checks.arithmetic import normalize_diagnostic
+
+        return normalize_diagnostic(data, item_kind)
+    if kind == "f1":
+        from publicpapers.checks.arithmetic import normalize_f1
+
+        return normalize_f1(data, item_kind)
+    if kind == "segmentation":
+        from publicpapers.checks.arithmetic import normalize_segmentation
+
+        return normalize_segmentation(data, item_kind)
     if kind == "reference":
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():

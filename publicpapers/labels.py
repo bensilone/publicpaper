@@ -21,6 +21,17 @@ CHALLENGE = "challenge"
 EXTENSION = "extension"
 REPRODUCED = "reproduced"
 FAILED_TO_REPRODUCE = "failed_to_reproduce"
+EFFECT_OUTSIDE_CI = "effect_outside_ci"
+REVERSED_CI = "reversed_ci"
+ARM_SUM_MISMATCH = "arm_sum_mismatch"
+POOLED_OUTSIDE_SUBGROUPS = "pooled_outside_subgroups"
+CONFUSION_INFEASIBLE = "confusion_infeasible"
+ACCURACY_OUTSIDE_BOUNDS = "accuracy_outside_bounds"
+LR_MISMATCH = "lr_mismatch"
+YOUDEN_MISMATCH = "youden_mismatch"
+DIAGNOSTIC_MISMATCH = "diagnostic_mismatch"
+F1_EXCEEDS_HARMONIC_BOUND = "f1_exceeds_harmonic_bound"
+IOU_EXCEEDS_DICE = "iou_exceeds_dice"
 
 LABEL_TEXT = {
     CONSISTENT: "Consistent",
@@ -43,6 +54,17 @@ LABEL_TEXT = {
     EXTENSION: "Extension",
     REPRODUCED: "Reproduced",
     FAILED_TO_REPRODUCE: "Not reproduced",
+    EFFECT_OUTSIDE_CI: "Estimate outside its interval",
+    REVERSED_CI: "Interval bounds reversed",
+    ARM_SUM_MISMATCH: "Group counts do not sum to the total",
+    POOLED_OUTSIDE_SUBGROUPS: "Pooled estimate outside its subgroups",
+    CONFUSION_INFEASIBLE: "Confusion matrix is infeasible",
+    ACCURACY_OUTSIDE_BOUNDS: "Accuracy outside sensitivity and specificity",
+    LR_MISMATCH: "Likelihood ratio mismatch",
+    YOUDEN_MISMATCH: "Youden index mismatch",
+    DIAGNOSTIC_MISMATCH: "Diagnostic rate mismatch",
+    F1_EXCEEDS_HARMONIC_BOUND: "F1 does not match precision and recall",
+    IOU_EXCEEDS_DICE: "IoU does not match Dice",
 }
 
 LABEL_DETAIL = {
@@ -78,6 +100,29 @@ LABEL_DETAIL = {
         "No statement that these values were simulated was found."
     ),
     NO_MATCH: "The values do not match a searched seeded generator within printed precision.",
+    EFFECT_OUTSIDE_CI: (
+        "The printed estimate lies outside its printed interval, after allowing for rounding."
+    ),
+    REVERSED_CI: "The printed lower interval bound is above the printed upper bound.",
+    ARM_SUM_MISMATCH: "The printed group counts do not add up to the printed total.",
+    POOLED_OUTSIDE_SUBGROUPS: (
+        "The printed pooled estimate lies outside the range of its subgroup estimates."
+    ),
+    CONFUSION_INFEASIBLE: "The printed counts cannot form the stated confusion matrix.",
+    ACCURACY_OUTSIDE_BOUNDS: (
+        "The printed accuracy lies outside the range of the printed sensitivity and specificity."
+    ),
+    LR_MISMATCH: (
+        "The printed likelihood ratio does not match the printed sensitivity and specificity."
+    ),
+    YOUDEN_MISMATCH: (
+        "The printed Youden index does not match the printed sensitivity and specificity."
+    ),
+    DIAGNOSTIC_MISMATCH: "A printed diagnostic rate does not match the printed counts.",
+    F1_EXCEEDS_HARMONIC_BOUND: (
+        "The printed F1 does not match the harmonic mean of the printed precision and recall."
+    ),
+    IOU_EXCEEDS_DICE: "The printed IoU does not match the printed Dice coefficient.",
 }
 
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
@@ -97,6 +142,17 @@ STATISTIC_LABELS = frozenset(
         RNG_MATCH_DISCLOSED,
         RNG_MATCH_UNDISCLOSED,
         NO_MATCH,
+        EFFECT_OUTSIDE_CI,
+        REVERSED_CI,
+        ARM_SUM_MISMATCH,
+        POOLED_OUTSIDE_SUBGROUPS,
+        CONFUSION_INFEASIBLE,
+        ACCURACY_OUTSIDE_BOUNDS,
+        LR_MISMATCH,
+        YOUDEN_MISMATCH,
+        DIAGNOSTIC_MISMATCH,
+        F1_EXCEEDS_HARMONIC_BOUND,
+        IOU_EXCEEDS_DICE,
     }
 )
 REFERENCE_LABELS = frozenset(
@@ -146,6 +202,17 @@ FLAG_LABELS = frozenset(
         RETRACTED_CITATION,
         RNG_MATCH_UNDISCLOSED,
         INCONSISTENT,
+        EFFECT_OUTSIDE_CI,
+        REVERSED_CI,
+        ARM_SUM_MISMATCH,
+        POOLED_OUTSIDE_SUBGROUPS,
+        CONFUSION_INFEASIBLE,
+        ACCURACY_OUTSIDE_BOUNDS,
+        LR_MISMATCH,
+        YOUDEN_MISMATCH,
+        DIAGNOSTIC_MISMATCH,
+        F1_EXCEEDS_HARMONIC_BOUND,
+        IOU_EXCEEDS_DICE,
     }
 )
 CLEAN_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH})

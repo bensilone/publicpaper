@@ -99,6 +99,12 @@ FINDING_KINDS = (
     ("regression_row", "Regression row"),
     ("ratio_ci", "Ratio interval"),
     ("sig_stars", "Significance markers"),
+    ("effect_ci", "Effect interval"),
+    ("arm_sum", "Group totals"),
+    ("pooled_effect", "Pooled estimate"),
+    ("diagnostic", "Diagnostic counts"),
+    ("f1", "F1"),
+    ("segmentation", "Overlap"),
     ("code_consistency", "Code"),
 )
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
@@ -180,6 +186,27 @@ _PUBLIC_EVIDENCE = {
     "explanation",
     "permalink",
     "pinned_version",
+    "parts",
+    "subgroups",
+    "pooled",
+    "tp",
+    "fp",
+    "tn",
+    "fn",
+    "sens",
+    "spec",
+    "ppv",
+    "npv",
+    "lr_pos",
+    "lr_neg",
+    "youden",
+    "prevalence",
+    "accuracy",
+    "precision",
+    "recall",
+    "f1",
+    "iou",
+    "dice",
 }
 
 
@@ -1786,6 +1813,12 @@ def _evaluate_rows(
             "regression_row",
             "ratio_ci",
             "sig_stars",
+            "effect_ci",
+            "arm_sum",
+            "pooled_effect",
+            "diagnostic",
+            "f1",
+            "segmentation",
         }:
             needs_record = False
         work = None
@@ -2613,7 +2646,19 @@ def _submission_still_valid(submission: Submission, item: Item) -> str | None:
             kind = infer_check(extraction, item.kind)
             if kind == "pvalue":
                 pvalue_result(extraction)
-            elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+            elif kind in {
+                "pct_count",
+                "flow_count",
+                "regression_row",
+                "ratio_ci",
+                "sig_stars",
+                "effect_ci",
+                "arm_sum",
+                "pooled_effect",
+                "diagnostic",
+                "f1",
+                "segmentation",
+            }:
                 run_check(extraction, item_kind=item.kind, quote=submission.quote)
     except ExtractionError as exc:
         return exc.code
@@ -3489,7 +3534,19 @@ def recomputed_text(evidence: dict | None) -> str:
         if isinstance(summary, str) and summary.strip():
             return summary.strip()
         return "Recomputed seeded-generator match from the printed values."
-    if check in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+    if check in {
+        "pct_count",
+        "flow_count",
+        "regression_row",
+        "ratio_ci",
+        "sig_stars",
+        "effect_ci",
+        "arm_sum",
+        "pooled_effect",
+        "diagnostic",
+        "f1",
+        "segmentation",
+    }:
         summary = evidence.get("summary")
         if isinstance(summary, str) and summary.strip():
             return summary.strip()

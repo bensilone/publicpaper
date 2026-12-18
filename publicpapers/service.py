@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import secrets
@@ -75,6 +76,11 @@ _ID_TOKEN = re.compile(r"^[0-9a-f-]{1,36}$")
 _stats_lock = threading.Lock()
 _stats_cached_at: datetime | None = None
 _stats_cached: dict | None = None
+# Field totals change slowly. The homepage cache is short; this one stays
+# longer so a backfill does not regroup the corpus on every refresh.
+_FIELD_CACHE_SECONDS = 600
+_field_cached_at: datetime | None = None
+_field_cached: tuple[list[dict], list[dict]] | None = None
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
@@ -2987,10 +2993,12 @@ def release_reopened_items(session: Session, storage: Storage, settings: Setting
 
 def invalidate_public_stats() -> None:
     """Drop the cached counts so the next read includes a submission just stored."""
-    global _stats_cached_at, _stats_cached
+    global _stats_cached_at, _stats_cached, _field_cached_at, _field_cached
     with _stats_lock:
         _stats_cached = None
         _stats_cached_at = None
+        _field_cached = None
+        _field_cached_at = None
 
 
 def public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
@@ -3001,7 +3009,7 @@ def public_stats(session: Session, *, now: datetime | None = None, cache_seconds
                 age = (utcnow() - _stats_cached_at).total_seconds()
                 if age < cache_seconds:
                     return dict(_stats_cached)
-    payload = _public_stats(session, now=now)
+    payload = _public_stats(session, now=now, cache_seconds=cache_seconds)
     if cache_seconds > 0:
         with _stats_lock:
             _stats_cached = dict(payload)
@@ -3009,7 +3017,7 @@ def public_stats(session: Session, *, now: datetime | None = None, cache_seconds
     return payload
 
 
-def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
+def _public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
     """Counts only. Confirmed findings are those on papers that are already public.
 
     An item is checked once it has any submission. The label does not matter:
@@ -3046,6 +3054,7 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
     )
     papers_unchecked = papers - papers_confirmed - papers_in_progress
     papers_indexed = _papers_indexed(session)
+    fields_indexed, fields_opened = _field_breakdowns(session, cache_seconds=cache_seconds)
     public_touch = (
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
@@ -3129,8 +3138,123 @@ def _public_stats(session: Session, *, now: datetime | None = None) -> dict:
         "contributors": contributors,
         "findings_consistent": findings_consistent,
         "findings_flagged": findings_flagged,
+        "fields_indexed": fields_indexed,
+        "fields_opened": fields_opened,
         "recent_confirmed": recent,
     }
+
+
+def arrange_field_counts(pairs: list[tuple[str, int]], labels: dict[str, str] | None = None) -> list[dict]:
+    """Largest fields first. Unknown values join Other, which is always last.
+
+    At most ten slices. A longer tail is folded into Other. An empty set is
+    an empty list, so a fresh database does not divide by zero.
+    """
+    names = labels if labels is not None else FIELD_LABELS
+    known = set(names)
+    buckets: dict[str, int] = {}
+    for field, count in pairs:
+        key = field if field in known else "other"
+        if not key:
+            key = "other"
+        buckets[key] = buckets.get(key, 0) + int(count or 0)
+    named = sorted(
+        ((key, count) for key, count in buckets.items() if key != "other" and count > 0),
+        key=lambda row: (-row[1], names.get(row[0], row[0])),
+    )
+    other = buckets.get("other", 0)
+    if len(named) > 9:
+        other += sum(count for _, count in named[9:])
+        named = named[:9]
+    ordered = list(named)
+    if other > 0:
+        ordered.append(("other", other))
+    total = sum(count for _, count in ordered)
+    if total <= 0:
+        return []
+    slices = []
+    for key, count in ordered:
+        share = count / total
+        slices.append(
+            {
+                "field": key,
+                "label": names.get(key, "Other"),
+                "count": count,
+                "share": round(share, 4),
+                "percent": _field_percent(share),
+            }
+        )
+    return slices
+
+
+def _field_percent(share: float) -> str:
+    rounded = round(share * 100, 1)
+    if rounded == int(rounded):
+        return f"{int(rounded)}%"
+    return f"{rounded:.1f}%"
+
+
+def pie_wedges(slices: list[dict]) -> list[dict]:
+    """Filled pie wedges. One slice is a disk. An empty list stays empty."""
+    if not slices:
+        return []
+    cx, cy, radius = 100.0, 100.0, 92.0
+    if len(slices) == 1:
+        only = dict(slices[0])
+        only["path"] = (
+            f"M {cx - radius:.2f} {cy:.2f} "
+            f"A {radius:.2f} {radius:.2f} 0 1 1 {cx + radius:.2f} {cy:.2f} "
+            f"A {radius:.2f} {radius:.2f} 0 1 1 {cx - radius:.2f} {cy:.2f} Z"
+        )
+        return [only]
+    angle = -math.pi / 2
+    total = sum(int(item["count"]) for item in slices) or 1
+    wedges = []
+    for item in slices:
+        sweep = int(item["count"]) / total * 2 * math.pi
+        start_x = cx + radius * math.cos(angle)
+        start_y = cy + radius * math.sin(angle)
+        angle += sweep
+        end_x = cx + radius * math.cos(angle)
+        end_y = cy + radius * math.sin(angle)
+        large = 1 if sweep > math.pi else 0
+        wedge = dict(item)
+        wedge["path"] = (
+            f"M {cx:.2f} {cy:.2f} L {start_x:.2f} {start_y:.2f} "
+            f"A {radius:.2f} {radius:.2f} 0 {large} 1 {end_x:.2f} {end_y:.2f} Z"
+        )
+        wedges.append(wedge)
+    return wedges
+
+
+def _field_breakdowns(session: Session, *, cache_seconds: int) -> tuple[list[dict], list[dict]]:
+    """Indexed corpus and opened studies, grouped by field.
+
+    Production keeps the groups for ten minutes. A caller that disables the
+    stats cache, including the test suite, reads the tables directly.
+    """
+    global _field_cached_at, _field_cached
+    if cache_seconds > 0:
+        with _stats_lock:
+            if _field_cached is not None and _field_cached_at is not None:
+                age = (utcnow() - _field_cached_at).total_seconds()
+                if age < _FIELD_CACHE_SECONDS:
+                    return _field_cached
+    indexed = arrange_field_counts(_field_pairs(session, CorpusPaper.field))
+    opened = arrange_field_counts(
+        _field_pairs(session, Paper.field, *_public_paper_filter())
+    )
+    payload = (indexed, opened)
+    if cache_seconds > 0:
+        with _stats_lock:
+            _field_cached = payload
+            _field_cached_at = utcnow()
+    return payload
+
+
+def _field_pairs(session: Session, column, *filters) -> list[tuple[str, int]]:
+    rows = session.execute(select(column, func.count()).where(*filters).group_by(column)).all()
+    return [(str(field or "other"), int(count or 0)) for field, count in rows]
 
 
 def _papers_indexed(session: Session) -> int:

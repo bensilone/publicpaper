@@ -342,6 +342,19 @@ class CorpusPaper(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class CorpusFieldCount(Base):
+    """How many indexed studies are in each field. A handful of rows, not a scan.
+
+    The web process only reads this table. ``corpus refresh-field-counts`` fills
+    it. Corpus inserts and field changes adjust it after that fill.
+    """
+
+    __tablename__ = "corpus_field_counts"
+
+    field: Mapped[str] = mapped_column(Text, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class CorpusCheckpoint(Base):
     """Resume cursor for one source and one mode (backfill or sync)."""
 

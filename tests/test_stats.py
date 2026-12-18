@@ -185,6 +185,62 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "max-width: none" in note
 
 
+def test_stats_refresh_does_not_stampede(monkeypatch):
+    import threading
+
+    from publicpapers.service import invalidate_public_stats, public_stats
+
+    invalidate_public_stats()
+    calls = {"n": 0}
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(session, now=None, cache_seconds=0):
+        calls["n"] += 1
+        started.set()
+        assert release.wait(3)
+        return {
+            "papers_indexed": 7,
+            "papers": 0,
+            "papers_unchecked": 0,
+            "papers_in_progress": 0,
+            "papers_confirmed": 0,
+            "items_checked": 0,
+            "touches": 0,
+            "touches_24h": 0,
+            "contributors": 0,
+            "findings_consistent": 0,
+            "findings_flagged": 0,
+            "fields_indexed": [],
+            "fields_opened": [],
+            "checks_by_model": [],
+            "recent_confirmed": [],
+        }
+
+    monkeypatch.setattr("publicpapers.service._public_stats", slow)
+    errors: list[BaseException] = []
+    results: list[dict] = []
+
+    def run():
+        try:
+            results.append(public_stats(None, cache_seconds=30))
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=run)
+    first.start()
+    assert started.wait(2)
+    second = threading.Thread(target=run)
+    second.start()
+    release.set()
+    first.join(3)
+    second.join(3)
+    assert errors == []
+    assert calls["n"] == 1
+    assert [row["papers_indexed"] for row in results] == [7, 7]
+    invalidate_public_stats()
+
+
 def test_field_counts_sort_largest_first_and_keep_other_last():
     from publicpapers.service import arrange_field_counts, pie_wedges
 
@@ -209,6 +265,7 @@ def test_homepage_pie_is_empty_without_studies(client):
     assert page.status_code == 200
     assert "Studies by field" in page.text
     assert page.text.count("No studies in this set yet.") == 2
+    assert 'id="fields-opened" checked' in page.text
     assert 'class="pie"' not in page.text
     body = client.get("/api/stats").json()
     assert body["fields_indexed"] == []
@@ -255,12 +312,39 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
         session.commit()
     finally:
         session.close()
+    before = client.get("/api/stats").json()
+    assert before["fields_indexed"] == []
+    opened_first = client.get("/")
+    assert 'id="fields-opened" checked' in opened_first.text
+    session = client.app.state.Session()
+    try:
+        from publicpapers.corpus.fieldcounts import refresh_corpus_field_counts
+
+        refresh_corpus_field_counts(session)
+        session.commit()
+    finally:
+        session.close()
     body = client.get("/api/stats").json()
     assert [row["field"] for row in body["fields_indexed"]] == ["biology", "medicine", "other"]
     assert body["fields_indexed"][0]["count"] == 3
     assert body["fields_indexed"][0]["percent"] == "50%"
     assert body["fields_indexed"][-1]["count"] == 1
     assert [row["field"] for row in body["fields_opened"]] == ["chemistry"]
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        from publicpapers.models import CorpusPaper
+
+        row = session.scalar(select(CorpusPaper).where(CorpusPaper.field == "biology"))
+        row.field = "chemistry"
+        session.commit()
+    finally:
+        session.close()
+    moved = client.get("/api/stats").json()
+    counts = {item["field"]: item["count"] for item in moved["fields_indexed"]}
+    assert counts["biology"] == 2
+    assert counts["chemistry"] == 1
     page = client.get("/")
     assert 'class="pie"' in page.text
     assert "pie-biology" in page.text
@@ -269,6 +353,7 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
     assert 'M 100.00 100.00 L' in page.text
     assert "Indexed" in page.text
     assert "Opened for checking" in page.text
+    assert 'id="fields-indexed" checked' in page.text
     assert "fraud" not in page.text.casefold()
     assert "prize" not in page.text.casefold()
 

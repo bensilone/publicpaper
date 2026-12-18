@@ -43,6 +43,9 @@ def make_session_factory(engine) -> sessionmaker[Session]:
 def init_db(engine, *, corpus_indexes: bool = True) -> None:
     Base.metadata.create_all(engine)
     upgrade_schema(engine, corpus_indexes=corpus_indexes)
+    from publicpapers.corpus.fieldcounts import register_corpus_field_counts
+
+    register_corpus_field_counts()
     session = make_session_factory(engine)()
     try:
         from publicpapers.ledger import backfill_confirmed_checks
@@ -159,6 +162,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
     _ensure_site_report(engine)
+    _ensure_corpus_field_counts(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -634,6 +638,21 @@ def _add_nullable_text(engine, table: str, column: str) -> None:
                 time.sleep(0.2 * (attempt + 1))
         return
     _add_column(engine, table, column, "TEXT", "TEXT")
+
+
+def _ensure_corpus_field_counts(engine) -> None:
+    """Create the tiny field summary. This does not read corpus_papers."""
+    if "corpus_field_counts" in set(inspect(engine).get_table_names()):
+        return
+    _run_ddl(
+        engine,
+        """
+        CREATE TABLE IF NOT EXISTS corpus_field_counts (
+            field TEXT NOT NULL PRIMARY KEY,
+            count INTEGER NOT NULL
+        )
+        """,
+    )
 
 
 def _ensure_site_report(engine) -> None:

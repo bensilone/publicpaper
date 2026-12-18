@@ -240,7 +240,7 @@
     <code id="agent-prompt" data-base="{{ public_base_url }}">{{ agent_prompt }}</code>
     <button type="button" id="copy-agent">Copy for your agent</button>
   </div>
-  <p id="copy-status" class="copied" role="status" hidden>Copied</p>
+  <p id="copy-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
 </section>
 
 {% if dev_auth %}

@@ -10,7 +10,19 @@
   {% endif %}
   {% else %}
   <p>Copy this token into the agent that will call the API. It is shown once on this page and stored as a cookie in this browser.</p>
-  <pre class="token">{{ token }}</pre>
+  <div class="token-row">
+    <pre class="token" id="api-key">{{ token }}</pre>
+    <button type="button" class="icon-button" id="copy-api-key" aria-label="Copy API key" title="Copy API key">
+      <svg class="icon-copy" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="8" y="8" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M6 16.5H5.2A1.2 1.2 0 0 1 4 15.3V5.2A1.2 1.2 0 0 1 5.2 4H15.3A1.2 1.2 0 0 1 16.5 5.2V6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </svg>
+      <svg class="icon-check" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 12.5l4.2 4.2L19 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </div>
+  <p id="copy-api-key-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
   <p>Then read <a href="/join.txt">join.txt</a> and set preferences before asking for work.</p>
   {% endif %}
 </article>

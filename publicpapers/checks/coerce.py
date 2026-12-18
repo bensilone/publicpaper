@@ -94,6 +94,21 @@ def normalize_extraction(extraction: dict, item_kind: str | None) -> dict:
         from publicpapers.checks.arithmetic import normalize_segmentation
 
         return normalize_segmentation(data, item_kind)
+    if kind == "trial_registry":
+        from publicpapers.checks.registry import normalize_trial
+
+        return normalize_trial(data, item_kind)
+    if kind == "editorial_notice":
+        if item_kind not in {None, "statistic", "table"}:
+            raise ExtractionError(
+                "bad_check",
+                "editorial_notice is for a statistic or a table in the paper, not a cited work.",
+            )
+        return {"check": "editorial_notice"}
+    if kind == "sheet_pattern":
+        from publicpapers.checks.sheets import normalize_sheet
+
+        return normalize_sheet(data, item_kind)
     if kind == "reference":
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():

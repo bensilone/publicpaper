@@ -12,18 +12,38 @@
   <p>This paper is in the corpus. It has no confirmed findings.</p>
   {% if result.year %}<p class="muted">{{ result.year }}</p>{% endif %}
   <p class="muted">Snapshot <span class="mono">{{ result.content_hash }}</span></p>
+  {% if result.notices %}
+  <section class="notices">
+    <h2>Publisher notices</h2>
+    <ul>
+      {% for notice in result.notices %}
+      <li>{{ notice.summary }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
   {% elif result.status == "confirmed" %}
   <p class="chip chip-consistent">Confirmed</p>
   {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
   <p class="muted">{{ result.year }} · <span class="chip field-tag field-{{ result.field }}">{{ result.field }}</span> · snapshot <span class="mono">{{ result.content_hash }}</span></p>
   <p><a href="https://doi.org/{{ result.doi }}">doi.org</a></p>
+  {% if result.notices %}
+  <section class="notices">
+    <h2>Publisher notices</h2>
+    <ul>
+      {% for notice in result.notices %}
+      <li>{{ notice.summary }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
   {% for finding in result.findings %}
   <section class="finding">
     {% if finding.label == "not_applicable" %}
     <p class="chip chip-na">{{ finding.label_text }}</p>
     {% elif is_flag(finding.label) %}
     <p class="chip chip-flagged">Flagged for review</p>
-    {% if finding.label != "rng_match_undisclosed" %}
+    {% if finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
     <p class="chip-note">Inconsistent with printed values</p>
     {% endif %}
     {% elif finding.label == "no_match" %}

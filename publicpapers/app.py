@@ -277,6 +277,18 @@ def create_app(settings: Settings) -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
+    def _refresh_paper_notices(session, doi: str) -> None:
+        if not settings.lookup_notices or not doi or not doi.strip():
+            return
+        from publicpapers.checks.references import norm_doi
+        from publicpapers.models import Paper
+        from publicpapers.notices import ensure_paper_notices
+        from sqlalchemy import select
+
+        paper = session.scalar(select(Paper).where(Paper.doi == norm_doi(doi)))
+        if paper is not None:
+            ensure_paper_notices(session, paper, app.state.http)
+
     def db_session():
         session: Session = app.state.Session()
         try:
@@ -641,6 +653,7 @@ def create_app(settings: Settings) -> FastAPI:
     def lookup(request: Request, doi: str = "", session: Session = Depends(db_session)):
         if not doi.strip():
             return templates.TemplateResponse(request, "lookup.html", {"result": None})
+        _refresh_paper_notices(session, doi)
         try:
             result = public_paper(session, doi)
         except ApiError as exc:
@@ -844,7 +857,12 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = Depends(db_session),
     ):
         del contributor
-        return item_lookup(session, item_id)
+        return item_lookup(
+            session,
+            item_id,
+            client=app.state.http,
+            refresh_notices=settings.lookup_notices,
+        )
 
     @app.post("/api/items/{item_id}/metadata-suggestions")
     def api_metadata_suggestion(
@@ -939,7 +957,14 @@ def create_app(settings: Settings) -> FastAPI:
                 ) from exc
         lease, item = assign_item(session, contributor, settings)
         paper = session.get(Paper, item.paper_id)
-        payload = assignment_payload(lease, item, paper)
+        if settings.lookup_notices and paper is not None:
+            from publicpapers.notices import ensure_paper_notices
+
+            ensure_paper_notices(session, paper, app.state.http)
+        from publicpapers.notices import stored_notices
+
+        notices = stored_notices(session, paper.id) if paper is not None else []
+        payload = assignment_payload(lease, item, paper, notices)
         from publicpapers.suggestions import assignment_metadata
 
         metadata = assignment_metadata(session, item)
@@ -1075,6 +1100,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "bad_doi",
                 "Pass a DOI such as 10.1000/example, or omit doi to list confirmed papers.",
             )
+        _refresh_paper_notices(session, doi)
         return public_paper(session, doi)
 
     @app.get("/api/leaderboard")
@@ -1089,7 +1115,10 @@ def evidence_rows(evidence: dict) -> list[tuple[str, str]]:
     rows = []
     for key, value in evidence.items():
         if isinstance(value, list):
-            shown = ", ".join(str(item) for item in value)
+            if value and isinstance(value[0], dict):
+                shown = "; ".join(str(item.get("summary") or item) for item in value)
+            else:
+                shown = ", ".join(str(item) for item in value)
         else:
             shown = str(value)
         rows.append((key.replace("_", " "), shown))

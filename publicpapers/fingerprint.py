@@ -82,6 +82,9 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
         "diagnostic",
         "f1",
         "segmentation",
+        "trial_registry",
+        "editorial_notice",
+        "sheet_pattern",
     }:
         payload = _canonical_recompute(kind, extraction)
     elif kind in {"question_extraction", "discovery", "reproduction"}:
@@ -238,6 +241,19 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         for field in ("iou", "dice"):
             if extraction.get(field) not in (None, ""):
                 payload[field] = _num(extraction.get(field), field)
+    elif kind == "trial_registry":
+        payload["nct_id"] = str(extraction.get("nct_id") or "").upper()
+        for field in ("enrollment", "arm_count", "primary_outcome_count"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+        if extraction.get("enrollment_type"):
+            payload["enrollment_type"] = str(extraction.get("enrollment_type"))
+    elif kind == "editorial_notice":
+        pass
+    elif kind == "sheet_pattern":
+        payload["file_url"] = str(extraction.get("file_url") or "").strip()
+        if extraction.get("columns"):
+            payload["columns"] = [str(name).casefold() for name in extraction.get("columns") or []]
     else:
         payload["stars"] = str(extraction.get("stars") or "")
         legend = extraction.get("legend") or []

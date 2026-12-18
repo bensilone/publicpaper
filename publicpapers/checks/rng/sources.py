@@ -83,6 +83,35 @@ def _require_public(url: str) -> None:
             raise ExtractionError("bad_file_url", "file_url must be a public https URL.")
 
 
+def tables_from_payload(payload: bytes) -> list[list[list[str]]]:
+    """CSV, TSV, or XLSX tables. An unreadable file is an empty list."""
+    body = _gunzip(payload)
+    if body[:2] == b"PK":
+        return _xlsx_tables(body)
+    text = _text(body)
+    rows = _split_table(text)
+    return [rows] if rows else []
+
+
+def _xlsx_tables(payload: bytes) -> list[list[list[str]]]:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(payload))
+    except zipfile.BadZipFile:
+        return []
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in archive.namelist():
+        root = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
+        for item in root.findall("m:si", _NS):
+            shared.append("".join(node.text or "" for node in item.iterfind(".//m:t", _NS)))
+    tables: list[list[list[str]]] = []
+    sheets = [name for name in archive.namelist() if name.startswith("xl/worksheets/sheet")]
+    for name in sheets:
+        rows = _xlsx_rows(ElementTree.fromstring(archive.read(name)), shared)
+        if rows:
+            tables.append(rows)
+    return tables
+
+
 def values_in_payload(payload: bytes, column: str, values: list[str]) -> bool:
     """True when ``values`` are a contiguous column, or a float run, in ``payload``."""
     body = _gunzip(payload)

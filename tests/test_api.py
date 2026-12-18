@@ -575,7 +575,15 @@ def test_assignment_is_random_within_preferences_and_hides_answers(client):
     assert assigned.status_code == 200, assigned.text
     body = assigned.json()
     assert set(body) == {"lease_id", "expires_at", "item"}
-    assert set(body["item"]) == {"id", "kind", "field", "citing_paper_year", "text"}
+    assert set(body["item"]) == {
+        "id",
+        "kind",
+        "field",
+        "citing_paper_year",
+        "text",
+        "nct_ids",
+        "notices",
+    }
     assert body["item"]["citing_paper_year"] == 2019
     assert body["item"]["field"] == "biology"
     assert body["item"]["text"] == MEAN_OK

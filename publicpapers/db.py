@@ -162,6 +162,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _backfill_submission_touches(engine)
     _widen_item_kind(engine)
     _ensure_site_report(engine)
+    _ensure_paper_notices(engine)
+    _add_column(engine, "papers", "notices_checked_at", "TIMESTAMPTZ", "DATETIME")
     _ensure_corpus_field_counts(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
@@ -638,6 +640,36 @@ def _add_nullable_text(engine, table: str, column: str) -> None:
                 time.sleep(0.2 * (attempt + 1))
         return
     _add_column(engine, table, column, "TEXT", "TEXT")
+
+
+def _ensure_paper_notices(engine) -> None:
+    """Create paper_notices when this revision is the first to need it.
+
+    create_all already builds the table on a new database. This statement is
+    the path for a database that booted before the table existed. It does not
+    read corpus_papers.
+    """
+    if "paper_notices" in set(inspect(engine).get_table_names()):
+        return
+    if engine.dialect.name == "postgresql":
+        detected = "TIMESTAMPTZ NOT NULL"
+    else:
+        detected = "DATETIME NOT NULL"
+    _run_ddl(
+        engine,
+        f"""
+        CREATE TABLE IF NOT EXISTS paper_notices (
+            id VARCHAR(36) NOT NULL PRIMARY KEY,
+            paper_id VARCHAR(36) NOT NULL REFERENCES papers (id),
+            kind VARCHAR(32) NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            notice_doi VARCHAR(255) NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            detected_at {detected},
+            CONSTRAINT uq_paper_notice UNIQUE (paper_id, kind, source, notice_doi)
+        )
+        """,
+    )
 
 
 def _ensure_corpus_field_counts(engine) -> None:

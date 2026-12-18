@@ -94,6 +94,28 @@ class Paper(Base):
     field_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # A retraction flag only. It is not a finding and it is not a verdict.
     retracted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # Set after a publisher-notice lookup answers. Null means it has not been tried.
+    notices_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PaperNotice(Base):
+    """A publisher correction, erratum, expression of concern, or retraction.
+
+    The row describes a public record. It does not change the paper's text.
+    """
+
+    __tablename__ = "paper_notices"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "kind", "source", "notice_doi", name="uq_paper_notice"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))
+    notice_doi: Mapped[str] = mapped_column(String(255), default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class Item(Base):

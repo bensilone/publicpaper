@@ -31,6 +31,9 @@ _CHECKS = {
     "diagnostic",
     "f1",
     "segmentation",
+    "trial_registry",
+    "editorial_notice",
+    "sheet_pattern",
     "code_consistency",
     "not_applicable",
     "none",
@@ -38,7 +41,8 @@ _CHECKS = {
 _INCOMPLETE = (
     "The extraction is incomplete. Send the grim, grimmer, pvalue, rng_match, "
     "pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci, "
-    "arm_sum, pooled_effect, diagnostic, f1, segmentation, or reference "
+    "arm_sum, pooled_effect, diagnostic, f1, segmentation, trial_registry, "
+    "editorial_notice, sheet_pattern, or reference "
     "fields from join.txt, or {\"check\":\"not_applicable\",\"reason\":\"...\"} "
     "when the snippet has nothing those checks can recompute."
 )
@@ -71,6 +75,8 @@ def run_check(
     work: ResolvedWork | None = None,
     quote: str | None = None,
     item_text: str | None = None,
+    client=None,
+    paper_doi: str | None = None,
 ) -> tuple[str, dict]:
     if not isinstance(extraction, dict):
         raise ExtractionError("incomplete", _INCOMPLETE)
@@ -126,6 +132,18 @@ def run_check(
         from publicpapers.checks.arithmetic import segmentation_result
 
         return segmentation_result(extraction)
+    if kind == "trial_registry":
+        from publicpapers.checks.registry import trial_outcome
+
+        return trial_outcome(extraction, client)
+    if kind == "editorial_notice":
+        from publicpapers.notices import notice_outcome
+
+        return notice_outcome(paper_doi, client)
+    if kind == "sheet_pattern":
+        from publicpapers.checks.sheets import sheet_result
+
+        return sheet_result(extraction)
     if kind == "code_consistency":
         from publicpapers.checks.code_links import evaluate_code_claim
 

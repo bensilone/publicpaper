@@ -84,8 +84,8 @@
     <h2>Studies by field</h2>
   </div>
   <div class="field-switch">
-    <input class="field-radio" type="radio" name="field-view" id="fields-indexed" checked>
-    <input class="field-radio" type="radio" name="field-view" id="fields-opened">
+    <input class="field-radio" type="radio" name="field-view" id="fields-indexed"{% if fields_indexed %} checked{% endif %}>
+    <input class="field-radio" type="radio" name="field-view" id="fields-opened"{% if not fields_indexed %} checked{% endif %}>
     <div class="field-tabs">
       <label for="fields-indexed">Indexed</label>
       <label for="fields-opened">Opened for checking</label>

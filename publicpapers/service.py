@@ -74,6 +74,8 @@ REOPEN_VOID_REASON = "item reopened for full resubmission"
 RELEASED_LEASE_VOID_REASON = "submitted on released lease"
 _ID_TOKEN = re.compile(r"^[0-9a-f-]{1,36}$")
 _stats_lock = threading.Lock()
+_stats_cv = threading.Condition(_stats_lock)
+_stats_refreshing = False
 _stats_cached_at: datetime | None = None
 _stats_cached: dict | None = None
 # Field totals change slowly. The homepage cache is short; this one stays
@@ -2993,28 +2995,84 @@ def release_reopened_items(session: Session, storage: Storage, settings: Setting
 
 def invalidate_public_stats() -> None:
     """Drop the cached counts so the next read includes a submission just stored."""
-    global _stats_cached_at, _stats_cached, _field_cached_at, _field_cached
-    with _stats_lock:
+    global _stats_cached_at, _stats_cached, _stats_refreshing, _field_cached_at, _field_cached
+    with _stats_cv:
         _stats_cached = None
         _stats_cached_at = None
+        _stats_refreshing = False
         _field_cached = None
         _field_cached_at = None
+        _stats_cv.notify_all()
 
 
 def public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
-    global _stats_cached_at, _stats_cached
-    if cache_seconds > 0:
-        with _stats_lock:
-            if _stats_cached is not None and _stats_cached_at is not None:
-                age = (utcnow() - _stats_cached_at).total_seconds()
-                if age < cache_seconds:
-                    return dict(_stats_cached)
-    payload = _public_stats(session, now=now, cache_seconds=cache_seconds)
-    if cache_seconds > 0:
-        with _stats_lock:
-            _stats_cached = dict(payload)
-            _stats_cached_at = utcnow()
+    """Public counts. One refresh runs at a time.
+
+    A request that arrives while a refresh is in flight waits briefly and
+    then uses the cached payload. It does not start a second query.
+    """
+    global _stats_cached_at, _stats_cached, _stats_refreshing
+    if cache_seconds <= 0:
+        return _public_stats(session, now=now, cache_seconds=0)
+    with _stats_cv:
+        fresh = _cached_stats(cache_seconds)
+        if fresh is not None:
+            return fresh
+        if _stats_refreshing:
+            _stats_cv.wait(timeout=5)
+            cached = _cached_stats(cache_seconds) or _stale_stats()
+            if cached is not None:
+                return cached
+            return _blank_stats()
+        _stats_refreshing = True
+    try:
+        payload = _public_stats(session, now=now, cache_seconds=cache_seconds)
+    except Exception:
+        with _stats_cv:
+            _stats_refreshing = False
+            _stats_cv.notify_all()
+        raise
+    with _stats_cv:
+        _stats_cached = dict(payload)
+        _stats_cached_at = utcnow()
+        _stats_refreshing = False
+        _stats_cv.notify_all()
     return payload
+
+
+def _cached_stats(cache_seconds: int) -> dict | None:
+    if _stats_cached is None or _stats_cached_at is None:
+        return None
+    age = (utcnow() - _stats_cached_at).total_seconds()
+    if age < cache_seconds:
+        return dict(_stats_cached)
+    return None
+
+
+def _stale_stats() -> dict | None:
+    if _stats_cached is None:
+        return None
+    return dict(_stats_cached)
+
+
+def _blank_stats() -> dict:
+    return {
+        "papers_indexed": 0,
+        "papers": 0,
+        "papers_unchecked": 0,
+        "papers_in_progress": 0,
+        "papers_confirmed": 0,
+        "items_checked": 0,
+        "touches": 0,
+        "touches_24h": 0,
+        "contributors": 0,
+        "findings_consistent": 0,
+        "findings_flagged": 0,
+        "fields_indexed": [],
+        "fields_opened": [],
+        "checks_by_model": [],
+        "recent_confirmed": [],
+    }
 
 
 def _public_stats(session: Session, *, now: datetime | None = None, cache_seconds: int = 0) -> dict:
@@ -3321,7 +3379,9 @@ def _field_breakdowns(
                 age = (utcnow() - _field_cached_at).total_seconds()
                 if age < _FIELD_CACHE_SECONDS:
                     return _field_cached
-    indexed = arrange_field_counts(_field_pairs(session, CorpusPaper.field))
+    from publicpapers.corpus.fieldcounts import indexed_field_pairs
+
+    indexed = arrange_field_counts(indexed_field_pairs(session))
     opened = arrange_field_counts(
         _field_pairs(session, Paper.field, *_public_paper_filter())
     )

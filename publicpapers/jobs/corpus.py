@@ -47,7 +47,13 @@ def main(argv: list[str] | None = None) -> int:
     bucket = sub.add_parser("ensure-bucket")
     bucket.add_argument("--name", default=BUCKET)
     bucket.add_argument("--location", default="us-east1")
+    sub.add_parser(
+        "refresh-field-counts",
+        help="Recount corpus_papers into corpus_field_counts. Not a web request.",
+    )
     args = parser.parse_args(argv)
+    if args.cmd == "refresh-field-counts":
+        return _refresh_field_counts()
     if args.cmd == "ensure-bucket":
         ensure_corpus_bucket(args.name, args.location)
         return 0
@@ -98,6 +104,21 @@ def _reset(source: str, mode: str) -> int:
         print(f"cleared corpus checkpoint {source}/{mode}", flush=True)
     else:
         print(f"no corpus checkpoint for {source}/{mode}", flush=True)
+    return 0
+
+
+def _refresh_field_counts() -> int:
+    """One group of the corpus, outside the web server."""
+    from publicpapers.corpus.fieldcounts import refresh_corpus_field_counts
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine, corpus_indexes=False)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        total = refresh_corpus_field_counts(session)
+        session.commit()
+    print(f"corpus field counts studies={total}", flush=True)
     return 0
 
 

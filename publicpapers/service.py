@@ -1098,6 +1098,7 @@ def assignment_payload(
     item: Item,
     paper: Paper | None,
     notices: list | None = None,
+    session: Session | None = None,
 ) -> dict:
     """Data for the bot. No answer key, DOI, or title: the snippet is the document.
 
@@ -1111,7 +1112,11 @@ def assignment_payload(
     abstract = getattr(paper, "abstract_text", None) if paper is not None else None
     if abstract:
         scanned = f"{text}\n{abstract}"
-    return {
+    from publicpapers.benign import assignment_benign, prior_flag_label
+
+    prior = prior_flag_label(session, item.id) if session is not None else None
+    benign = assignment_benign(item.kind, prior)
+    payload = {
         "lease_id": lease.id,
         "expires_at": as_utc(lease.expires_at).isoformat(),
         "item": {
@@ -1125,6 +1130,9 @@ def assignment_payload(
             "notices": list(notices or []),
         },
     }
+    if benign is not None:
+        payload["benign_explanations"] = benign
+    return payload
 
 
 def _random_question_item(
@@ -1920,9 +1928,14 @@ def accept_submission(
     extraction: dict | None = None,
     extractions: list | None = None,
     bot_label: str,
+    benign_explanations_checked: list | None = None,
+    disproval_note: str | None = None,
 ) -> Submission:
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise ApiError(422, "bad_model", "model must be a non-empty string of at most 200 characters.")
+    from publicpapers.benign import parse_benign_submission
+
+    checked, note = parse_benign_submission(benign_explanations_checked, disproval_note)
     payloads = list(extractions) if extractions else ([extraction] if isinstance(extraction, dict) else [])
     if not payloads:
         raise ApiError(
@@ -2009,6 +2022,8 @@ def accept_submission(
         in_confirmed_result=False,
         created_at=now,
         touched_at=now,
+        benign_explanations_checked=checked,
+        disproval_note=note,
     )
     session.add(submission)
     lease.submitted_at = now
@@ -2142,6 +2157,8 @@ def submission_outcome(session: Session, submission: Submission) -> dict:
         "submitted_label": submission.bot_label,
         "effective_label": effective_label(submission),
         "label_amendments": [label_amendment_body(entry) for entry in (submission.label_amendments or []) if isinstance(entry, dict)],
+        "benign_explanations_checked": list(submission.benign_explanations_checked or []),
+        "disproval_note": submission.disproval_note,
     }
 
 
@@ -2629,6 +2646,9 @@ def public_paper(session: Session, doi: str) -> dict:
     for item in items:
         if not item.confirmed_label:
             continue
+        from publicpapers.benign import confirmed_disproval
+
+        checked, notes = confirmed_disproval(session, item.id)
         findings.append(
             {
                 "kind": item.kind,
@@ -2637,6 +2657,8 @@ def public_paper(session: Session, doi: str) -> dict:
                 "quote": item.confirmed_quote,
                 "evidence": sanitize_evidence(item.confirmed_evidence),
                 "supporters": item.supporter_count,
+                "benign_explanations_checked": checked,
+                "disproval_notes": notes,
             }
         )
     return {

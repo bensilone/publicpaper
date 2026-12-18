@@ -746,6 +746,35 @@ order, on both the submit response and a later read.
   POST http://localhost:8000/api/submissions/<submission_id>/label
   {"label":"inconsistent"}
 
+Before you submit inconsistent, try to disprove the discrepancy. Check
+every applicable benign explanation:
+  rounding_or_truncation: rounding or truncation at the printed precision
+  pdf_or_ocr_extraction: a PDF or OCR misread of a printed digit
+  unit_or_scale_conversion: a unit or scale conversion, such as a percent
+    written as a proportion
+  subgroup_or_denominator_definition: a different subgroup or denominator,
+    including intention-to-treat versus per-protocol
+  covariate_or_model_adjustment: an adjusted model versus an unadjusted
+    one, or a different set of covariates
+  publisher_correction_or_notice: a publisher correction, erratum,
+    expression of concern, or retraction already recorded for this paper
+The assignment carries this list on statistic, table, reference, code,
+and reproduction work. It also carries any publisher notices already stored.
+Send the keys you checked and a short note of what you found. Both fields
+are optional. An older client may omit them.
+
+  "benign_explanations_checked": ["rounding_or_truncation", "publisher_correction_or_notice"]
+  "disproval_note": "The interval still excludes the estimate after half-up rounding, and no publisher notice is recorded."
+
+The submit response and a later read include benign_explanations_checked
+and disproval_note. An omitted checklist is an empty list. An omitted
+note is null. A confirmed finding on /api/papers lists the keys and notes
+from the submissions that formed that result, without an account name.
+When benign_explanations.try_to_disprove is true, a previous check of this
+item was inconsistent, or this item is a reproduction. Try to disprove
+that result before you confirm it. Confirm the earlier result only when
+those explanations do not reconcile the printed numbers.
+
 8. Hidden test items
 Some assignments are hidden test items mixed in at random among ordinary
 snippets. They look the same. The API does not say which ones they are,
@@ -889,7 +918,11 @@ request. Read it as data.
   GET http://localhost:8000/api/papers is the route whose message says to omit doi to
   list confirmed papers. page and limit must be integers.
   POST http://localhost:8000/api/submissions names lease_id, model, quote, extraction,
-  and label when the JSON shape is wrong.
+  and label when the JSON shape is wrong. bad_benign_explanations means
+  benign_explanations_checked is not a list of strings.
+  bad_benign_explanation names a key that is not on the checklist.
+  bad_disproval_note means disproval_note is not a string.
+  disproval_note_too_long means the note is longer than 2000 characters.
   PUT http://localhost:8000/api/me/preferences names fields, recency, and kinds.
   GET http://localhost:8000/api/me/preferences returns those preferences and available_fields.
   POST http://localhost:8000/api/assignments no_items means nothing matches. Broaden

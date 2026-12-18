@@ -91,6 +91,10 @@ class SubmissionIn(BaseModel):
     extraction: dict | None = None
     extractions: list[dict] | None = None
     label: str
+    # Validated in the service so a wrong shape is bad_benign_explanations,
+    # not a generic request error. Omitted fields stay None.
+    benign_explanations_checked: object | None = None
+    disproval_note: object | None = None
 
 
 class IntakeIn(BaseModel):
@@ -156,6 +160,7 @@ def _validation_message(path: str) -> str:
         return (
             "A submission needs JSON with lease_id, model, quote, label, and extraction. "
             "extractions may be a list of rows for the same check. "
+            "benign_explanations_checked and disproval_note are optional. "
             "See join.txt for the extraction shapes. year may be an integer or a digit string."
         )
     if path == "/api/me/preferences":
@@ -964,7 +969,7 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.notices import stored_notices
 
         notices = stored_notices(session, paper.id) if paper is not None else []
-        payload = assignment_payload(lease, item, paper, notices)
+        payload = assignment_payload(lease, item, paper, notices, session=session)
         from publicpapers.suggestions import assignment_metadata
 
         metadata = assignment_metadata(session, item)
@@ -1013,6 +1018,8 @@ def create_app(settings: Settings) -> FastAPI:
             extraction=body.extraction,
             extractions=body.extractions,
             bot_label=body.label,
+            benign_explanations_checked=body.benign_explanations_checked,
+            disproval_note=body.disproval_note,
         )
         return submission_outcome(session, submission)
 
@@ -1129,3 +1136,6 @@ templates.env.globals["is_flag"] = is_flag
 templates.env.globals["label_text"] = label_text
 templates.env.globals["label_detail"] = LABEL_DETAIL
 templates.env.globals["evidence_rows"] = evidence_rows
+from publicpapers.benign import benign_text
+
+templates.env.globals["benign_text"] = benign_text

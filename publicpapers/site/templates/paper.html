@@ -54,6 +54,19 @@
     <h2>{{ finding.label_text }}</h2>
     <p>{{ (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
     <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
+    {% if finding.benign_explanations_checked or finding.disproval_notes %}
+    <p class="muted">Checked before reporting a mismatch:</p>
+    {% if finding.benign_explanations_checked %}
+    <ul>
+      {% for key in finding.benign_explanations_checked %}
+      <li>{{ benign_text(key) }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% for note in finding.disproval_notes %}
+    <p>{{ note }}</p>
+    {% endfor %}
+    {% endif %}
     {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
     {% if finding.evidence.permalink %}
     <p><a href="{{ finding.evidence.permalink }}">Pinned file and lines</a></p>

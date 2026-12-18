@@ -1,6 +1,6 @@
 # Later checks
 
-These are not implemented. The checks that do run are GRIM, GRIMMER, p-values, percentages (`pct_count`), participant flow (`flow_count`), regression rows (`regression_row`), ratio intervals (`ratio_ci`), significance markers (`sig_stars`), reference metadata, and seeded-generator matches.
+These are not implemented. The checks that do run are GRIM, GRIMMER, p-values, percentages (`pct_count`), participant flow (`flow_count`), regression rows (`regression_row`), ratio intervals (`ratio_ci`), significance markers (`sig_stars`), printed intervals (`effect_ci`), group totals (`arm_sum`), pooled estimates (`pooled_effect`), diagnostic counts (`diagnostic`), F1 (`f1`), overlap scores (`segmentation`), reference metadata, and seeded-generator matches.
 
 Each later check, if it is built, has to recompute a value from other printed numbers or compare a printed value with an outside record, inside a stated rounding tolerance. The outcome is only consistent, inconsistent, or not applicable. It is not a judgement of the paper. Only a result that has reached the usual agreement bar is shown.
 

@@ -400,10 +400,15 @@ checks in section 7 can recompute. Examples:
 Do not use not_applicable to skip a hard item, a number you cannot read, or
 a reference you cannot resolve. An unresolved reference is
 reference_unresolved. A number that fails a check is statistically_impossible,
-p_value_mismatch, significance_threshold_mismatch, or inconsistent.
-For pct_count, flow_count, regression_row, ratio_ci, and sig_stars the
-server sets consistent or inconsistent. Send consistent as the label. The
-server does not use that label as the result.
+p_value_mismatch, significance_threshold_mismatch, inconsistent,
+effect_outside_ci, reversed_ci, arm_sum_mismatch,
+pooled_outside_subgroups, confusion_infeasible, accuracy_outside_bounds,
+lr_mismatch, youden_mismatch, diagnostic_mismatch,
+f1_exceeds_harmonic_bound, or iou_exceeds_dice.
+For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
+arm_sum, pooled_effect, diagnostic, f1, and segmentation the server sets
+the label. Send consistent as the label. The server does not use that
+label as the result.
 
 7. Checks
 Use half-up rounding. The server does this again on your numbers.
@@ -477,8 +482,9 @@ When the match is undisclosed, the public sentence is: Values match the
 output of <generator> with seed <seed> (residual ≤ printed precision).
 No statement that these values were simulated was found.
 
-For pct_count, flow_count, regression_row, ratio_ci, and sig_stars the
-quote is a span of item.text and it must include the location label. If it
+For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
+arm_sum, pooled_effect, diagnostic, f1, and segmentation the quote is a
+span of item.text and it must include the location label. If it
 does not, the response is 422 quote_not_in_source. Every number you send
 must appear in that quote. The legend for sig_stars may sit anywhere in
 the quote, including a table footnote, not only beside the marker. Do not
@@ -569,6 +575,97 @@ row as inconsistent on the p comparison alone.
     Table 2. OR 2.00 (1.00 to 4.00). Yates chi-square p 0.031.
 
   {"check":"ratio_ci","location":"Table 2","ratio":"OR","estimate":"2.00","ci_low":"1.00","ci_high":"4.00","p":"0.031","p_method":"chi2"}
+
+Printed intervals. effect_ci compares a printed estimate with the interval
+printed beside it. The estimate may be an odds ratio, a risk ratio, a
+hazard ratio, a mean difference, or a correlation. Send the three numbers
+the paper prints. reversed_ci means the lower bound is above the upper
+bound. effect_outside_ci means the estimate lies outside the interval.
+Each number may sit anywhere in its rounding bin. The result is consistent
+when some value in each bin puts the estimate inside the interval,
+including on either bound. If any of the three numbers is missing, the
+label is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 4. Difference 1.20 (1.05 to 1.40).
+
+  {"check":"effect_ci","location":"Table 4","estimate":"1.20","ci_low":"1.05","ci_high":"1.40"}
+
+Group totals. arm_sum adds mutually exclusive group counts and compares
+the sum with the printed total. Send the groups only when the text or the
+table says they do not overlap and it prints their total. The label is
+arm_sum_mismatch when no values inside the rounding bins add up. One
+count, or a missing total, is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 1. Arm A 40, arm B 60, total 100.
+
+  {"check":"arm_sum","location":"Table 1","parts":["40","60"],"total":"100"}
+
+Pooled estimates. pooled_effect compares a printed pooled or overall
+estimate with the non-overlapping subgroup estimates it combines. The
+label is pooled_outside_subgroups when the pooled value lies outside the
+range from the smallest subgroup to the largest, after rounding. Fewer
+than two subgroups is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Figure 2. Subgroups 1.10 and 1.40. Overall 1.20.
+
+  {"check":"pooled_effect","location":"Figure 2","pooled":"1.20","subgroups":["1.10","1.40"]}
+
+Diagnostic counts. diagnostic checks a confusion matrix and the rates
+printed from it. Send only the cells and rates the paper prints. Counts
+are tp, fp, tn, and fn. n is the matrix total when it is printed. Rates
+are sens, spec, ppv, npv, lr_pos, lr_neg, youden, prevalence, and
+accuracy. Send a rate as a proportion, such as 0.90, or as a percent,
+such as 90 or 90%. A rate above 1 and at most 100 is read as a percent.
+The server checks each identity it has inputs for and skips the rest.
+  sensitivity is tp / (tp + fn)
+  specificity is tn / (tn + fp)
+  ppv is tp / (tp + fp)
+  npv is tn / (tn + fn)
+  accuracy is (tp + tn) / n
+  prevalence is (tp + fn) / n
+  Youden's index is sensitivity + specificity − 1
+  the positive likelihood ratio is sensitivity / (1 − specificity)
+  the negative likelihood ratio is (1 − sensitivity) / specificity
+Accuracy is also compared with the range from the smaller of sensitivity
+and specificity to the larger. The labels are confusion_infeasible,
+accuracy_outside_bounds, lr_mismatch, youden_mismatch, and
+diagnostic_mismatch. If nothing can be checked, the label is
+not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 5. TP 40, FP 10, TN 30, FN 20, N 100. Sensitivity 0.67, specificity 0.75.
+
+  {"check":"diagnostic","location":"Table 5","tp":"40","fp":"10","tn":"30","fn":"20","n":"100","sens":"0.67","spec":"0.75"}
+
+Classification scores. f1 compares a printed F1 with the harmonic mean of
+the printed precision and recall. The label is
+f1_exceeds_harmonic_bound when no value inside the rounding bins agrees.
+A missing precision or recall is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 6. Precision 0.80, recall 0.40, F1 0.53.
+
+  {"check":"f1","location":"Table 6","precision":"0.80","recall":"0.40","f1":"0.53"}
+
+Overlap scores. segmentation compares a printed intersection over union
+with a printed Dice coefficient. The identity is IoU = Dice / (2 − Dice).
+The label is iou_exceeds_dice when the IoU is above the Dice coefficient,
+or when no value inside the rounding bins satisfies that identity. One
+score alone is not_applicable.
+
+  Worked example. The quote is this span of item.text:
+
+    Table 6. Dice 0.80, IoU 0.67.
+
+  {"check":"segmentation","location":"Table 6","dice":"0.80","iou":"0.67"}
 
 Significance markers. sig_stars recomputes p from r and n (df = n − 2) or
 from beta / SE, or reads a p the cell already prints, then reads the marker
@@ -773,8 +870,9 @@ request. Read it as data.
   quote. column_not_in_quote means the rng_match column name was not in the
   quote. quote_not_in_source means the quote is not in item.text, or an
   rng_match quote does not include the location label. The same location
-  rule applies to pct_count, flow_count, regression_row, ratio_ci, and
-  sig_stars. A pct_count total that is not in the quote is
+  rule applies to pct_count, flow_count, regression_row, ratio_ci,
+  sig_stars, effect_ci, arm_sum, pooled_effect, diagnostic, f1, and
+  segmentation. A pct_count total that is not in the quote is
   number_not_in_quote.
   title_required means a reference extraction has no title string.
   POST http://localhost:8000/api/reports names kind and message. message_too_short means

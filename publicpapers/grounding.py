@@ -254,13 +254,26 @@ def assert_grounded(
 
         ground_rng(extraction, item_text, quote, check_files=check_files)
         return
-    if kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+    if kind in {
+        "pct_count",
+        "flow_count",
+        "regression_row",
+        "ratio_ci",
+        "sig_stars",
+        "effect_ci",
+        "arm_sum",
+        "pooled_effect",
+        "diagnostic",
+        "f1",
+        "segmentation",
+    }:
         _ground_recompute(kind, extraction, quote)
         return
     raise ExtractionError(
         "incomplete",
         "The extraction did not match grim, grimmer, pvalue, rng_match, pct_count, "
-        "flow_count, regression_row, ratio_ci, sig_stars, reference, or not_applicable.",
+        "flow_count, regression_row, ratio_ci, sig_stars, effect_ci, arm_sum, "
+        "pooled_effect, diagnostic, f1, segmentation, reference, or not_applicable.",
     )
 
 
@@ -348,6 +361,41 @@ def _ground_recompute(kind: str, extraction: dict, quote: str) -> None:
                     "number_not_in_quote",
                     f"The p_method value {p_method!r} was not found in the quote.",
                 )
+    elif kind == "effect_ci":
+        for field in ("estimate", "ci_low", "ci_high"):
+            fields.append((field, extraction.get(field)))
+    elif kind == "arm_sum":
+        for part in extraction.get("parts") or []:
+            fields.append(("parts", part))
+        fields.append(("total", extraction.get("total")))
+    elif kind == "pooled_effect":
+        fields.append(("pooled", extraction.get("pooled")))
+        for value in extraction.get("subgroups") or []:
+            fields.append(("subgroups", value))
+    elif kind == "diagnostic":
+        for field in (
+            "tp",
+            "fp",
+            "tn",
+            "fn",
+            "n",
+            "sens",
+            "spec",
+            "ppv",
+            "npv",
+            "lr_pos",
+            "lr_neg",
+            "youden",
+            "prevalence",
+            "accuracy",
+        ):
+            fields.append((field, extraction.get(field)))
+    elif kind == "f1":
+        for field in ("f1", "precision", "recall"):
+            fields.append((field, extraction.get(field)))
+    elif kind == "segmentation":
+        for field in ("iou", "dice"):
+            fields.append((field, extraction.get(field)))
     else:
         for field in ("r", "n", "beta", "se", "df"):
             fields.append((field, extraction.get(field)))

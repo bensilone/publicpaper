@@ -70,7 +70,19 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             payload["n"] = _int(extraction.get("n"), "n")
     elif kind == "rng_match":
         payload = canonical_rng(extraction)
-    elif kind in {"pct_count", "flow_count", "regression_row", "ratio_ci", "sig_stars"}:
+    elif kind in {
+        "pct_count",
+        "flow_count",
+        "regression_row",
+        "ratio_ci",
+        "sig_stars",
+        "effect_ci",
+        "arm_sum",
+        "pooled_effect",
+        "diagnostic",
+        "f1",
+        "segmentation",
+    }:
         payload = _canonical_recompute(kind, extraction)
     elif kind in {"question_extraction", "discovery", "reproduction"}:
         payload = {"check": kind}
@@ -187,6 +199,45 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
             payload["method"] = str(extraction.get("method"))
         if extraction.get("p_method"):
             payload["p_method"] = str(extraction.get("p_method"))
+    elif kind == "effect_ci":
+        for field in ("estimate", "ci_low", "ci_high"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+    elif kind == "arm_sum":
+        payload["parts"] = [_num(part, "parts") for part in extraction.get("parts") or []]
+        if extraction.get("total") not in (None, ""):
+            payload["total"] = _num(extraction.get("total"), "total")
+    elif kind == "pooled_effect":
+        if extraction.get("pooled") not in (None, ""):
+            payload["pooled"] = _num(extraction.get("pooled"), "pooled")
+        payload["subgroups"] = [_num(part, "subgroups") for part in extraction.get("subgroups") or []]
+    elif kind == "diagnostic":
+        for field in (
+            "tp",
+            "fp",
+            "tn",
+            "fn",
+            "n",
+            "sens",
+            "spec",
+            "ppv",
+            "npv",
+            "lr_pos",
+            "lr_neg",
+            "youden",
+            "prevalence",
+            "accuracy",
+        ):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+    elif kind == "f1":
+        for field in ("f1", "precision", "recall"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
+    elif kind == "segmentation":
+        for field in ("iou", "dice"):
+            if extraction.get(field) not in (None, ""):
+                payload[field] = _num(extraction.get(field), field)
     else:
         payload["stars"] = str(extraction.get("stars") or "")
         legend = extraction.get("legend") or []

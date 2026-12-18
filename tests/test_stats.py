@@ -213,6 +213,9 @@ def test_homepage_pie_is_empty_without_studies(client):
     body = client.get("/api/stats").json()
     assert body["fields_indexed"] == []
     assert body["fields_opened"] == []
+    assert body["checks_by_model"] == []
+    assert "No checks recorded yet." in page.text
+    assert "Checks by model" in page.text
 
 
 def test_homepage_pie_shows_indexed_and_opened_fields(client):
@@ -266,6 +269,158 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
     assert 'M 100.00 100.00 L' in page.text
     assert "Indexed" in page.text
     assert "Opened for checking" in page.text
+    assert "fraud" not in page.text.casefold()
+    assert "prize" not in page.text.casefold()
+
+
+def test_checks_by_model_groups_case_and_skips_calibration(client):
+    from publicpapers.models import Lease, Submission
+    from publicpapers.service import arrange_model_counts
+
+    folded = [("Model {:02d}".format(index), index + 1) for index in range(12)]
+    folded.append(("", 2))
+    slices = arrange_model_counts(folded)
+    assert slices[-1]["label"] == "Unspecified"
+    assert slices[-1]["count"] == 2
+    assert slices[-2]["label"] == "Other"
+    assert [row["label"] for row in slices[:-2]] == ["Model {:02d}".format(index) for index in range(11, 2, -1)]
+    assert arrange_model_counts([]) == []
+
+    make_user(client, "model-bot")
+    session = client.app.state.Session()
+    try:
+        from sqlalchemy import select
+
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "model-bot"))
+        now = utcnow()
+        paper = Paper(
+            id=new_id(),
+            doi="10.9/models",
+            title="Model counts",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:models",
+            storage_key="",
+            byte_size=1,
+            confirmed_at=now,
+            created_at=now,
+        )
+        hidden = Paper(
+            id=new_id(),
+            doi="10.9/models-cal",
+            title="Calibration",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="calibration",
+            public=True,
+            content_hash="sha256:cal",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        session.add_all([paper, hidden])
+        session.flush()
+        visible = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="statistic",
+            position=0,
+            text="A public check.",
+            is_hidden_test=False,
+        )
+        session.add(visible)
+        names = ("GPT-4", "GPT-4", "gpt-4", "Claude", "", "Hidden-Model")
+        items = []
+        for index, name in enumerate(names):
+            host = hidden if name == "Hidden-Model" else paper
+            item = Item(
+                id=new_id(),
+                paper_id=host.id,
+                kind="statistic",
+                position=index,
+                text="A public check.",
+                is_hidden_test=name == "Hidden-Model",
+            )
+            session.add(item)
+            items.append(item)
+        session.flush()
+        for name, item in zip(names, items):
+            lease = Lease(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=item.id,
+                created_at=now,
+                expires_at=now + timedelta(minutes=30),
+                submitted_at=now,
+            )
+            session.add(lease)
+            session.flush()
+            session.add(
+                Submission(
+                    id=new_id(),
+                    contributor_id=person.id,
+                    item_id=item.id,
+                    lease_id=lease.id,
+                    model=name,
+                    quote="A public check.",
+                    extraction={},
+                    bot_label="consistent",
+                    server_label="consistent",
+                    server_evidence={},
+                    fingerprint=new_id(),
+                    in_confirmed_result=False,
+                    created_at=now,
+                )
+            )
+        void_lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=visible.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=30),
+            submitted_at=now,
+        )
+        session.add(void_lease)
+        session.flush()
+        session.add(
+            Submission(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=visible.id,
+                lease_id=void_lease.id,
+                model="Voided",
+                quote="A public check.",
+                extraction={},
+                bot_label="consistent",
+                server_label="consistent",
+                server_evidence={},
+                fingerprint=new_id(),
+                in_confirmed_result=False,
+                created_at=now,
+                voided_at=now,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    body = client.get("/api/stats").json()
+    assert [row["label"] for row in body["checks_by_model"]] == ["GPT-4", "Claude", "Unspecified"]
+    assert body["checks_by_model"][0]["count"] == 3
+    assert body["checks_by_model"][0]["model"] == "gpt-4"
+    assert body["checks_by_model"][-1]["count"] == 1
+    page = client.get("/")
+    assert "Checks by model" in page.text
+    assert "pie-biology" in page.text
+    assert page.text.index("GPT-4") < page.text.index("Unspecified")
+    assert "Hidden-Model" not in page.text
+    assert "Voided" not in page.text
+    assert "No checks recorded yet." not in page.text
     assert "fraud" not in page.text.casefold()
     assert "prize" not in page.text.casefold()
 

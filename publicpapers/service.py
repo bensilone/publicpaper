@@ -80,7 +80,7 @@ _stats_cached: dict | None = None
 # longer so a backfill does not regroup the corpus on every refresh.
 _FIELD_CACHE_SECONDS = 600
 _field_cached_at: datetime | None = None
-_field_cached: tuple[list[dict], list[dict]] | None = None
+_field_cached: tuple[list[dict], list[dict], list[dict]] | None = None
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
@@ -3054,7 +3054,9 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
     )
     papers_unchecked = papers - papers_confirmed - papers_in_progress
     papers_indexed = _papers_indexed(session)
-    fields_indexed, fields_opened = _field_breakdowns(session, cache_seconds=cache_seconds)
+    fields_indexed, fields_opened, checks_by_model = _field_breakdowns(
+        session, cache_seconds=cache_seconds
+    )
     public_touch = (
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
@@ -3140,6 +3142,7 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         "findings_flagged": findings_flagged,
         "fields_indexed": fields_indexed,
         "fields_opened": fields_opened,
+        "checks_by_model": checks_by_model,
         "recent_confirmed": recent,
     }
 
@@ -3194,6 +3197,80 @@ def _field_percent(share: float) -> str:
     return f"{rounded:.1f}%"
 
 
+_PIE_TONES = (
+    "biology",
+    "medicine",
+    "chemistry",
+    "physics",
+    "math",
+    "engineering",
+    "computer_science",
+    "psychology",
+    "social_science",
+    "other",
+)
+
+
+def arrange_model_counts(pairs: list[tuple[str, int]]) -> list[dict]:
+    """Checks by model. Blank names are Unspecified and stay last.
+
+    Case and surrounding space do not split a model. More than ten named
+    models fold the smallest into Other, which sits just before Unspecified.
+    """
+    counts: dict[str, int] = {}
+    spellings: dict[str, dict[str, int]] = {}
+    for raw, count in pairs:
+        text = " ".join(str(raw or "").split())
+        amount = int(count or 0)
+        if amount <= 0:
+            continue
+        if not text or text.casefold() in {"unknown", "unspecified", "n/a", "none", "null"}:
+            key, shown = "unspecified", "Unspecified"
+        else:
+            key, shown = text.casefold(), text
+        counts[key] = counts.get(key, 0) + amount
+        spellings.setdefault(key, {})
+        spellings[key][shown] = spellings[key].get(shown, 0) + amount
+    named = sorted(
+        ((key, count) for key, count in counts.items() if key != "unspecified"),
+        key=lambda row: (-row[1], _model_label(row[0], spellings)),
+    )
+    other = 0
+    if len(named) > 9:
+        other = sum(count for _, count in named[9:])
+        named = named[:9]
+    ordered = [(key, count, _model_label(key, spellings)) for key, count in named]
+    if other > 0:
+        ordered.append(("other", other, "Other"))
+    unspecified = counts.get("unspecified", 0)
+    if unspecified > 0:
+        ordered.append(("unspecified", unspecified, "Unspecified"))
+    total = sum(count for _, count, _label in ordered)
+    if total <= 0:
+        return []
+    slices = []
+    for index, (key, count, label) in enumerate(ordered):
+        share = count / total
+        slices.append(
+            {
+                "model": key,
+                "label": label,
+                "count": count,
+                "share": round(share, 4),
+                "percent": _field_percent(share),
+                "tone": _PIE_TONES[index % len(_PIE_TONES)],
+            }
+        )
+    return slices
+
+
+def _model_label(key: str, spellings: dict[str, dict[str, int]]) -> str:
+    choices = spellings.get(key) or {}
+    if not choices:
+        return key
+    return sorted(choices.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
 def pie_wedges(slices: list[dict]) -> list[dict]:
     """Filled pie wedges. One slice is a disk. An empty list stays empty."""
     if not slices:
@@ -3201,6 +3278,7 @@ def pie_wedges(slices: list[dict]) -> list[dict]:
     cx, cy, radius = 100.0, 100.0, 92.0
     if len(slices) == 1:
         only = dict(slices[0])
+        only["tone"] = only.get("tone") or only.get("field")
         only["path"] = (
             f"M {cx - radius:.2f} {cy:.2f} "
             f"A {radius:.2f} {radius:.2f} 0 1 1 {cx + radius:.2f} {cy:.2f} "
@@ -3219,6 +3297,7 @@ def pie_wedges(slices: list[dict]) -> list[dict]:
         end_y = cy + radius * math.sin(angle)
         large = 1 if sweep > math.pi else 0
         wedge = dict(item)
+        wedge["tone"] = wedge.get("tone") or wedge.get("field")
         wedge["path"] = (
             f"M {cx:.2f} {cy:.2f} L {start_x:.2f} {start_y:.2f} "
             f"A {radius:.2f} {radius:.2f} 0 {large} 1 {end_x:.2f} {end_y:.2f} Z"
@@ -3227,11 +3306,13 @@ def pie_wedges(slices: list[dict]) -> list[dict]:
     return wedges
 
 
-def _field_breakdowns(session: Session, *, cache_seconds: int) -> tuple[list[dict], list[dict]]:
-    """Indexed corpus and opened studies, grouped by field.
+def _field_breakdowns(
+    session: Session, *, cache_seconds: int
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Field groups and checks by model.
 
-    Production keeps the groups for ten minutes. A caller that disables the
-    stats cache, including the test suite, reads the tables directly.
+    Production keeps them for ten minutes. A caller that disables the stats
+    cache, including the test suite, reads the tables directly.
     """
     global _field_cached_at, _field_cached
     if cache_seconds > 0:
@@ -3244,7 +3325,8 @@ def _field_breakdowns(session: Session, *, cache_seconds: int) -> tuple[list[dic
     opened = arrange_field_counts(
         _field_pairs(session, Paper.field, *_public_paper_filter())
     )
-    payload = (indexed, opened)
+    models = arrange_model_counts(_model_pairs(session))
+    payload = (indexed, opened, models)
     if cache_seconds > 0:
         with _stats_lock:
             _field_cached = payload
@@ -3255,6 +3337,28 @@ def _field_breakdowns(session: Session, *, cache_seconds: int) -> tuple[list[dic
 def _field_pairs(session: Session, column, *filters) -> list[tuple[str, int]]:
     rows = session.execute(select(column, func.count()).where(*filters).group_by(column)).all()
     return [(str(field or "other"), int(count or 0)) for field, count in rows]
+
+
+def _model_pairs(session: Session) -> list[tuple[str, int]]:
+    """Checks on confirmed public studies. Calibration, hidden tests, and voided rows are left out.
+
+    An unconfirmed submission stays off the public chart, including its model name.
+    """
+    rows = session.execute(
+        select(Submission.model, func.count())
+        .select_from(Submission)
+        .join(Item, Item.id == Submission.item_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(
+            Submission.voided_at.is_(None),
+            Item.is_hidden_test.is_(False),
+            Paper.public.is_(True),
+            Paper.source != "calibration",
+            Paper.confirmed_at.is_not(None),
+        )
+        .group_by(Submission.model)
+    ).all()
+    return [(str(model or ""), int(count or 0)) for model, count in rows]
 
 
 def _papers_indexed(session: Session) -> int:

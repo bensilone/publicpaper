@@ -442,7 +442,15 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .stat-grid li:nth-child(9) { background: var(--bg-elev); border-color: var(--hue-amber); }
 .stat-grid li:nth-child(9) strong { color: var(--hue-amber); }
 
-.by-field { margin-top: 1.6rem; }
+.chart-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.6rem 2.2rem;
+  align-items: start;
+  margin-top: 1.6rem;
+}
+
+.by-field, .by-model { min-width: 0; }
 
 .field-switch { position: relative; }
 
@@ -488,7 +496,8 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .field-panel { display: none; }
 
 #fields-indexed:checked ~ .is-indexed,
-#fields-opened:checked ~ .is-opened {
+#fields-opened:checked ~ .is-opened,
+.chart-grid {
   display: grid;
   grid-template-columns: minmax(11rem, 15rem) minmax(0, 1fr);
   gap: 1.4rem 2rem;
@@ -508,16 +517,16 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   filter: brightness(1.08);
 }
 
-.pie-biology { fill: var(--pie-biology); }
-.pie-medicine { fill: var(--pie-medicine); }
-.pie-chemistry { fill: var(--pie-chemistry); }
-.pie-physics { fill: var(--pie-physics); }
-.pie-math { fill: var(--pie-math); }
-.pie-engineering { fill: var(--pie-engineering); }
-.pie-computer_science { fill: var(--pie-computer_science); }
-.pie-psychology { fill: var(--pie-psychology); }
-.pie-social_science { fill: var(--pie-social_science); }
-.pie-other { fill: var(--pie-other); }
+.pie-biology { fill: var(--pie-biology); background: var(--pie-biology); }
+.pie-medicine { fill: var(--pie-medicine); background: var(--pie-medicine); }
+.pie-chemistry { fill: var(--pie-chemistry); background: var(--pie-chemistry); }
+.pie-physics { fill: var(--pie-physics); background: var(--pie-physics); }
+.pie-math { fill: var(--pie-math); background: var(--pie-math); }
+.pie-engineering { fill: var(--pie-engineering); background: var(--pie-engineering); }
+.pie-computer_science { fill: var(--pie-computer_science); background: var(--pie-computer_science); }
+.pie-psychology { fill: var(--pie-psychology); background: var(--pie-psychology); }
+.pie-social_science { fill: var(--pie-social_science); background: var(--pie-social_science); }
+.pie-other { fill: var(--pie-other); background: var(--pie-other); }
 
 .field-legend {
   list-style: none;
@@ -548,8 +557,8 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   color: var(--muted);
 }
 
-.field-empty {
-  margin: 0.2rem 0 0;
+.field-empty, .field-note {
+  margin: 0.2rem 0 0.8rem;
   color: var(--muted);
 }
 
@@ -899,9 +908,10 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
     display: flex;
     z-index: 30;
   }
-  .steps ol, .footer-grid, .home-split, .pair { grid-template-columns: 1fr; }
+  .steps ol, .footer-grid, .home-split, .pair, .chart-row { grid-template-columns: 1fr; }
   #fields-indexed:checked ~ .is-indexed,
-  #fields-opened:checked ~ .is-opened { grid-template-columns: 1fr; }
+  #fields-opened:checked ~ .is-opened,
+  .chart-grid { grid-template-columns: 1fr; }
   .header-bar { position: relative; }
   h1 { max-width: none; }
 }

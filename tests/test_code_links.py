@@ -668,6 +668,61 @@ def test_third_party_tools_are_not_code_units_and_open_ones_are_retired(client, 
         reset_pin_pause()
 
 
+def test_known_tool_repos_retire_without_a_methods_sentence(client, caplog):
+    """Stored items often have only the repository URL, not the methods sentence."""
+    import logging
+
+    from publicpapers.checks.code_links import _is_dependency_link
+
+    sickle = "Quality trimming was performed with sickle v1.33 (https://github.com/najoshi/sickle)."
+    ggpmisc = "Figures were drawn in R with the ggpmisc package (https://github.com/aphalo/ggpmisc)."
+    own = (
+        "Code is available at https://github.com/lab/cohort-scripts. "
+        "Our implementation of the 12-parameter fit is in that repository."
+    )
+    other_tool = "Reads were trimmed with zoomtrim v1.2 (https://github.com/tools/zoomtrim)."
+    for sentence, repo, dependency in (
+        (sickle, "najoshi/sickle", True),
+        (ggpmisc, "aphalo/ggpmisc", True),
+        (other_tool, "tools/zoomtrim", True),
+        (own, "lab/cohort-scripts", False),
+    ):
+        link = normalize_code_url(f"https://github.com/{repo}")
+        assert link is not None
+        assert _is_dependency_link(link, sentence) is dependency
+
+    reset_pin_pause()
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/tool-repos")
+        ids = {}
+        for repo in ("najoshi/sickle", "aphalo/ggpmisc", "lab/cohort-scripts"):
+            item = Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind="code_consistency",
+                position=1,
+                text=unit_instructions(claim=CLAIM, host="github", url=f"https://github.com/{repo}", version=SHA),
+                is_hidden_test=False,
+            )
+            session.add(item)
+            ids[repo] = item.id
+        session.commit()
+        caplog.set_level(logging.INFO, logger="publicpapers")
+        retire_unusable_code_units(session)
+        session.commit()
+        assert session.get(Item, ids["najoshi/sickle"]).retired_at is not None
+        assert session.get(Item, ids["aphalo/ggpmisc"]).retired_at is not None
+        assert session.get(Item, ids["lab/cohort-scripts"]).retired_at is None
+        assert "retired_dependency_code_units count=2" in caplog.text
+        caplog.clear()
+        retire_unusable_code_units(session)
+        assert "retired_dependency_code_units count=0" in caplog.text
+    finally:
+        session.close()
+        reset_pin_pause()
+
+
 def test_boot_retires_a_dependency_unit(client, caplog):
     import logging
 

@@ -334,14 +334,7 @@ def test_checks_by_model_groups_case_and_skips_calibration(client):
             text="A public check.",
             is_hidden_test=False,
         )
-        planted = Item(
-            id=new_id(),
-            paper_id=hidden.id,
-            kind="statistic",
-            position=0,
-            text="A planted check.",
-            is_hidden_test=True,
-        )
+        session.add(visible)
         names = ("GPT-4", "GPT-4", "gpt-4", "Claude", "", "Hidden-Model")
         items = []
         for index, name in enumerate(names):

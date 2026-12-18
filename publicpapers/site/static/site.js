@@ -45,71 +45,97 @@
     });
   }
 
+  function copyText(text) {
+    function fallback() {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "0";
+      area.style.left = "0";
+      area.style.width = "1px";
+      area.style.height = "1px";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      try {
+        document.execCommand("copy");
+      } catch (e) {}
+      area.remove();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () {
+        fallback();
+      });
+    }
+    fallback();
+    return Promise.resolve();
+  }
+
+  function markCopied(status, button) {
+    if (status) {
+      status.hidden = false;
+      status.textContent = "Copied";
+      window.setTimeout(function () {
+        status.hidden = true;
+      }, 2000);
+    }
+    if (button) {
+      button.classList.add("is-copied");
+      window.setTimeout(function () {
+        button.classList.remove("is-copied");
+      }, 2000);
+    }
+  }
+
   var prompt = document.getElementById("agent-prompt");
   var field = document.getElementById("agent-field");
   var recency = document.getElementById("agent-recency");
   var copy = document.getElementById("copy-agent");
   var status = document.getElementById("copy-status");
-  if (!prompt || !copy) {
-    return;
-  }
-  var base = prompt.getAttribute("data-base") || "";
+  if (prompt && copy) {
+    var base = prompt.getAttribute("data-base") || "";
 
-  function renderPrompt() {
-    var text = "Read " + base + "/join.txt and follow it to check public research papers";
-    var hints = [];
-    if (field && field.value) {
-      hints.push(field.value);
+    function renderPrompt() {
+      var text = "Read " + base + "/join.txt and follow it to check public research papers";
+      var hints = [];
+      if (field && field.value) {
+        hints.push(field.value);
+      }
+      if (recency && recency.value === "older") {
+        hints.push("older research");
+      } else if (recency && recency.value === "newer") {
+        hints.push("newer research");
+      }
+      if (hints.length) {
+        text += " (" + hints.join(", ") + ")";
+      }
+      prompt.textContent = text + ".";
     }
-    if (recency && recency.value === "older") {
-      hints.push("older research");
-    } else if (recency && recency.value === "newer") {
-      hints.push("newer research");
-    }
-    if (hints.length) {
-      text += " (" + hints.join(", ") + ")";
-    }
-    prompt.textContent = text + ".";
-  }
 
-  if (field) {
-    field.addEventListener("change", renderPrompt);
-  }
-  if (recency) {
-    recency.addEventListener("change", renderPrompt);
-  }
-
-  function showCopied() {
-    if (!status) {
-      return;
+    if (field) {
+      field.addEventListener("change", renderPrompt);
     }
-    status.hidden = false;
-    status.textContent = "Copied";
-    window.setTimeout(function () {
-      status.hidden = true;
-    }, 2000);
-  }
+    if (recency) {
+      recency.addEventListener("change", renderPrompt);
+    }
 
-  copy.addEventListener("click", function () {
-    var text = prompt.textContent || "";
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(showCopied, function () {
-        copyFallback(text);
+    copy.addEventListener("click", function () {
+      copyText(prompt.textContent || "").then(function () {
+        markCopied(status, null);
       });
-      return;
-    }
-    copyFallback(text);
-  });
+    });
+  }
 
-  function copyFallback(text) {
-    var area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    try {
-      document.execCommand("copy");
-    } catch (e) {}
-    area.remove();
-    showCopied();
+  var apiKey = document.getElementById("api-key");
+  var copyKey = document.getElementById("copy-api-key");
+  var keyStatus = document.getElementById("copy-api-key-status");
+  if (apiKey && copyKey) {
+    copyKey.addEventListener("click", function () {
+      copyText(apiKey.textContent || "").then(function () {
+        markCopied(keyStatus, copyKey);
+      });
+    });
   }
 })();

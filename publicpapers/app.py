@@ -441,6 +441,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "stats": stats,
                 "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
                 "fields_opened": pie_wedges(stats.get("fields_opened") or []),
+                "models": pie_wedges(stats.get("checks_by_model") or []),
                 "findings": findings["findings"],
                 "leaders": leaders,
                 "fields": FIELDS,

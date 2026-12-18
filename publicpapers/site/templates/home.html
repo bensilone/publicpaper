@@ -78,6 +78,7 @@
   </ul>
 </section>
 
+<div class="chart-row">
 <section class="by-field" aria-label="Studies by field">
   <div class="section-head">
     <h2>Studies by field</h2>
@@ -96,7 +97,7 @@
       <figure class="field-chart">
         <svg class="pie" viewBox="0 0 200 200" role="img" aria-label="{{ caption }}">
           {% for wedge in wedges %}
-          <path class="pie-slice pie-{{ wedge.field }}" d="{{ wedge.path }}" tabindex="0">
+          <path class="pie-slice pie-{{ wedge.tone or wedge.field }}" d="{{ wedge.path }}" tabindex="0">
             <title>{{ wedge.label }}: {{ wedge.percent }}, {{ "{:,}".format(wedge.count) }}</title>
           </path>
           {% endfor %}
@@ -106,7 +107,7 @@
       <ul class="field-legend">
         {% for wedge in wedges %}
         <li>
-          <span class="swatch pie-{{ wedge.field }}" aria-hidden="true"></span>
+          <span class="swatch pie-{{ wedge.tone or wedge.field }}" aria-hidden="true"></span>
           <span class="field-name">{{ wedge.label }}</span>
           <span class="field-share">{{ wedge.percent }}</span>
           <span class="field-count">{{ "{:,}".format(wedge.count) }}</span>
@@ -120,6 +121,39 @@
     {% endfor %}
   </div>
 </section>
+<section class="by-model" aria-label="Checks by model">
+  <div class="section-head">
+    <h2>Checks by model</h2>
+  </div>
+  <p class="field-note">Checks on confirmed studies.</p>
+  {% if models %}
+  <div class="chart-grid">
+    <figure class="field-chart">
+      <svg class="pie" viewBox="0 0 200 200" role="img" aria-label="Checks by model">
+        {% for wedge in models %}
+        <path class="pie-slice pie-{{ wedge.tone }}" d="{{ wedge.path }}" tabindex="0">
+          <title>{{ wedge.label }}: {{ wedge.percent }}, {{ "{:,}".format(wedge.count) }}</title>
+        </path>
+        {% endfor %}
+      </svg>
+      <figcaption class="sr-only">Checks by model</figcaption>
+    </figure>
+    <ul class="field-legend">
+      {% for wedge in models %}
+      <li>
+        <span class="swatch pie-{{ wedge.tone }}" aria-hidden="true"></span>
+        <span class="field-name">{{ wedge.label }}</span>
+        <span class="field-share">{{ wedge.percent }}</span>
+        <span class="field-count">{{ "{:,}".format(wedge.count) }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="field-empty">No checks recorded yet.</p>
+  {% endif %}
+</section>
+</div>
 
 <div class="home-split">
   <section aria-label="Recent findings">

@@ -185,6 +185,91 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "max-width: none" in note
 
 
+def test_field_counts_sort_largest_first_and_keep_other_last():
+    from publicpapers.service import arrange_field_counts, pie_wedges
+
+    labels = {f"f{index}": f"F{index}" for index in range(12)}
+    labels["other"] = "Other"
+    pairs = [(f"f{index}", index + 1) for index in range(12)]
+    pairs.append(("not-a-field", 4))
+    slices = arrange_field_counts(pairs, labels)
+    assert slices[-1]["field"] == "other"
+    assert slices[-1]["count"] == 10
+    assert [row["field"] for row in slices[:-1]] == [f"f{index}" for index in range(11, 2, -1)]
+    assert arrange_field_counts([]) == []
+    assert pie_wedges([]) == []
+    one = pie_wedges(arrange_field_counts([("biology", 3)]))
+    assert len(one) == 1
+    assert one[0]["percent"] == "100%"
+    assert "A 92.00 92.00" in one[0]["path"]
+
+
+def test_homepage_pie_is_empty_without_studies(client):
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "Studies by field" in page.text
+    assert page.text.count("No studies in this set yet.") == 2
+    assert 'class="pie"' not in page.text
+    body = client.get("/api/stats").json()
+    assert body["fields_indexed"] == []
+    assert body["fields_opened"] == []
+
+
+def test_homepage_pie_shows_indexed_and_opened_fields(client):
+    from publicpapers.models import CorpusPaper
+
+    session = client.app.state.Session()
+    try:
+        now = utcnow()
+        for index, field in enumerate(("biology", "biology", "biology", "medicine", "medicine", "nope")):
+            session.add(
+                CorpusPaper(
+                    id=f"field-{index}",
+                    doi=f"10.9/field-{index}",
+                    title="Indexed",
+                    field=field,
+                    source_url=f"https://doi.org/10.9/field-{index}",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        session.add(
+            Paper(
+                id=new_id(),
+                doi="10.9/opened-chem",
+                title="Opened chemistry",
+                authors=["Ada"],
+                year=2020,
+                field="chemistry",
+                source="pmc_oa",
+                public=True,
+                content_hash="sha256:chem",
+                storage_key="",
+                byte_size=1,
+                created_at=now,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    body = client.get("/api/stats").json()
+    assert [row["field"] for row in body["fields_indexed"]] == ["biology", "medicine", "other"]
+    assert body["fields_indexed"][0]["count"] == 3
+    assert body["fields_indexed"][0]["percent"] == "50%"
+    assert body["fields_indexed"][-1]["count"] == 1
+    assert [row["field"] for row in body["fields_opened"]] == ["chemistry"]
+    page = client.get("/")
+    assert 'class="pie"' in page.text
+    assert "pie-biology" in page.text
+    assert "pie-other" in page.text
+    assert page.text.index("Biology") < page.text.index("Other")
+    assert 'M 100.00 100.00 L' in page.text
+    assert "Indexed" in page.text
+    assert "Opened for checking" in page.text
+    assert "fraud" not in page.text.casefold()
+    assert "prize" not in page.text.casefold()
+
+
 def test_papers_indexed_counts_the_corpus_pool(client):
     from publicpapers.models import CorpusPaper
 

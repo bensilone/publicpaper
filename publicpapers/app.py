@@ -46,6 +46,7 @@ from publicpapers.service import (
     list_confirmed_papers,
     parse_leaderboard_window,
     public_paper,
+    pie_wedges,
     public_stats,
     recent_confirmed,
     recent_findings,
@@ -438,6 +439,8 @@ def create_app(settings: Settings) -> FastAPI:
             {
                 "papers": papers,
                 "stats": stats,
+                "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
+                "fields_opened": pie_wedges(stats.get("fields_opened") or []),
                 "findings": findings["findings"],
                 "leaders": leaders,
                 "fields": FIELDS,

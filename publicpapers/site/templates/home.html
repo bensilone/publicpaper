@@ -78,6 +78,49 @@
   </ul>
 </section>
 
+<section class="by-field" aria-label="Studies by field">
+  <div class="section-head">
+    <h2>Studies by field</h2>
+  </div>
+  <div class="field-switch">
+    <input class="field-radio" type="radio" name="field-view" id="fields-indexed" checked>
+    <input class="field-radio" type="radio" name="field-view" id="fields-opened">
+    <div class="field-tabs">
+      <label for="fields-indexed">Indexed</label>
+      <label for="fields-opened">Opened for checking</label>
+    </div>
+    {% set charts = [("is-indexed", "Indexed studies by field", fields_indexed), ("is-opened", "Studies opened for checking, by field", fields_opened)] %}
+    {% for panel_class, caption, wedges in charts %}
+    <div class="field-panel {{ panel_class }}">
+      {% if wedges %}
+      <figure class="field-chart">
+        <svg class="pie" viewBox="0 0 200 200" role="img" aria-label="{{ caption }}">
+          {% for wedge in wedges %}
+          <path class="pie-slice pie-{{ wedge.field }}" d="{{ wedge.path }}" tabindex="0">
+            <title>{{ wedge.label }}: {{ wedge.percent }}, {{ "{:,}".format(wedge.count) }}</title>
+          </path>
+          {% endfor %}
+        </svg>
+        <figcaption class="sr-only">{{ caption }}</figcaption>
+      </figure>
+      <ul class="field-legend">
+        {% for wedge in wedges %}
+        <li>
+          <span class="swatch pie-{{ wedge.field }}" aria-hidden="true"></span>
+          <span class="field-name">{{ wedge.label }}</span>
+          <span class="field-share">{{ wedge.percent }}</span>
+          <span class="field-count">{{ "{:,}".format(wedge.count) }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="field-empty">No studies in this set yet.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
 <div class="home-split">
   <section aria-label="Recent findings">
     <div class="section-head">

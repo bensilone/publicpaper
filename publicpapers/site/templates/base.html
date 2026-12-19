@@ -11,9 +11,16 @@
   <meta property="og:description" content="Advancing research, together.">
   <meta property="og:url" content="{{ canonical_origin }}{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
   <meta property="og:type" content="website">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="{{ canonical_origin }}/static/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Public Paper — Advancing research, together.">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Public Paper">
   <meta name="twitter:description" content="Advancing research, together.">
+  <meta name="twitter:image" content="{{ canonical_origin }}/static/og-image.png">
+  <meta name="twitter:image:alt" content="Public Paper — Advancing research, together.">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="/static/site.webmanifest">
   <script>

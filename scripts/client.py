@@ -62,7 +62,7 @@ def login(base: str) -> int:
         status, body = _exchange(base, "", "POST", "/api/auth/device/token", {"device_code": device_code})
         if body.get("token"):
             print(body["token"])
-            print("Signing in again revokes the previous token.", file=sys.stderr)
+            print("This key does not expire. Earlier keys stay active, up to 10.", file=sys.stderr)
             return 0
         if body.get("error") == "slow_down":
             interval += 5

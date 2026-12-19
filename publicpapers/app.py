@@ -37,6 +37,9 @@ from publicpapers.service import (
     assign_item,
     contributor_from_bearer,
     contributor_public,
+    list_api_tokens,
+    revoke_api_token,
+    revoke_api_tokens,
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
@@ -742,11 +745,16 @@ def create_app(settings: Settings) -> FastAPI:
             raise
         except httpx.HTTPError as exc:
             raise ApiError(502, "github_unreachable") from exc
-        _contributor, raw = upsert_github_contributor(session, profile)
+        contributor, raw = upsert_github_contributor(session, profile)
         response = templates.TemplateResponse(
             request,
             "auth.html",
-            {"ready": True, "token": raw, "dev_auth": settings.dev_auth},
+            {
+                "ready": True,
+                "token": raw,
+                "dev_auth": settings.dev_auth,
+                "tokens": list_api_tokens(session, contributor, raw),
+            },
         )
         response.set_cookie(
             "pp_token",
@@ -806,6 +814,37 @@ def create_app(settings: Settings) -> FastAPI:
             "me.html",
             {"contributor": contributor_public(contributor), "fields": FIELDS, "field_labels": FIELD_LABELS},
         )
+
+    @app.get("/api/me/tokens")
+    def api_list_tokens(
+        token: str = Depends(presented_token),
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return {"tokens": list_api_tokens(session, contributor, token)}
+
+    @app.delete("/api/me/tokens/{token_id}")
+    def api_revoke_token(
+        token_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        revoke_api_token(session, contributor, token_id)
+        return {"revoked": 1}
+
+    @app.delete("/api/me/tokens")
+    def api_revoke_tokens(
+        keep_current: bool = False,
+        token: str = Depends(presented_token),
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        """Revoke keys. keep_current=true keeps the key used on this request.
+
+        Omitting keep_current, or sending keep_current=false, revokes every key
+        for the account, including the current one.
+        """
+        return {"revoked": revoke_api_tokens(session, contributor, token, keep_current=keep_current)}
 
     @app.get("/api/me")
     def api_me(contributor=Depends(require_contributor), session: Session = Depends(db_session)):

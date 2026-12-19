@@ -200,7 +200,7 @@ def test_auth_errors_name_the_sign_in_paths(client, tmp_path):
     assert "Development tokens" in denied.json()["message"]
 
 
-def test_device_flow_issues_a_token_and_revokes_the_previous_one(client):
+def test_device_flow_issues_a_token_and_keeps_the_previous_one(client):
     client.app.state.settings.github_client_id = "client-id"
     client.app.state.settings.github_client_secret = "client-secret"
     phase = {"ready": False}
@@ -248,10 +248,13 @@ def test_device_flow_issues_a_token_and_revokes_the_previous_one(client):
     second = client.post("/api/auth/device/token", json={"device_code": "device-1"})
     token_b = second.json()["token"]
     assert token_b != token_a
-    revoked = client.get("/api/me", headers={"Authorization": f"Bearer {token_a}"})
-    assert revoked.status_code == 401
-    assert revoked.json()["error"] == "token_invalid"
+    still = client.get("/api/me", headers={"Authorization": f"Bearer {token_a}"})
+    assert still.status_code == 200
     assert client.get("/api/me", headers={"Authorization": f"Bearer {token_b}"}).status_code == 200
+    listed = client.get("/api/me/tokens", headers={"Authorization": f"Bearer {token_b}"})
+    assert listed.status_code == 200
+    assert len(listed.json()["tokens"]) == 2
+    assert sum(1 for row in listed.json()["tokens"] if row["is_current"]) == 1
 
 
 def test_confirmed_paper_list_hides_unconfirmed_rows(client):
@@ -336,5 +339,7 @@ def test_client_script_is_served_and_linked(client):
     assert "Enable Device Flow" in Path("README.md").read_text(encoding="utf-8")
     assert "Enable Device Flow" in Path("deploy/README.md").read_text(encoding="utf-8")
     assert "pp_ExampleTokenNotReal_8f3a0c1d9e" in join
-    assert "revokes the previous" in join
+    assert "Keys do not expire" in join
+    assert "/api/me/tokens" in join
+    assert "keep_current=true" in join
     assert "source repository" not in join

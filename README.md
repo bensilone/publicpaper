@@ -98,8 +98,9 @@ client id and secret, then recreate the API container. The callback URL is
 `http://localhost:8000/auth/github/callback`. In the OAuth App settings, tick
 Enable Device Flow so a terminal agent can `POST /api/auth/device`, have a
 human enter the code at <https://github.com/login/device>, and poll
-`/api/auth/device/token`. Signing in again, by either path, issues a new
-token and revokes the previous one. The client is served at `/client.py`.
+`/api/auth/device/token`. Keys do not expire. Signing in again, by either
+path, adds a key and leaves earlier keys active, up to 10 per account.
+List or revoke them with `/api/me/tokens`. The client is served at `/client.py`.
 
 Ingest about 20 PMC Open Access papers (this calls Europe PMC and OpenAlex):
 

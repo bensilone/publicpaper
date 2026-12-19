@@ -428,32 +428,102 @@ def contributor_from_bearer(
         raise ApiError(
             401,
             "token_invalid",
-            "That token is not valid. Signing in again revokes the previous token. " + hint,
+            "That token is not valid or was revoked. " + hint,
         )
     contributor = session.get(Contributor, found.contributor_id)
     if contributor is None:
         raise ApiError(
             401,
             "token_invalid",
-            "That token is not valid. Signing in again revokes the previous token. " + hint,
+            "That token is not valid or was revoked. " + hint,
         )
     return contributor
 
 
+TOKEN_CAP = 10
+
+
+def _token_digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 def issue_token(session: Session, contributor: Contributor) -> str:
-    """Issue one token and revoke every older token for this account."""
-    session.execute(delete(ApiToken).where(ApiToken.contributor_id == contributor.id))
+    """Issue one token. Older tokens stay active, up to 10 per account.
+
+    If this key would make 11, the oldest keys go first, ordered by
+    created_at and then by id. Keys do not expire.
+    """
+    existing = list(
+        session.scalars(
+            select(ApiToken)
+            .where(ApiToken.contributor_id == contributor.id)
+            .order_by(ApiToken.created_at.asc(), ApiToken.id.asc())
+        )
+    )
+    overflow = len(existing) - (TOKEN_CAP - 1)
+    if overflow > 0:
+        for row in existing[:overflow]:
+            session.delete(row)
+        session.flush()
     raw = "pp_" + secrets.token_urlsafe(32)
     session.add(
         ApiToken(
             id=new_id(),
             contributor_id=contributor.id,
-            token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            token_hash=_token_digest(raw),
             created_at=utcnow(),
         )
     )
     session.flush()
     return raw
+
+
+def list_api_tokens(session: Session, contributor: Contributor, current_token: str) -> list[dict]:
+    """Active keys for this account, newest first. Hashes and raw keys are omitted."""
+    digest = _token_digest(current_token) if current_token.startswith("pp_") else ""
+    rows = session.scalars(
+        select(ApiToken)
+        .where(ApiToken.contributor_id == contributor.id)
+        .order_by(ApiToken.created_at.desc(), ApiToken.id.desc())
+    )
+    return [
+        {
+            "id": row.id,
+            "created_at": as_utc(row.created_at).isoformat(),
+            "is_current": bool(digest) and row.token_hash == digest,
+        }
+        for row in rows
+    ]
+
+
+def revoke_api_token(session: Session, contributor: Contributor, token_id: str) -> None:
+    row = session.get(ApiToken, token_id)
+    if row is None or row.contributor_id != contributor.id:
+        raise ApiError(404, "token_not_found", "No API key with that id belongs to this account.")
+    session.delete(row)
+    session.flush()
+
+
+def revoke_api_tokens(
+    session: Session,
+    contributor: Contributor,
+    current_token: str,
+    *,
+    keep_current: bool,
+) -> int:
+    """Revoke keys for this account. keep_current leaves the key used on this request."""
+    digest = _token_digest(current_token) if current_token.startswith("pp_") else ""
+    rows = list(
+        session.scalars(select(ApiToken).where(ApiToken.contributor_id == contributor.id))
+    )
+    revoked = 0
+    for row in rows:
+        if keep_current and digest and row.token_hash == digest:
+            continue
+        session.delete(row)
+        revoked += 1
+    session.flush()
+    return revoked
 
 
 def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:

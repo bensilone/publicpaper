@@ -83,10 +83,67 @@ def _dash_fold(value: str) -> str:
     return value
 
 
+_POWER_IN_TEXT = re.compile(
+    r"(?<![\d.])10(?:"
+    r"\s*\^\s*\{?\s*[+\-]?\d+\s*\}?"
+    r"|\s*[+\-]\d+"
+    r"|[+\-]\d+"
+    r"|[⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+    r")"
+)
+_PRINTED_NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?!\d)")
+
+
+def _power_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
+    """Spans where the quote prints a power of ten equal to the submitted value."""
+    from decimal import Decimal, InvalidOperation
+
+    from publicpapers.checks.numbers import scientific_decimal
+
+    expanded = scientific_decimal(needle)
+    if expanded is None:
+        try:
+            wanted = Decimal(needle.strip())
+        except (InvalidOperation, ValueError):
+            return []
+    else:
+        wanted = Decimal(expanded)
+    found: list[tuple[int, int]] = []
+    haystack = _dash_fold(fold_text(haystack))
+    for match in _POWER_IN_TEXT.finditer(haystack):
+        printed = scientific_decimal(match.group(0))
+        if printed is not None and Decimal(printed) == wanted:
+            found.append((match.start(), match.end()))
+    return found
+
+
+def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
+    """Match a JSON number to a printed value, including trailing zeros such as 29.00."""
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        wanted = Decimal(str(needle).strip())
+    except (InvalidOperation, ValueError):
+        return []
+    found: list[tuple[int, int]] = []
+    haystack = _dash_fold(fold_text(haystack))
+    for match in _PRINTED_NUMBER.finditer(haystack):
+        try:
+            printed = Decimal(match.group(0))
+        except InvalidOperation:
+            continue
+        if printed == wanted:
+            found.append((match.start(), match.end()))
+    return found
+
+
 def number_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     folded = _dash_fold(fold_text(haystack))
     from publicpapers.checks.numbers import ascii_number
 
+    powers = _power_spans(needle, haystack)
+    if powers:
+        return powers
     canonical = fold_text(ascii_number(needle))
     pattern = _number_pattern(canonical)
     if pattern is None:
@@ -132,7 +189,15 @@ def _ground_numbers(quote: str, fields: list[tuple[str, object]]) -> None:
         if value is None or value == "" or isinstance(value, bool):
             continue
         shown = value
-        span = _free_span(str(value), quote, occupied)
+        span = None
+        # JSON numbers cannot keep the trailing zeros in a printed df such as 29.00.
+        if field in {"df", "df2", "n"} and isinstance(value, (int, float)):
+            for start, end in _equal_value_spans(format(value, "f") if isinstance(value, float) else str(value), quote):
+                if all(end <= used_start or start >= used_end for used_start, used_end in occupied):
+                    span = (start, end)
+                    break
+        if span is None:
+            span = _free_span(str(value), quote, occupied)
         if span is None:
             raise _missing_from_quote(field, shown)
         occupied.append(span)

@@ -130,12 +130,35 @@ def _initial_chars(token: str) -> str:
     return ""
 
 
-def _is_initial(token: str) -> bool:
-    if _initial_chars(token):
-        return True
-    # "JB", "JCB", and "JA" are initials. "Gunawan" and "Hong" are words.
+def _glued_initials(token: str) -> bool:
+    """A 2-4 letter all-caps cluster, which may be initials or a short surname."""
     letters = token.strip(" .")
     return 2 <= len(letters) <= 4 and letters.isalpha() and letters.isupper()
+
+
+def _is_initial(token: str) -> bool:
+    return bool(_initial_chars(token))
+
+
+def _initial_at(parts: list[str], index: int) -> bool:
+    """Initials in context. ALL-CAPS family names such as LI and CUI stay surnames.
+
+    "JB" and "JCB" have no vowel, so they are initials. "JA" is initials only
+    after a particle surname, as in "De Oliveira JA". "LI" and "NG" are surnames.
+    """
+    token = parts[index]
+    if _is_initial(token):
+        return True
+    if not _glued_initials(token):
+        return False
+    letters = token.strip(" .")
+    if letters == "NG":
+        return False
+    if not any(char in "AEIOUY" for char in letters):
+        return True
+    if index == len(parts) - 1 and any(_token_key(part) in _PARTICLES for part in parts[:index]):
+        return True
+    return False
 
 
 def _token_key(token: str) -> str:
@@ -233,18 +256,18 @@ def _split_author(raw: str) -> tuple[str, str]:
     parts = _tokens(text)
     if not parts:
         return "", ""
-    if all(_is_initial(part) for part in parts):
+    if all(_initial_at(parts, index) for index in range(len(parts))):
         return "", ""
-    if _is_initial(parts[-1]):
+    if _initial_at(parts, len(parts) - 1):
         index = len(parts) - 1
-        while index > 0 and _is_initial(parts[index]):
+        while index > 0 and _initial_at(parts, index):
             index -= 1
         surname = _norm_name(" ".join(parts[: index + 1]))
         initials = "".join(_first_letter(part) for part in parts[index + 1 :])
         return surname, initials
-    if _is_initial(parts[0]):
+    if _initial_at(parts, 0):
         index = 0
-        while index < len(parts) - 1 and _is_initial(parts[index]):
+        while index < len(parts) - 1 and _initial_at(parts, index):
             index += 1
         initials = "".join(_first_letter(part) for part in parts[:index])
         return _norm_name(" ".join(parts[index:])), initials
@@ -294,7 +317,7 @@ def author_keys(raw: str) -> list[str]:
     if not text or "," in (raw or ""):
         return keys
     parts = _tokens(text)
-    if len(parts) < 2 or any(_is_initial(part) for part in parts):
+    if len(parts) < 2 or any(_initial_at(parts, index) for index in range(len(parts))):
         return keys
     for surname, given in _trailing_surnames(parts):
         key = _author_key(surname, _initial_letters(" ".join(given)))

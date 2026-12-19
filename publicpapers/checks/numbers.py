@@ -9,13 +9,62 @@ from decimal import Decimal, ROUND_HALF_UP
 from publicpapers.checks.errors import ExtractionError
 
 
+_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+# Spaces on both sides of the minus are subtraction, not a power of ten.
+_POWER_OF_TEN = re.compile(
+    r"^10(?:"
+    r"\s*\^\s*\{?\s*([+-]?\d+)\s*\}?"
+    r"|\s*([+-])(\d+)"
+    r"|([+-])\s*(\d+)"
+    r")$"
+)
+_SCI_NOTATION = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
+
+
+def _dash_fold_keep_space(raw: str) -> str:
+    text = unicodedata.normalize("NFKC", raw.strip())
+    text = text.translate(_SUPERSCRIPT)
+    for dash in ("\u2212", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014"):
+        text = text.replace(dash, "-")
+    return text
+
+
+def scientific_decimal(raw: str) -> str | None:
+    """Plain decimal for 1e-4, 10^-4, 10 −4, and 10⁻⁴. None when the text is not that form.
+
+    "10 - 4" has spaces on both sides of the minus, so it stays subtraction.
+    """
+    text = _dash_fold_keep_space(raw)
+    if re.search(r"\d\s+-\s+\d", text):
+        return None
+    compact = re.sub(r"\s+", "", text)
+    if _SCI_NOTATION.match(compact):
+        value = Decimal(compact)
+        return format(value, "f")
+    match = _POWER_OF_TEN.match(text)
+    if match is None:
+        return None
+    if match.group(1) is not None:
+        exponent = int(match.group(1))
+    elif match.group(2) is not None:
+        exponent = int(match.group(2) + match.group(3))
+    else:
+        exponent = int(match.group(4) + match.group(5))
+    value = Decimal(10) ** exponent
+    return format(value, "f")
+
+
 def ascii_number(raw: str) -> str:
     """Printed numbers become ASCII before parsing.
 
     U+2212, U+2012, and U+2013 are minus signs. Non-breaking and thin spaces
     are removed. Compatibility digits such as ５.２０ become 5.20. A leading
-    "." is left for the parser, which already accepts ".05".
+    "." is left for the parser, which already accepts ".05". Scientific
+    notation and a bare power of ten become a plain decimal.
     """
+    expanded = scientific_decimal(raw)
+    if expanded is not None:
+        return expanded
     text = unicodedata.normalize("NFKC", raw.strip())
     for dash in ("\u2212", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014"):
         text = text.replace(dash, "-")

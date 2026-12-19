@@ -399,6 +399,20 @@ def test_a_retire_failure_does_not_stop_later_startup(client, monkeypatch, caplo
         follow.close()
 
 
+def test_inequalities_survive_tag_stripping():
+    plain = jats_to_plain(
+        "<p>The fitted model used a threshold of p < 0.05 and p<0.001.</p>"
+    )
+    assert plain == "The fitted model used a threshold of p < 0.05 and p<0.001."
+    wider = jats_to_plain("Keep p <= 0.05, p <.01, and a <- 1, but drop <italic>this</italic>.")
+    assert "p <= 0.05" in wider
+    assert "p <.01" in wider
+    assert "a <- 1" in wider
+    assert "this" in wider
+    assert "<" not in wider.replace("<=", "").replace("<.", "").replace("<-", "")
+    assert jats_to_plain("<sup>2</sup> and </p><xref rid=\"b1\">note</xref>") == "2 and note"
+
+
 def test_jats_captions_and_short_fragments_are_not_claims():
     raw = (
         "<p>Figure 1. <xref>The fitted model uses 12 free parameters in the "

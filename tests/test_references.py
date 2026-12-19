@@ -488,3 +488,77 @@ def test_hyphenated_initials_match_the_quote_and_crossref():
     assert label == REFERENCE_METADATA_MISMATCH
     assert evidence["authors_printed_matched"] == "4/5"
     assert evidence["authors_match"] is False
+
+
+def test_multiword_family_names_match_structured_records():
+    """Initials can sit on either side of a compound surname or a particle."""
+    from publicpapers.checks.references import authors_match, family_name, work_from_crossref
+
+    assert family_name("M. Carensia Gunawan") == "carensia gunawan"
+    assert family_name("Taghavi Pourianazar N") == "taghavi pourianazar"
+    assert family_name("De Oliveira JA") == "de oliveira"
+    assert family_name("Van Der Berg AB") == "van der berg"
+
+    cases = [
+        (
+            ["A. Dalimunthe", "M. Carensia Gunawan", "Z. Dhiya Utari"],
+            ["Aminah Dalimunthe", "Mega Carensia Gunawan", "Zahirah Dhiya Utari"],
+            3,
+        ),
+        (
+            ["Taghavi Pourianazar N", "Abdullah N"],
+            ["Negar Taghavi Pourianazar", "Narin Abdullah"],
+            2,
+        ),
+        (
+            ["Goulardins JB", "Marques JCB", "De Oliveira JA"],
+            ["Juliana B. Goulardins", "Joana C. B. Marques", "Jorge A. De Oliveira"],
+            3,
+        ),
+    ]
+    for printed, record, count in cases:
+        ok, _score, matched, printed_count = authors_match(printed, record, et_al=False)
+        assert (ok, matched, printed_count) == (True, count, count), printed
+
+    message = {
+        "DOI": "10.1000/names",
+        "title": ["Compound surnames"],
+        "author": [
+            {"given": "Aminah", "family": "Dalimunthe"},
+            {"given": "Mega", "family": "Carensia Gunawan"},
+            {"given": "Zahirah", "family": "Dhiya Utari"},
+        ],
+        "issued": {"date-parts": [[2020]]},
+    }
+    work = work_from_crossref(message)
+    ok, _score, matched, printed_count = authors_match(
+        ["A. Dalimunthe", "M. Carensia Gunawan", "Z. Dhiya Utari"],
+        work.authors,
+        et_al=False,
+    )
+    assert (ok, matched, printed_count) == (True, 3, 3)
+
+    ok, _score, matched, printed_count = authors_match(
+        ["A. Smith", "M. Jones"],
+        ["Aminah Dalimunthe", "Mega Carensia Gunawan", "Zahirah Dhiya Utari"],
+        et_al=False,
+    )
+    assert (ok, matched, printed_count) == (False, 0, 2)
+    ok, _score, matched, printed_count = authors_match(
+        ["M. Carensia Gunawan"],
+        ["Zoe Carensia Gunawan"],
+        et_al=False,
+    )
+    assert matched == 0
+    ok, _score, matched, printed_count = authors_match(
+        ["De Oliveira JA"],
+        ["Jorge A. Silva"],
+        et_al=False,
+    )
+    assert matched == 0
+    ok, _score, matched, printed_count = authors_match(
+        ["Taghavi Pourianazar N"],
+        ["Negar Smith"],
+        et_al=False,
+    )
+    assert matched == 0

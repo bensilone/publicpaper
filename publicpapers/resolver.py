@@ -87,42 +87,79 @@ class CrossrefResolver(WorkResolver):
         return payload
 
     def _search_without_doi(self, extraction: dict, title: str) -> ResolvedWork:
-        """Match a citation that has no DOI on title, and on authors and year when printed."""
-        authors = extraction.get("authors") if isinstance(extraction.get("authors"), list) else []
+        """Match a citation that has no DOI on title.
+
+        The query is the title, not the title plus every author. A source that
+        has no record, or that rejects the query, is a miss. A timeout or a
+        5xx is an outage for that source only. The search is an outage when
+        every source fails that way.
+        """
+        short = " ".join(title.split())[:240]
         year = extraction.get("year")
-        query_parts = [title, *[str(name) for name in authors if isinstance(name, str)]]
-        if isinstance(year, int):
-            query_parts.append(str(year))
-        query = " ".join(part for part in query_parts if part.strip())
+        if isinstance(year, str) and year.strip().isdigit():
+            year = int(year.strip())
+        year_i = year if isinstance(year, int) else None
+        fetchers = (
+            lambda: self._crossref_bibliographic(short, title),
+            lambda: self._openalex_search(short, year_i),
+            lambda: self._europepmc_title(short),
+        )
         best_score = 0.0
         best: ResolvedWork | None = None
-        for candidate in (
-            self._crossref_bibliographic(query, title),
-            self._openalex_search(title, year if isinstance(year, int) else None),
-        ):
+        failures = 0
+        for fetch in fetchers:
+            try:
+                candidate = fetch()
+            except UpstreamError:
+                failures += 1
+                continue
             if candidate is None or not candidate.found:
                 continue
             _matched, score = best_title_match(title, candidate)
             if score > best_score:
                 best_score = score
                 best = candidate
-        if best is None or best_score < 0.82:
-            return ResolvedWork(found=False)
-        return best
+            if best_score >= 0.82:
+                return best
+        if best is not None and best_score >= 0.82:
+            return best
+        if failures == len(fetchers):
+            raise UpstreamError("title_search_failed")
+        return ResolvedWork(found=False)
 
-    def _crossref_bibliographic(self, query: str, title: str) -> ResolvedWork | None:
+    def _request_json(self, url: str, params: dict, code: str) -> dict | None:
+        """JSON object, or None when this source has nothing to compare.
+
+        404 and other 4xx responses are empty results. 429, 5xx, and network
+        errors are outages.
+        """
         try:
             response = self.client.get(
-                "https://api.crossref.org/works",
-                params={"query.bibliographic": query, "rows": "5"},
+                url,
+                params=params,
                 headers=self._headers(),
-                follow_redirects=False,
+                follow_redirects=True,
+                timeout=20.0,
             )
         except httpx.HTTPError as exc:
-            raise UpstreamError("crossref_failed") from exc
+            raise UpstreamError(code) from exc
+        if response.status_code in {400, 404, 410, 414, 422}:
+            return None
+        if response.status_code == 429 or response.status_code >= 500:
+            raise UpstreamError(code)
         if response.status_code != 200:
-            raise UpstreamError("crossref_failed")
-        items = (self._json_object(response, "crossref_failed").get("message") or {}).get("items") or []
+            raise UpstreamError(code)
+        return self._json_object(response, code)
+
+    def _crossref_bibliographic(self, query: str, title: str) -> ResolvedWork | None:
+        payload = self._request_json(
+            "https://api.crossref.org/works",
+            {"query.bibliographic": query, "rows": "5"},
+            "crossref_failed",
+        )
+        if not payload:
+            return None
+        items = (payload.get("message") or {}).get("items") or []
         best: tuple[float, ResolvedWork] | None = None
         for item in items:
             if not isinstance(item, dict):
@@ -137,18 +174,10 @@ class CrossrefResolver(WorkResolver):
         params = {"search": title, "per-page": "5"}
         if year is not None:
             params["filter"] = f"publication_year:{year}"
-        try:
-            response = self.client.get(
-                "https://api.openalex.org/works",
-                params=params,
-                headers=self._headers(),
-                follow_redirects=False,
-            )
-        except httpx.HTTPError as exc:
-            raise UpstreamError("openalex_failed") from exc
-        if response.status_code != 200:
-            raise UpstreamError("openalex_failed")
-        results = self._json_object(response, "openalex_failed").get("results") or []
+        payload = self._request_json("https://api.openalex.org/works", params, "openalex_failed")
+        if not payload:
+            return None
+        results = payload.get("results") or []
         best: tuple[float, ResolvedWork] | None = None
         for item in results:
             if not isinstance(item, dict):
@@ -158,6 +187,57 @@ class CrossrefResolver(WorkResolver):
             if best is None or score > best[0]:
                 best = (score, work)
         return best[1] if best else None
+
+    def _europepmc_title(self, title: str) -> ResolvedWork | None:
+        quoted = title.replace('"', " ")
+        payload = self._request_json(
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            {"query": f'TITLE:"{quoted}"', "format": "json", "pageSize": "5", "resultType": "lite"},
+            "europepmc_search_failed",
+        )
+        if not payload:
+            return None
+        results = ((payload.get("resultList") or {}).get("result") or []) if isinstance(payload.get("resultList"), dict) else []
+        best: tuple[float, ResolvedWork] | None = None
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            work = _work_from_europepmc(item)
+            _matched, score = best_title_match(title, work)
+            if best is None or score > best[0]:
+                best = (score, work)
+        return best[1] if best else None
+
+
+def _work_from_europepmc(item: dict) -> ResolvedWork:
+    title = item.get("title")
+    shown = title.strip() if isinstance(title, str) else ""
+    raw_year = item.get("pubYear")
+    year = None
+    if isinstance(raw_year, int) and not isinstance(raw_year, bool):
+        year = raw_year
+    elif isinstance(raw_year, str) and raw_year.strip().isdigit():
+        year = int(raw_year.strip())
+    doi = norm_doi(item.get("doi") if isinstance(item.get("doi"), str) else "")
+    return ResolvedWork(
+        found=bool(shown),
+        doi=doi or None,
+        title=shown or None,
+        authors=_europepmc_authors(str(item.get("authorString") or "")),
+        year=year,
+        retracted=str(item.get("isRetracted") or "").upper() == "Y",
+        source="europepmc",
+    )
+
+
+def _europepmc_authors(raw: str) -> list[str]:
+    text = " ".join(raw.split())
+    if not text:
+        return []
+    pieces = [part.strip() for part in text.split(";") if part.strip()]
+    if len(pieces) == 1 and ", " in pieces[0]:
+        pieces = [part.strip() for part in pieces[0].split(", ") if part.strip()]
+    return pieces
 
 
 def load_retraction_dois(path: str | None) -> set[str]:

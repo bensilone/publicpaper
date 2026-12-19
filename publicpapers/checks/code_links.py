@@ -216,7 +216,8 @@ _LISTING_HOSTS = frozenset(
         "archive.softwareheritage.org",
     }
 )
-_TAG = re.compile(r"<[^>]+>")
+# A tag name starts with a letter. "< 0.05", "<0.001", "<=", and "<-" are inequalities.
+_TAG = re.compile(r"<(?:/|!|\?)?[A-Za-z][^>]*>")
 _ARCHIVE_EXTENSIONS = (".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar", ".7z", ".rar")
 
 

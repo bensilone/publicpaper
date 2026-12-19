@@ -131,7 +131,11 @@ def _initial_chars(token: str) -> str:
 
 
 def _is_initial(token: str) -> bool:
-    return bool(_initial_chars(token))
+    if _initial_chars(token):
+        return True
+    # "JB", "JCB", and "JA" are initials. "Gunawan" and "Hong" are words.
+    letters = token.strip(" .")
+    return 2 <= len(letters) <= 4 and letters.isalpha() and letters.isupper()
 
 
 def _token_key(token: str) -> str:
@@ -292,12 +296,34 @@ def author_keys(raw: str) -> list[str]:
     parts = _tokens(text)
     if len(parts) < 2 or any(_is_initial(part) for part in parts):
         return keys
+    for surname, given in _trailing_surnames(parts):
+        key = _author_key(surname, _initial_letters(" ".join(given)))
+        if key and key not in keys:
+            keys.append(key)
     if _token_key(parts[0]) in _PARTICLES:
         return keys
     swapped = _author_key(_norm_name(parts[0]), _initial_letters(" ".join(parts[1:])))
     if swapped and swapped not in keys:
         keys.append(swapped)
     return keys
+
+
+def _trailing_surnames(parts: list[str]) -> list[tuple[str, list[str]]]:
+    """Surname tails of a given-name-first string, with particles kept on the surname.
+
+    "Mega Carensia Gunawan" yields Gunawan and Carensia Gunawan. The tail stops
+    at three words, so a long given name is not treated as part of the surname.
+    """
+    count = len(parts)
+    index = count - 1
+    while index > 0 and _token_key(parts[index - 1]) in _PARTICLES:
+        index -= 1
+    found: list[tuple[str, list[str]]] = []
+    start = index
+    while start >= 0 and (count - start) <= 3:
+        found.append((_norm_name(" ".join(parts[start:])), parts[:start]))
+        start -= 1
+    return found
 
 
 def family_set(names: list[str]) -> set[str]:
@@ -309,9 +335,17 @@ def family_set(names: list[str]) -> set[str]:
     return found
 
 
+def _split_key(key: str) -> tuple[str, str]:
+    """Surname and the one-letter initial. The surname may contain spaces."""
+    surname, sep, initial = key.rpartition(" ")
+    if sep and len(initial) == 1 and initial.isalpha():
+        return surname, initial
+    return key, ""
+
+
 def _authors_compatible(left: str, right: str) -> bool:
-    left_surname, _, left_initial = left.partition(" ")
-    right_surname, _, right_initial = right.partition(" ")
+    left_surname, left_initial = _split_key(left)
+    right_surname, right_initial = _split_key(right)
     if left_surname != right_surname:
         return False
     if not left_initial or not right_initial:

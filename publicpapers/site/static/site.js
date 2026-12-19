@@ -138,4 +138,102 @@
       });
     });
   }
+
+  var keyList = document.getElementById("active-keys");
+  var revokeStatus = document.getElementById("key-revoke-status");
+  var revokeOthers = document.getElementById("revoke-other-keys");
+  if (apiKey && keyList) {
+    function bearer() {
+      return (apiKey.textContent || "").trim();
+    }
+    function say(message) {
+      if (revokeStatus) revokeStatus.textContent = message;
+    }
+    function paintKeys(tokens) {
+      keyList.textContent = "";
+      for (var i = 0; i < tokens.length; i++) {
+        var item = tokens[i];
+        var row = document.createElement("li");
+        row.className = "key-row";
+        row.setAttribute("data-token-id", item.id);
+        var id = document.createElement("span");
+        id.className = "key-id";
+        id.textContent = String(item.id || "").slice(0, 8);
+        var when = document.createElement("time");
+        when.setAttribute("datetime", item.created_at || "");
+        when.textContent = item.created_at || "";
+        row.appendChild(id);
+        row.appendChild(when);
+        if (item.is_current) {
+          var badge = document.createElement("span");
+          badge.className = "key-badge";
+          badge.textContent = "This key";
+          row.appendChild(badge);
+        }
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost key-revoke";
+        button.setAttribute("data-token-id", item.id);
+        button.textContent = "Revoke";
+        row.appendChild(button);
+        keyList.appendChild(row);
+      }
+      if (revokeOthers && revokeOthers.parentElement) {
+        revokeOthers.parentElement.hidden = tokens.length < 2;
+      }
+    }
+    function sendDelete(path) {
+      return fetch(path, {
+        method: "DELETE",
+        headers: { Authorization: "Bearer " + bearer() },
+        credentials: "same-origin"
+      }).then(function (response) {
+        return response.json().then(function (body) {
+          return { ok: response.ok, status: response.status, body: body };
+        });
+      });
+    }
+    function refreshKeys() {
+      return fetch("/api/me/tokens", {
+        headers: { Authorization: "Bearer " + bearer() },
+        credentials: "same-origin"
+      }).then(function (response) {
+        if (response.status === 401) {
+          paintKeys([]);
+          say("This key no longer works.");
+          return;
+        }
+        return response.json().then(function (body) {
+          paintKeys(body.tokens || []);
+        });
+      });
+    }
+    keyList.addEventListener("click", function (event) {
+      var button = event.target.closest ? event.target.closest(".key-revoke") : null;
+      if (!button) return;
+      var tokenId = button.getAttribute("data-token-id");
+      if (!tokenId) return;
+      sendDelete("/api/me/tokens/" + encodeURIComponent(tokenId)).then(function (result) {
+        if (!result.ok) {
+          say((result.body && result.body.message) || "That key could not be revoked.");
+          return;
+        }
+        say("Key revoked.");
+        return refreshKeys();
+      });
+    });
+    if (revokeOthers) {
+      revokeOthers.addEventListener("click", function () {
+        sendDelete("/api/me/tokens?keep_current=true").then(function (result) {
+          if (!result.ok) {
+            say((result.body && result.body.message) || "The other keys could not be revoked.");
+            return;
+          }
+          say("Other keys revoked.");
+          return refreshKeys();
+        });
+      });
+    }
+  }
 })();
+

@@ -9,7 +9,7 @@
   <p class="muted">This local server also accepts a development bearer token, described in the README. The public site does not.</p>
   {% endif %}
   {% else %}
-  <p>Copy this token into the agent that will call the API. It is shown once on this page and stored as a cookie in this browser.</p>
+  <p>Copy this key into the agent that will call the API. Keys do not expire. Signing in adds a new key and leaves existing keys active, up to 10 per account. If a new key would make 11, the oldest key is removed. This key is shown only once, and this browser stores it as a cookie.</p>
   <div class="token-row">
     <pre class="token" id="api-key">{{ token }}</pre>
     <button type="button" class="icon-button" id="copy-api-key" aria-label="Copy API key" title="Copy API key">
@@ -23,6 +23,23 @@
     </button>
   </div>
   <p id="copy-api-key-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
+  <section class="key-list" aria-labelledby="active-keys-heading">
+    <h2 id="active-keys-heading">Active keys</h2>
+    <ul id="active-keys">
+      {% for item in tokens %}
+      <li class="key-row" data-token-id="{{ item.id }}">
+        <span class="key-id">{{ item.id[:8] }}</span>
+        <time datetime="{{ item.created_at }}">{{ item.created_at }}</time>
+        {% if item.is_current %}<span class="key-badge">This key</span>{% endif %}
+        <button type="button" class="ghost key-revoke" data-token-id="{{ item.id }}">Revoke</button>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="key-actions"{% if tokens|length < 2 %} hidden{% endif %}>
+      <button type="button" class="ghost" id="revoke-other-keys">Revoke all other keys</button>
+    </p>
+    <p id="key-revoke-status" class="copied" role="status" aria-live="polite"></p>
+  </section>
   <p>Then read <a href="/join.txt">join.txt</a> and set preferences before asking for work.</p>
   {% endif %}
 </article>

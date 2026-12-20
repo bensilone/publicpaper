@@ -206,6 +206,26 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
+    # Consensus abstract backfill looks up the opened paper. Most corpus rows
+    # are still unopened, so the partial index stays small.
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_papers_paper_id
+    ON corpus_papers (paper_id)
+    WHERE paper_id IS NOT NULL
+    """,
+    # Question-pool supply walks unopened rows in sample_key order and stops
+    # at LIMIT. rich is omitted so the probe does not split on that flag.
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_unopened_field_sample
+    ON corpus_papers (field, sample_key)
+    WHERE paper_id IS NULL AND status = 'indexed'
+    """,
+    # Hourly abstract copy starts from papers that still have none.
+    """
+    CREATE INDEX IF NOT EXISTS ix_papers_missing_abstract
+    ON papers (id)
+    WHERE abstract_text IS NULL
+    """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_suggestion_open
     ON metadata_suggestions (item_id, kind) WHERE status = 'open'
@@ -527,6 +547,28 @@ def _run_ddl(engine, statement: str) -> None:
             if attempt == 2:
                 return
             time.sleep(0.2 * (attempt + 1))
+
+
+_CORPUS_PAPER_ID_INDEX = """
+CREATE INDEX IF NOT EXISTS ix_corpus_papers_paper_id
+ON corpus_papers (paper_id)
+WHERE paper_id IS NOT NULL
+"""
+
+
+def ensure_corpus_paper_id_index(engine) -> None:
+    """Index corpus rows that already point at an opened paper.
+
+    Consensus looks up abstracts by paper_id. The partial index stays small
+    because most corpus rows are still unopened. A lock timeout is logged and
+    the job continues; the next boot tries again.
+    """
+    if "corpus_papers" not in set(inspect(engine).get_table_names()):
+        return
+    with engine.connect() as conn:
+        if _index_exists(conn, "ix_corpus_papers_paper_id", engine.dialect.name):
+            return
+    _run_ddl(engine, _CORPUS_PAPER_ID_INDEX)
 
 
 def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:

@@ -41,9 +41,14 @@ def main(argv: list[str] | None = None) -> int:
     log.info("consensus start full=%s", args.full)
     engine = make_engine(settings.database_url)
     log.info("consensus phase=schema")
-    # Corpus indexes are created by the API boot, not here. CREATE INDEX on
-    # corpus_papers locks that table while the backfill is writing it.
+    # Corpus sample indexes are created by the corpus job, not here. CREATE INDEX
+    # on corpus_papers locks that table while the backfill is writing it.
     init_db(engine, corpus_indexes=False)
+    # The paper_id lookup index is partial and small. Other corpus indexes stay
+    # with the corpus job so a backfill is not locked by CREATE INDEX.
+    from publicpapers.db import ensure_corpus_paper_id_index
+
+    ensure_corpus_paper_id_index(engine)
     log.info("consensus phase=schema done elapsed=%.2f", time.perf_counter() - started)
     factory = make_session_factory(engine)
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
@@ -124,10 +129,28 @@ def run_consensus(
     log.info("consensus phase=suggestions")
     resolved = resolve_open_suggestions(session, settings)
     session.commit()
+    log.info(
+        "consensus phase=suggestions done resolved=%s elapsed=%.2f",
+        resolved,
+        time.perf_counter() - clock,
+    )
+    # Confirmation commits already landed in the recompute chunks. Persist the
+    # watermark before corpus maintenance so a later timeout does not replay
+    # the same papers on the next hourly run.
+    _save_watermark(session, mark)
+    session.commit()
+    log.info("consensus phase=watermark saved elapsed=%.2f", time.perf_counter() - clock)
+
     from publicpapers.checks.code_links import recheck_code_links
     from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool, repair_garbled_units
 
+    log.info("consensus phase=recheck_code_links")
     recheck_code_links(session)
+    log.info(
+        "consensus phase=recheck_code_links done elapsed=%.2f",
+        time.perf_counter() - clock,
+    )
+    log.info("consensus phase=abstracts")
     try:
         copied = backfill_paper_abstracts(session)
         session.commit()
@@ -136,6 +159,12 @@ def run_consensus(
         log.warning("question_pool abstract backfill skipped: %s", type(exc).__name__)
         copied = 0
     log.info("question_pool abstracts_copied=%s", copied)
+    log.info(
+        "consensus phase=abstracts done copied=%s elapsed=%.2f",
+        copied,
+        time.perf_counter() - clock,
+    )
+    log.info("consensus phase=garbled_units")
     try:
         repaired, garbled = repair_garbled_units(session)
         session.commit()
@@ -144,6 +173,13 @@ def run_consensus(
         log.warning("garbled unit repair skipped: %s", type(exc).__name__)
         repaired, garbled = 0, 0
     log.info("repaired_garbled_units repaired=%s retired=%s", repaired, garbled)
+    log.info(
+        "consensus phase=garbled_units done repaired=%s retired=%s elapsed=%.2f",
+        repaired,
+        garbled,
+        time.perf_counter() - clock,
+    )
+    log.info("consensus phase=question_pool")
     try:
         with session.begin_nested():
             added = refill_question_pool(
@@ -156,11 +192,15 @@ def run_consensus(
         log.warning("question_pool skipped: %s", type(exc).__name__)
         added = 0
     log.info("question_pool added=%s", added)
-    _save_watermark(session, mark)
+    log.info(
+        "consensus phase=question_pool done added=%s elapsed=%.2f",
+        added,
+        time.perf_counter() - clock,
+    )
     session.commit()
     elapsed = time.perf_counter() - clock
     log.info(
-        "consensus phase=suggestions resolved=%s elapsed=%.2f",
+        "consensus phase=maintenance done resolved=%s elapsed=%.2f",
         resolved,
         elapsed,
     )

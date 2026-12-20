@@ -44,8 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     # Corpus sample indexes are created by the corpus job, not here. CREATE INDEX
     # on corpus_papers locks that table while the backfill is writing it.
     init_db(engine, corpus_indexes=False)
-    # The paper_id lookup index is partial and small. Other corpus indexes stay
-    # with the corpus job so a backfill is not locked by CREATE INDEX.
+    # The paper_id lookup index is partial. Postgres builds it concurrently so
+    # a corpus backfill can keep writing. Other corpus indexes stay with the
+    # corpus job.
     from publicpapers.db import ensure_corpus_paper_id_index
 
     ensure_corpus_paper_id_index(engine)

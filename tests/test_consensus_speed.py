@@ -154,6 +154,7 @@ def test_full_recompute_of_thirty_thousand_items_is_bounded(client):
 def test_abstract_backfill_copies_by_doi_pmcid_and_paper_id(client):
     from datetime import datetime, timezone
 
+    from publicpapers.db import ensure_corpus_paper_id_index
     from publicpapers.discovery import backfill_paper_abstracts
     from publicpapers.models import CorpusPaper, Paper
 
@@ -162,6 +163,7 @@ def test_abstract_backfill_copies_by_doi_pmcid_and_paper_id(client):
         "The estimate is uncertain once age and site are both in the model."
     )
     now = datetime.now(timezone.utc)
+    ensure_corpus_paper_id_index(client.app.state.engine)
     session = client.app.state.Session()
     try:
         papers = []
@@ -420,3 +422,336 @@ def test_postgres_supply_probe_uses_sample_index(client):
             "ix_corpus_unopened_field_sample",
         )
     ), plan
+
+
+def _add_open_paper(session, *, paper_id, doi, pmcid, abstract=None):
+    from datetime import datetime, timezone
+
+    from publicpapers.models import Paper
+
+    session.add(
+        Paper(
+            id=paper_id,
+            doi=doi,
+            pmcid=pmcid,
+            title=paper_id,
+            authors=[],
+            year=2020,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash=f"sha256:{paper_id}",
+            storage_key="",
+            abstract_text=abstract,
+            byte_size=1,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+
+
+def test_abstract_backfill_walks_past_unmatched_papers(client):
+    from datetime import datetime, timezone
+
+    from publicpapers.discovery import backfill_paper_abstracts
+    from publicpapers.models import CorpusPaper, Paper
+
+    abstract = (
+        "We study whether the treated group keeps its gain after the trial ends. "
+        "The estimate is uncertain once age and site are both in the model."
+    )
+    now = datetime.now(timezone.utc)
+    session = client.app.state.Session()
+    try:
+        _add_open_paper(session, paper_id="paper-a", doi="10.9/miss-a", pmcid="PMC-MISS-A")
+        _add_open_paper(session, paper_id="paper-b", doi="10.9/miss-b", pmcid="PMC-MISS-B")
+        _add_open_paper(session, paper_id="paper-c", doi="10.9/hit-c", pmcid="PMC-HIT-C")
+        session.flush()
+        session.add(
+            CorpusPaper(
+                id=new_id(),
+                doi="10.9/hit-c",
+                pmcid="PMC-HIT-C",
+                title="Hit",
+                abstract_text=abstract,
+                field="biology",
+                source="europepmc",
+                source_url="https://doi.org/10.9/hit-c",
+                status="indexed",
+                sample_key=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+        assert backfill_paper_abstracts(session, limit=2) == 0
+        session.commit()
+        assert session.get(Paper, "paper-c").abstract_text is None
+        assert backfill_paper_abstracts(session, limit=2) == 1
+        session.commit()
+        session.refresh(session.get(Paper, "paper-c"))
+        assert session.get(Paper, "paper-c").abstract_text.startswith("We study")
+        assert backfill_paper_abstracts(session, limit=2) == 0
+    finally:
+        session.close()
+
+
+def test_abstract_backfill_copies_doi_when_paper_id_index_is_missing(client):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import event, text
+
+    from publicpapers.discovery import backfill_paper_abstracts
+    from publicpapers.models import CorpusPaper, Paper
+
+    abstract = (
+        "We study whether the treated group keeps its gain after the trial ends. "
+        "The estimate is uncertain once age and site are both in the model."
+    )
+    now = datetime.now(timezone.utc)
+    engine = client.app.state.engine
+    session = client.app.state.Session()
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    try:
+        _add_open_paper(session, paper_id="paper-doi", doi="10.9/only-doi", pmcid=None)
+        session.flush()
+        session.add(
+            CorpusPaper(
+                id=new_id(),
+                doi="10.9/only-doi",
+                title="DOI only",
+                abstract_text=abstract,
+                field="biology",
+                source="europepmc",
+                source_url="https://doi.org/10.9/only-doi",
+                status="indexed",
+                sample_key=4,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+        with engine.begin() as conn:
+            conn.execute(text("DROP INDEX IF EXISTS ix_corpus_papers_paper_id"))
+        event.listen(engine, "before_cursor_execute", before)
+        try:
+            assert backfill_paper_abstracts(session) == 1
+        finally:
+            event.remove(engine, "before_cursor_execute", before)
+        session.commit()
+        session.refresh(session.get(Paper, "paper-doi"))
+        assert session.get(Paper, "paper-doi").abstract_text.startswith("We study")
+        if engine.dialect.name == "postgresql":
+            paper_id_lookups = [
+                statement
+                for statement in seen
+                if "corpus_papers" in statement.lower()
+                and "paper_id" in statement.lower()
+                and " in " in statement.lower()
+            ]
+            assert paper_id_lookups == []
+    finally:
+        session.close()
+        from publicpapers.db import ensure_corpus_paper_id_index
+
+        ensure_corpus_paper_id_index(engine)
+
+
+def test_postgres_abstract_lookups_do_not_seq_scan_corpus(client):
+    import pytest
+    from sqlalchemy import event, text
+
+    from publicpapers.db import init_db
+    from publicpapers.discovery import backfill_paper_abstracts
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("abstract lookup plans are a postgres check")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO papers (
+                  id, doi, pmcid, title, authors, year, field, source, public,
+                  content_hash, storage_key, byte_size, created_at, abstract_text, retracted
+                )
+                SELECT
+                  'p' || lpad(i::text, 35, '0'),
+                  '10.9/abs-plan-' || i,
+                  'PMCPLAN' || i,
+                  'Plan ' || i,
+                  '[]'::jsonb,
+                  2020,
+                  'biology',
+                  'pmc_oa',
+                  true,
+                  'sha256:plan' || i,
+                  '',
+                  1,
+                  NOW(),
+                  NULL,
+                  false
+                FROM generate_series(1, 20) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO corpus_papers (
+                  id, doi, pmcid, title, year, field, redistributable, source, source_url,
+                  has_tables, has_supplementary, has_statistics, n_refs, checkable,
+                  rich, priority, status, sample_key, era, retracted, enrichment_pending,
+                  created_at, updated_at, abstract_text, paper_id
+                )
+                SELECT
+                  lpad(i::text, 36, '0'),
+                  '10.9/corpus-plan-' || i,
+                  'PMCCORP' || i,
+                  'Corpus ' || i,
+                  2020,
+                  'biology',
+                  false,
+                  'europepmc',
+                  'https://example.test/' || i,
+                  false, false, false, 0, false,
+                  false,
+                  0,
+                  'indexed',
+                  i,
+                  'newer',
+                  false,
+                  false,
+                  NOW(),
+                  NOW(),
+                  'We study whether the treated group keeps its gain after the trial ends. The estimate is uncertain once age and site are both in the model.',
+                  CASE WHEN i <= 10 THEN 'p' || lpad(i::text, 35, '0') ELSE NULL END
+                FROM generate_series(1, 50000) AS s(i)
+                """
+            )
+        )
+        conn.execute(text("ANALYZE papers"))
+        conn.execute(text("ANALYZE corpus_papers"))
+
+    seen: list[tuple[str, object]] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append((statement, parameters))
+
+    session = client.app.state.Session()
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        backfill_paper_abstracts(session, limit=20)
+        session.rollback()
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+        session.close()
+
+    lookups = [
+        (statement, parameters)
+        for statement, parameters in seen
+        if "FROM corpus_papers" in statement and " IN " in statement.upper()
+    ]
+    assert lookups, seen
+    with engine.connect() as conn:
+        for statement, parameters in lookups:
+            plan = "\n".join(
+                row[0]
+                for row in conn.exec_driver_sql("EXPLAIN " + statement, parameters)
+            )
+            assert "Seq Scan on corpus_papers" not in plan, plan
+
+
+def test_postgres_unmatched_abstract_backfill_stays_short(client):
+    import time
+
+    import pytest
+    from sqlalchemy import text
+
+    from publicpapers.db import init_db
+    from publicpapers.discovery import backfill_paper_abstracts
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("large unmatched abstract timing is a postgres check")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO papers (
+                  id, doi, pmcid, title, authors, year, field, source, public,
+                  content_hash, storage_key, byte_size, created_at, abstract_text, retracted
+                )
+                SELECT
+                  'u' || lpad(i::text, 35, '0'),
+                  '10.9/unmatched-' || i,
+                  'PMCUNM' || i,
+                  'Unmatched ' || i,
+                  '[]'::jsonb,
+                  2020,
+                  'biology',
+                  'pmc_oa',
+                  true,
+                  'sha256:unm' || i,
+                  '',
+                  1,
+                  NOW(),
+                  NULL,
+                  false
+                FROM generate_series(1, 200) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO corpus_papers (
+                  id, doi, title, year, field, redistributable, source, source_url,
+                  has_tables, has_supplementary, has_statistics, n_refs, checkable,
+                  rich, priority, status, sample_key, era, retracted, enrichment_pending,
+                  created_at, updated_at, abstract_text
+                )
+                SELECT
+                  lpad(i::text, 36, '0'),
+                  '10.9/corpus-unmatched-' || i,
+                  'Corpus ' || i,
+                  2020,
+                  'biology',
+                  false,
+                  'europepmc',
+                  'https://example.test/' || i,
+                  false, false, false, 0, false,
+                  false,
+                  0,
+                  'indexed',
+                  i,
+                  'newer',
+                  false,
+                  false,
+                  NOW(),
+                  NOW(),
+                  'We study whether the treated group keeps its gain after the trial ends. The estimate is uncertain once age and site are both in the model.'
+                FROM generate_series(1, 50000) AS s(i)
+                """
+            )
+        )
+        conn.execute(text("DROP INDEX IF EXISTS ix_corpus_papers_paper_id"))
+        conn.execute(text("ANALYZE corpus_papers"))
+    session = client.app.state.Session()
+    try:
+        started = time.perf_counter()
+        copied = backfill_paper_abstracts(session, limit=200)
+        elapsed = time.perf_counter() - started
+        session.rollback()
+    finally:
+        session.close()
+        from publicpapers.db import ensure_corpus_paper_id_index
+
+        ensure_corpus_paper_id_index(engine)
+    assert copied == 0
+    assert elapsed < 2, f"unmatched abstract backfill took {elapsed:.2f}s"

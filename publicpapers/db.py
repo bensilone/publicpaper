@@ -490,9 +490,10 @@ def ensure_open_question_index(engine) -> None:
 
 
 _INDEX_NAME = re.compile(
-    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(\w+)",
     re.I,
 )
+_CREATE_INDEX = re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.I)
 
 
 def is_lock_timeout(exc: BaseException) -> bool:
@@ -514,10 +515,26 @@ def set_lock_timeout(session, delay: str = "5s") -> None:
 
 
 def _index_exists(conn, name: str, dialect: str) -> bool:
-    """True when the index is already in the catalog. This read takes no table lock."""
+    """True when a valid index is already in the catalog. This read takes no table lock.
+
+    Postgres leaves an INVALID index behind when CREATE INDEX CONCURRENTLY fails.
+    That leftover is not usable, so it does not count as present.
+    """
     if dialect == "postgresql":
-        found = conn.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar()
-        return found is not None
+        row = conn.execute(
+            text(
+                """
+                SELECT idx.indisvalid
+                FROM pg_class AS rel
+                JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+                JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                WHERE rel.relname = :name
+                  AND ns.nspname = current_schema()
+                """
+            ),
+            {"name": name},
+        ).first()
+        return bool(row and row[0])
     row = conn.execute(
         text("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = :name"),
         {"name": name},
@@ -525,16 +542,77 @@ def _index_exists(conn, name: str, dialect: str) -> bool:
     return row is not None
 
 
+def index_is_ready(session, name: str) -> bool:
+    """True when ``name`` exists and, on Postgres, is valid for queries."""
+    bind = session.get_bind()
+    dialect = bind.dialect.name if bind is not None else "sqlite"
+    return _index_exists(session.connection(), name, dialect)
+
+
+def _concurrent_index_sql(statement: str) -> str:
+    """CREATE INDEX CONCURRENTLY, which cannot run inside a transaction block."""
+    stripped = statement.strip()
+    if re.search(r"\bCONCURRENTLY\b", stripped, re.I):
+        return stripped
+    return _CREATE_INDEX.sub(lambda match: match.group(0) + "CONCURRENTLY ", stripped, count=1)
+
+
+def _drop_invalid_index(engine, name: str) -> None:
+    """Remove a failed concurrent build so the name can be created again."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT idx.indisvalid
+                FROM pg_class AS rel
+                JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+                JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                WHERE rel.relname = :name
+                  AND ns.nspname = current_schema()
+                """
+            ),
+            {"name": name},
+        ).first()
+        invalid = row is not None and not row[0]
+    if not invalid:
+        return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
+
+
+def _run_concurrent_index(engine, statement: str) -> None:
+    """Build a corpus_papers index without a ShareLock that blocks writers.
+
+    CREATE INDEX CONCURRENTLY cannot run inside a transaction. Writers keep
+    going, including POST /api/assignments and the corpus backfill.
+    """
+    match = _INDEX_NAME.search(statement)
+    if match:
+        _drop_invalid_index(engine, match.group(1))
+    concurrent = _concurrent_index_sql(statement)
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text(concurrent))
+    except Exception as exc:
+        logger.warning("startup ddl deferred: %s", type(exc).__name__)
+
+
 def _run_ddl(engine, statement: str) -> None:
     """Run one DDL statement. Postgres gives up after a short lock wait.
 
     A second boot that finds the object already present never calls this.
     A lock timeout is logged and startup continues, so serving is not blocked
-    by a reclassify transaction.
+    by a reclassify transaction. Corpus indexes on Postgres use CONCURRENTLY
+    so a 2M-row build does not block assignment writes.
     """
     if engine.dialect.name != "postgresql":
         with engine.begin() as conn:
             conn.execute(text(statement))
+        return
+    if "corpus_papers" in statement and _CREATE_INDEX.search(statement):
+        _run_concurrent_index(engine, statement)
         return
     for attempt in range(3):
         try:
@@ -560,8 +638,9 @@ def ensure_corpus_paper_id_index(engine) -> None:
     """Index corpus rows that already point at an opened paper.
 
     Consensus looks up abstracts by paper_id. The partial index stays small
-    because most corpus rows are still unopened. A lock timeout is logged and
-    the job continues; the next boot tries again.
+    because most corpus rows are still unopened. On Postgres the build is
+    concurrent, so a corpus backfill can keep writing. A failed build is
+    logged and the job continues; abstract copy then uses DOI and PMCID.
     """
     if "corpus_papers" not in set(inspect(engine).get_table_names()):
         return
@@ -574,10 +653,11 @@ def ensure_corpus_paper_id_index(engine) -> None:
 def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
     """Create indexes that are missing. An index that already exists is not touched.
 
-    CREATE INDEX IF NOT EXISTS still takes a ShareLock. Checking the catalog
-    first means a normal boot locks nothing. The API boot skips corpus_papers
-    indexes; the corpus job creates those. Each new index is its own
-    transaction, so a wait on one table does not hold locks on the others.
+    Checking the catalog first means a normal boot locks nothing. The API boot
+    skips corpus_papers indexes; the corpus job creates those. On Postgres
+    those corpus builds use CREATE INDEX CONCURRENTLY, outside a transaction,
+    so assignment writes are not blocked. Each new index is its own
+    transaction otherwise, so a wait on one table does not hold locks on the others.
     """
     pending: list[str] = []
     with engine.connect() as conn:

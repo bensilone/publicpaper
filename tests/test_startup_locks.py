@@ -1,5 +1,6 @@
 """Boot must not lock corpus_papers when its indexes already exist."""
 
+import threading
 import time
 
 import pytest
@@ -97,3 +98,106 @@ def test_boot_finishes_while_an_item_row_is_locked(client):
         other.execute(text("ROLLBACK"))
         other.close()
     assert elapsed < 20
+
+
+def test_corpus_index_build_does_not_block_writers(client):
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("concurrent index builds are a postgres behavior")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS ix_corpus_papers_paper_id"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO corpus_papers (
+                  id, title, year, field, redistributable, source, source_url,
+                  has_tables, has_supplementary, has_statistics, n_refs, checkable,
+                  rich, priority, status, sample_key, era, retracted, enrichment_pending,
+                  created_at, updated_at
+                )
+                SELECT
+                  lpad(i::text, 36, '0'),
+                  'Paper ' || i,
+                  2020,
+                  'biology',
+                  false,
+                  'europepmc',
+                  'https://example.test/' || i,
+                  false, false, false, 0, false,
+                  false,
+                  0,
+                  'indexed',
+                  i,
+                  'newer',
+                  false,
+                  false,
+                  NOW(),
+                  NOW()
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+
+    stop = {"flag": False}
+    failures: list[str] = []
+
+    def writer():
+        other = engine.connect()
+        offset = 0
+        try:
+            while not stop["flag"]:
+                try:
+                    other.execute(text("SET lock_timeout = '2s'"))
+                    other.execute(
+                        text(
+                            "UPDATE corpus_papers SET priority = priority "
+                            "WHERE id = (SELECT id FROM corpus_papers OFFSET :off LIMIT 1)"
+                        ),
+                        {"off": offset % 100},
+                    )
+                    other.commit()
+                except Exception as exc:
+                    other.rollback()
+                    failures.append(str(exc).splitlines()[0])
+                offset += 1
+                time.sleep(0.02)
+        finally:
+            other.close()
+
+    worker = threading.Thread(target=writer)
+    worker.start()
+    time.sleep(0.1)
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    started = time.monotonic()
+    try:
+        from publicpapers.db import ensure_corpus_paper_id_index
+
+        ensure_corpus_paper_id_index(engine)
+        elapsed = time.monotonic() - started
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+        stop["flag"] = True
+        worker.join()
+    assert elapsed < 30
+    assert failures == []
+    created = [statement for statement in seen if "CREATE INDEX" in statement.upper()]
+    assert created
+    assert all("CONCURRENTLY" in statement.upper() for statement in created)
+    with engine.connect() as conn:
+        valid = conn.execute(
+            text(
+                """
+                SELECT idx.indisvalid
+                FROM pg_class AS rel
+                JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                WHERE rel.relname = 'ix_corpus_papers_paper_id'
+                """
+            )
+        ).scalar()
+    assert valid is True

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from publicpapers.checks.code_links import DO_NOT_EXECUTE, looks_like_caption, normalize_code_url
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.ledger import _insert_credit, append_contribution
-from publicpapers.models import Contributor, Item, Lead, Lease, OpenQuestion, Paper, Submission
+from publicpapers.models import Contributor, Item, JobWatermark, Lead, Lease, OpenQuestion, Paper, Submission
 
 DISCOVERY_KINDS = ("question_extraction", "discovery", "reproduction")
 # Distinct from the confirmed-check backfill lock (7432100143).
@@ -1174,6 +1174,34 @@ def repair_garbled_units(session: Session, *, limit: int = 200) -> tuple[int, in
     return repaired, retired
 
 
+_ABSTRACT_MARK = "abstracts"
+_CORPUS_PAPER_ID_INDEX = "ix_corpus_papers_paper_id"
+
+
+def _missing_abstract_batch(session: Session, *, limit: int, after: str | None):
+    """Next papers with no abstract, in id order, after the hourly cursor."""
+    stmt = select(Paper.id, Paper.doi, Paper.pmcid).where(Paper.abstract_text.is_(None))
+    if after:
+        stmt = stmt.where(Paper.id > after)
+    return list(session.execute(stmt.order_by(Paper.id).limit(limit)).all())
+
+
+def _abstract_cursor(session: Session) -> str | None:
+    row = session.get(JobWatermark, _ABSTRACT_MARK)
+    if row is None or not row.cursor:
+        return None
+    return row.cursor
+
+
+def _save_abstract_cursor(session: Session, paper_id: str | None) -> None:
+    row = session.get(JobWatermark, _ABSTRACT_MARK)
+    if row is None:
+        session.add(JobWatermark(name=_ABSTRACT_MARK, completed_at=_now(), cursor=paper_id))
+        return
+    row.cursor = paper_id
+    row.completed_at = _now()
+
+
 def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
     """Copy stored corpus abstracts onto papers that have none.
 
@@ -1181,18 +1209,25 @@ def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
     The lookup starts from papers with no abstract, then reads corpus rows
     by paper_id, DOI, or PMCID. An OR join across those keys scans the
     corpus once per paper when nothing matches.
+
+    paper_id is used on SQLite, and on Postgres only when
+    ix_corpus_papers_paper_id is present. Without that index Postgres
+    sequential-scans corpus_papers. DOI and PMCID already have unique indexes.
+    A cursor walks past papers that still have no corpus abstract, so one
+    unmatched batch is not retried on every hourly run.
     """
     from publicpapers.corpus.records import cap_abstract
+    from publicpapers.db import index_is_ready
     from publicpapers.models import CorpusPaper
 
-    missing = list(
-        session.execute(
-            select(Paper.id, Paper.doi, Paper.pmcid)
-            .where(Paper.abstract_text.is_(None))
-            .limit(limit)
-        ).all()
-    )
+    cursor = _abstract_cursor(session)
+    missing = _missing_abstract_batch(session, limit=limit, after=cursor)
+    if not missing and cursor:
+        missing = _missing_abstract_batch(session, limit=limit, after=None)
+        cursor = None
     if not missing:
+        if cursor:
+            _save_abstract_cursor(session, None)
         return 0
     ids = [paper_id for paper_id, _doi, _pmcid in missing]
     dois = [doi for _paper_id, doi, _pmcid in missing if doi]
@@ -1206,13 +1241,19 @@ def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
             return
         target[key] = abstract
 
-    for paper_id, abstract in session.execute(
-        select(CorpusPaper.paper_id, CorpusPaper.abstract_text).where(
-            CorpusPaper.paper_id.in_(ids),
-            CorpusPaper.abstract_text.is_not(None),
-        )
-    ):
-        _keep(by_paper_id, paper_id, abstract)
+    bind = session.get_bind()
+    use_paper_id = bind is None or bind.dialect.name != "postgresql" or index_is_ready(
+        session, _CORPUS_PAPER_ID_INDEX
+    )
+    if use_paper_id:
+        for paper_id, abstract in session.execute(
+            select(CorpusPaper.paper_id, CorpusPaper.abstract_text).where(
+                CorpusPaper.paper_id.in_(ids),
+                CorpusPaper.paper_id.is_not(None),
+                CorpusPaper.abstract_text.is_not(None),
+            )
+        ):
+            _keep(by_paper_id, paper_id, abstract)
     if dois:
         for doi, abstract in session.execute(
             select(CorpusPaper.doi, CorpusPaper.abstract_text).where(
@@ -1243,8 +1284,8 @@ def backfill_paper_abstracts(session: Session, *, limit: int = 200) -> int:
             continue
         paper.abstract_text = capped
         written += 1
-    if written:
-        session.flush()
+    _save_abstract_cursor(session, missing[-1][0])
+    session.flush()
     return written
 
 

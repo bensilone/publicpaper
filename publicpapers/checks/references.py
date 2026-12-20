@@ -51,6 +51,8 @@ class ResolvedWork:
     retracted: bool = False
     source: str = ""
     alternate_titles: list[str] = field(default_factory=list)
+    years: list[int] = field(default_factory=list)
+    kind: str = ""
 
 
 def norm_doi(value: str | None) -> str:
@@ -112,8 +114,13 @@ def _norm_name(value: str) -> str:
     return re.sub(r"\s+", " ", "".join(kept)).strip()
 
 
+def _space_after_period(raw: str) -> str:
+    """J.Keith and J.Keith Ord become J. Keith and J. Keith Ord."""
+    return re.sub(r"\.(?=[^\W\d_])", ". ", raw or "")
+
+
 def _tokens(raw: str) -> list[str]:
-    return [part for part in raw.replace(".", " ").split() if part]
+    return [part for part in _space_after_period(raw).replace(".", " ").split() if part]
 
 
 def _initial_chars(token: str) -> str:
@@ -318,6 +325,23 @@ def author_keys(raw: str) -> list[str]:
         return keys
     parts = _tokens(text)
     if len(parts) < 2 or any(_initial_at(parts, index) for index in range(len(parts))):
+        # "J. Keith Ord" starts with an initial, so the given-name remainder can
+        # hide the family. Also read the last word as the surname.
+        if parts and _initial_at(parts, 0):
+            index = 0
+            while index < len(parts) - 1 and _initial_at(parts, index):
+                index += 1
+            rest = parts[index:]
+            if len(rest) >= 2:
+                family_at = len(rest) - 1
+                while family_at > 0 and _token_key(rest[family_at - 1]) in _PARTICLES:
+                    family_at -= 1
+                extra = _author_key(
+                    _norm_name(" ".join(rest[family_at:])),
+                    "".join(_first_letter(part) for part in parts[:index]),
+                )
+                if extra and extra not in keys:
+                    keys.append(extra)
         return keys
     for surname, given in _trailing_surnames(parts):
         key = _author_key(surname, _initial_letters(" ".join(given)))
@@ -534,12 +558,28 @@ def reference_result(
         doi_ok = False
     else:
         doi_ok = True
-    if year is None or cited_year is None:
+    known_years = [int(item) for item in work.years if item is not None]
+    if cited_year is not None and int(cited_year) not in known_years:
+        known_years.append(int(cited_year))
+    if year is None or not known_years:
         year_ok = True
         year_compared = False
     else:
-        year_ok = int(year) == int(cited_year)
+        year_ok = int(year) in known_years
         year_compared = True
+    # Crossref sometimes indexes only the first author. If that one author is
+    # on the printed list, and the title and year match, the short record is
+    # not evidence that the other printed authors are wrong.
+    if (
+        authors
+        and len(work.authors) == 1
+        and len(authors) > 1
+        and matched >= 1
+        and title_ok
+        and year_ok
+    ):
+        author_ok = True
+        jaccard = 1.0
     # A DOI that resolves, with the printed authors and year, is the cited work
     # even when the citation translates the title and the record has no
     # alternate title to compare. Title disagreement alone is not a mismatch.
@@ -592,17 +632,13 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
         if not isinstance(author, dict):
             continue
         if author.get("family"):
-            given = author.get("given") or ""
-            authors.append(f"{given} {author['family']}".strip())
+            given = _space_after_period(str(author.get("given") or ""))
+            family = _space_after_period(str(author["family"]))
+            authors.append(f"{given} {family}".strip())
         elif author.get("name"):
-            authors.append(str(author["name"]))
-    year = None
-    parts = (message.get("issued") or {}).get("date-parts") or []
-    if parts and parts[0] and parts[0][0]:
-        try:
-            year = int(parts[0][0])
-        except (TypeError, ValueError):
-            year = None
+            authors.append(_space_after_period(str(author["name"])))
+    years = _crossref_years(message)
+    year = years[0] if years else None
     retracted = doi in retraction_dois or _crossref_retracted(message)
     return ResolvedWork(
         found=True,
@@ -613,7 +649,39 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
         retracted=retracted,
         source="crossref",
         alternate_titles=alternates,
+        years=years,
+        kind=str(message.get("type") or ""),
     )
+
+
+def _date_year(value: object) -> int | None:
+    if not isinstance(value, dict):
+        return None
+    parts = value.get("date-parts") or []
+    if not parts or not parts[0] or parts[0][0] in (None, ""):
+        return None
+    try:
+        return int(parts[0][0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _crossref_years(message: dict) -> list[int]:
+    """Publication years Crossref stores, print issue first when it has one."""
+    found: list[int] = []
+    issue = message.get("journal-issue") if isinstance(message.get("journal-issue"), dict) else {}
+    for value in (
+        message.get("published-print"),
+        issue.get("published-print"),
+        message.get("published-online"),
+        issue.get("published-online"),
+        message.get("issued"),
+        message.get("published"),
+    ):
+        year = _date_year(value)
+        if year is not None and year not in found:
+            found.append(year)
+    return found
 
 
 def _crossref_retracted(message: dict) -> bool:
@@ -666,5 +734,7 @@ def work_from_openalex(work: dict, retraction_dois: set[str] | None = None) -> R
         year=year_i,
         retracted=retracted,
         source="openalex",
+        years=[year_i] if year_i is not None else [],
+        kind=str(work.get("type") or ""),
         alternate_titles=alternates,
     )

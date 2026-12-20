@@ -10,11 +10,44 @@ import httpx
 
 from publicpapers.checks.references import (
     ResolvedWork,
+    authors_match,
     best_title_match,
     norm_doi,
+    norm_title,
     work_from_crossref,
     work_from_openalex,
 )
+
+
+def _looks_like_review(printed: str, work: ResolvedWork) -> bool:
+    title = work.title or ""
+    folded = title.casefold()
+    if "review" in folded:
+        return True
+    printed_n = norm_title(printed)
+    shown = norm_title(title)
+    return bool(printed_n) and printed_n in shown and len(shown) > len(printed_n) + 12
+
+
+def _candidate_rank(
+    title: str,
+    authors: list[str],
+    year: int | None,
+    work: ResolvedWork,
+) -> tuple | None:
+    """Rank a title hit. Author agreement beats a bare title match."""
+    if not work.found:
+        return None
+    _matched, score = best_title_match(title, work)
+    if score < 0.82:
+        return None
+    overlap = 0
+    if authors and work.authors:
+        _ok, _jaccard, overlap, _printed = authors_match(authors, work.authors, et_al=False)
+    known = list(work.years) or ([work.year] if work.year is not None else [])
+    year_ok = year is None or not known or int(year) in known
+    review = _looks_like_review(title, work)
+    return (overlap, int(year_ok), int(not review), score)
 from publicpapers.intake.fetch import UpstreamError, user_agent
 
 
@@ -99,33 +132,40 @@ class CrossrefResolver(WorkResolver):
         if isinstance(year, str) and year.strip().isdigit():
             year = int(year.strip())
         year_i = year if isinstance(year, int) else None
+        authors = extraction.get("authors") if isinstance(extraction.get("authors"), list) else []
+        printed = [name for name in authors if isinstance(name, str) and name.strip()]
         fetchers = (
-            lambda: self._crossref_bibliographic(short, title),
-            lambda: self._openalex_search(short, year_i),
-            lambda: self._europepmc_title(short),
+            lambda: self._crossref_candidates(short, title),
+            lambda: self._openalex_candidates(short, year_i),
+            lambda: self._europepmc_candidates(short),
         )
-        best_score = 0.0
-        best: ResolvedWork | None = None
+        ranked: list[tuple[tuple, ResolvedWork]] = []
         failures = 0
         for fetch in fetchers:
             try:
-                candidate = fetch()
+                found = fetch()
             except UpstreamError:
                 failures += 1
                 continue
-            if candidate is None or not candidate.found:
-                continue
-            _matched, score = best_title_match(title, candidate)
-            if score > best_score:
-                best_score = score
-                best = candidate
-            if best_score >= 0.82:
-                return best
-        if best is not None and best_score >= 0.82:
-            return best
-        if failures == len(fetchers):
-            raise UpstreamError("title_search_failed")
-        return ResolvedWork(found=False)
+            for candidate in found:
+                rank = _candidate_rank(title, printed, year_i, candidate)
+                if rank is not None:
+                    ranked.append((rank, candidate))
+            # A title hit whose authors agree is enough. Keep looking when the
+            # only hit is a review or shares no author with the citation.
+            if any(rank[0] > 0 for rank, _work in ranked):
+                break
+        if not ranked:
+            if failures == len(fetchers):
+                raise UpstreamError("title_search_failed")
+            return ResolvedWork(found=False)
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        best_rank, best = ranked[0]
+        if printed and best_rank[0] == 0:
+            # No DOI, and the title hit shares no author. That is not enough
+            # to say the citation's authors or year are wrong.
+            return ResolvedWork(found=False)
+        return best
 
     def _request_json(self, url: str, params: dict, code: str) -> dict | None:
         """JSON object, or None when this source has nothing to compare.
@@ -151,44 +191,36 @@ class CrossrefResolver(WorkResolver):
             raise UpstreamError(code)
         return self._json_object(response, code)
 
-    def _crossref_bibliographic(self, query: str, title: str) -> ResolvedWork | None:
+    def _crossref_candidates(self, query: str, title: str) -> list[ResolvedWork]:
+        del title
         payload = self._request_json(
             "https://api.crossref.org/works",
             {"query.bibliographic": query, "rows": "5"},
             "crossref_failed",
         )
         if not payload:
-            return None
+            return []
         items = (payload.get("message") or {}).get("items") or []
-        best: tuple[float, ResolvedWork] | None = None
+        found: list[ResolvedWork] = []
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            work = work_from_crossref(item, self.retraction_dois)
-            _matched, score = best_title_match(title, work)
-            if best is None or score > best[0]:
-                best = (score, work)
-        return best[1] if best else None
+            if isinstance(item, dict):
+                found.append(work_from_crossref(item, self.retraction_dois))
+        return found
 
-    def _openalex_search(self, title: str, year: int | None) -> ResolvedWork | None:
+    def _openalex_candidates(self, title: str, year: int | None) -> list[ResolvedWork]:
         params = {"search": title, "per-page": "5"}
         if year is not None:
             params["filter"] = f"publication_year:{year}"
         payload = self._request_json("https://api.openalex.org/works", params, "openalex_failed")
         if not payload:
-            return None
-        results = payload.get("results") or []
-        best: tuple[float, ResolvedWork] | None = None
-        for item in results:
-            if not isinstance(item, dict):
-                continue
-            work = work_from_openalex(item, self.retraction_dois)
-            _matched, score = best_title_match(title, work)
-            if best is None or score > best[0]:
-                best = (score, work)
-        return best[1] if best else None
+            return []
+        found: list[ResolvedWork] = []
+        for item in payload.get("results") or []:
+            if isinstance(item, dict):
+                found.append(work_from_openalex(item, self.retraction_dois))
+        return found
 
-    def _europepmc_title(self, title: str) -> ResolvedWork | None:
+    def _europepmc_candidates(self, title: str) -> list[ResolvedWork]:
         quoted = title.replace('"', " ")
         payload = self._request_json(
             "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
@@ -196,17 +228,13 @@ class CrossrefResolver(WorkResolver):
             "europepmc_search_failed",
         )
         if not payload:
-            return None
+            return []
         results = ((payload.get("resultList") or {}).get("result") or []) if isinstance(payload.get("resultList"), dict) else []
-        best: tuple[float, ResolvedWork] | None = None
+        found: list[ResolvedWork] = []
         for item in results:
-            if not isinstance(item, dict):
-                continue
-            work = _work_from_europepmc(item)
-            _matched, score = best_title_match(title, work)
-            if best is None or score > best[0]:
-                best = (score, work)
-        return best[1] if best else None
+            if isinstance(item, dict):
+                found.append(_work_from_europepmc(item))
+        return found
 
 
 def _work_from_europepmc(item: dict) -> ResolvedWork:

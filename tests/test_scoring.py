@@ -28,8 +28,8 @@ def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q"):
     )
 
 
-def test_launch_defaults_need_seven_clean_touches_and_twelve_for_a_flag(monkeypatch):
-    """Code defaults are the early-launch bar. Env can override them. Discovery queue stays at 3."""
+def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatch):
+    """Code defaults are the consensus bar. Env can override them. Discovery queue stays at 3."""
     from publicpapers.config import (
         CLEAN_PASS_WEIGHT,
         FLAG_WEIGHT,
@@ -43,19 +43,19 @@ def test_launch_defaults_need_seven_clean_touches_and_twelve_for_a_flag(monkeypa
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
     settings = Settings()
-    assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 7
-    assert settings.flag_weight == FLAG_WEIGHT == 12
-    assert FLAG_WEIGHT_MIN == 10
-    assert FLAG_WEIGHT_MAX == 14
+    assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
+    assert settings.flag_weight == FLAG_WEIGHT == 5
+    assert FLAG_WEIGHT_MIN == 4
+    assert FLAG_WEIGHT_MAX == 7
     assert FLAG_WEIGHT_MIN <= settings.flag_weight <= FLAG_WEIGHT_MAX
-    assert decide([_touch(i) for i in range(6)], clean_weight=7, flag_weight=12) is None
-    assert decide([_touch(i) for i in range(7)], clean_weight=7, flag_weight=12) is not None
-    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(11)]
-    assert decide(flags, clean_weight=7, flag_weight=12) is None
-    flags.append(_touch(11, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
-    assert decide(flags, clean_weight=7, flag_weight=12).label == STATISTICALLY_IMPOSSIBLE
-    assert decide(flags[:10], clean_weight=7, flag_weight=FLAG_WEIGHT_MIN) is not None
-    assert decide(flags[:9], clean_weight=7, flag_weight=FLAG_WEIGHT_MIN) is None
+    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=5) is None
+    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=5) is not None
+    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(4)]
+    assert decide(flags, clean_weight=3, flag_weight=5) is None
+    flags.append(_touch(4, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
+    assert decide(flags, clean_weight=3, flag_weight=5).label == STATISTICALLY_IMPOSSIBLE
+    assert decide(flags[:4], clean_weight=3, flag_weight=FLAG_WEIGHT_MIN) is not None
+    assert decide(flags[:3], clean_weight=3, flag_weight=FLAG_WEIGHT_MIN) is None
     monkeypatch.setenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", "9")
     monkeypatch.setenv("PUBLICPAPERS_FLAG_WEIGHT", "14")
     overridden = Settings()
@@ -63,9 +63,24 @@ def test_launch_defaults_need_seven_clean_touches_and_twelve_for_a_flag(monkeypa
     assert overridden.flag_weight == 14
 
 
-def test_five_full_weights_confirm_a_clean_pass_and_four_do_not():
-    assert decide([_touch(i) for i in range(5)], clean_weight=5, flag_weight=8) is not None
-    assert decide([_touch(i) for i in range(4)], clean_weight=5, flag_weight=8) is None
+def test_three_full_weights_confirm_a_clean_pass_and_two_do_not():
+    from publicpapers.labels import NOT_APPLICABLE
+
+    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=5) is not None
+    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=5) is None
+    clean = [_touch(i, label=NOT_APPLICABLE, fingerprint="na") for i in range(3)]
+    assert decide(clean, clean_weight=3, flag_weight=5).label == NOT_APPLICABLE
+    assert decide(clean[:2], clean_weight=3, flag_weight=5) is None
+
+
+def test_five_full_weights_confirm_a_flag_and_four_do_not():
+    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(4)]
+    assert decide(flags, clean_weight=3, flag_weight=5) is None
+    flags.append(_touch(4, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
+    decision = decide(flags, clean_weight=3, flag_weight=5)
+    assert isinstance(decision, Decision)
+    assert decision.label == STATISTICALLY_IMPOSSIBLE
+    assert decision.supporters == 5
 
 
 def test_flag_uses_the_higher_threshold():

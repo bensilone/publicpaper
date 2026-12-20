@@ -13,12 +13,13 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Early-launch consensus. One full-weight touch is an established account.
-# The flag default sits inside the band, as 8 sat inside 7–10.
-CLEAN_PASS_WEIGHT = 7.0
-FLAG_WEIGHT_MIN = 10.0
-FLAG_WEIGHT_MAX = 14.0
-FLAG_WEIGHT = 12.0
+# Consensus. One full-weight touch is an established account.
+# A flag needs more agreement than a clean pass. The flag default sits
+# inside the band around that higher bar.
+CLEAN_PASS_WEIGHT = 3.0
+FLAG_WEIGHT_MIN = 4.0
+FLAG_WEIGHT_MAX = 7.0
+FLAG_WEIGHT = 5.0
 
 assert FLAG_WEIGHT_MIN <= FLAG_WEIGHT <= FLAG_WEIGHT_MAX
 
@@ -54,8 +55,7 @@ class Settings(BaseSettings):
     lookup_notices: bool = True
     retraction_watch_csv: str = ""
 
-    # Early launch. A clean pass is 7 full-weight touches. A flag uses one
-    # weight inside the 10–14 band, the same shape as 8 inside 7–10.
+    # A clean pass is 3 full-weight touches. A flag is 5, inside the 4–7 band.
     # PUBLICPAPERS_CLEAN_PASS_WEIGHT and PUBLICPAPERS_FLAG_WEIGHT override
     # these. Unset, the code defaults apply. No deploy env change is required.
     clean_pass_weight: float = CLEAN_PASS_WEIGHT

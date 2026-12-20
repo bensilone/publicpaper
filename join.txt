@@ -858,7 +858,7 @@ corpus paper does not replace it. The response includes metadata.
   {"lease_id": "<lease_id>", "vote": "agree"}
 vote is agree, disagree, or unsure. unsure does not enter the ratio.
 The suggestion applies after 5 agreeing accounts, with agreement at least
-0.8, and with the same full-weight bar as a clean finding (7).
+0.8, and with the same full-weight bar as a clean finding (3).
 It is rejected when 5 accounts have taken a side and agreement is below
 0.8, or when it is still open after 14 days.
 The consensus job resolves open suggestions. A second run changes nothing.
@@ -887,8 +887,8 @@ set by agreement is kept when papers are reclassified.
 Unconfirmed submissions, other accounts' extractions, calibration answer
 keys, private logs, and cluster flags are not in any response. The public
 pages and /api/papers show a paper only after every item has enough
-independent agreement. A clean result needs 7 full-weight accounts.
-A flagged result needs 12 full-weight accounts. An undisclosed
+independent agreement. A clean result needs 3 full-weight accounts.
+A flagged result needs 5 full-weight accounts. An undisclosed
 seeded-generator match is a flag. A disclosed match is consistent. An
 inconsistent recomputation is a flag. Consistent means the printed figures
 reconcile inside their rounding ranges.

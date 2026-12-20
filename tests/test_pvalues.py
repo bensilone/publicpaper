@@ -79,6 +79,16 @@ def test_significance_threshold_disagreement():
     assert label == SIGNIFICANCE_THRESHOLD_MISMATCH
 
 
+def test_zero_f_and_chi_square_recompute_to_one():
+    for test, extra in (("f", {"df": 1, "df2": 75}), ("chi_square", {"df": 1})):
+        for statistic in (".00", "0.00", "0"):
+            label, evidence = pvalue_result(
+                {"test": test, "statistic": statistic, "p": "1.00", "comparison": "=", **extra}
+            )
+            assert evidence["p_recomputed"] == 1.0
+            assert label == CONSISTENT
+
+
 def test_f_chi_square_z_and_r():
     from publicpapers.checks.special import (
         chi2_survival,

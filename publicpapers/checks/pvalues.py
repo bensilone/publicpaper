@@ -188,9 +188,15 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
 
     stat_lo, stat_hi = rounding_bin(statistic_s)
     # A two-tailed probability depends on |t|. Evaluate the printed sign's bin.
-    points = [float(stat_lo), float(stat_hi), _as_float(statistic_s)]
+    reported_stat = _as_float(statistic_s)
+    points = [float(stat_lo), float(stat_hi), reported_stat]
     if stat_lo < 0 < stat_hi:
         points.append(0.0)
+    # F and chi-square cannot be negative. A printed 0, 0.00, or .00 has a
+    # rounding bin that dips below zero; those endpoints are evaluated at 0.
+    # A reported negative statistic is left unchanged so _p_of still rejects it.
+    if test in {"f", "chi_square"} and reported_stat >= 0:
+        points = [max(point, 0.0) for point in points]
     probabilities = [
         _p_of(test, point, df1, df2, int(tails)) for point in points
     ]

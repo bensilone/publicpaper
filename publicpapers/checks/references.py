@@ -39,6 +39,13 @@ _LETTER_FOLDS = {
     "ß": "ss",
 }
 _ET_AL = re.compile(r"\b(?:et\s+al\.?|and\s+others|y\s+col\.?)\b", re.I)
+# ASCII "...", spaced ". . .", and Unicode ellipsis marks.
+_ELLIPSIS = r"(?:\.\s*\.\s*\.|…|⋯|‥)"
+_ELLIPSIS_TOKEN = re.compile(rf"^{_ELLIPSIS}$")
+# Ellipsis inside an author list: "Zhai X. ... Katona J." or "Marappan, G., ..., Katona, J."
+_AUTHOR_ELLIPSIS = re.compile(
+    rf"(?:[A-Za-z]\.|\,)\s*{_ELLIPSIS}(?:\s*[,.]?\s*[A-Z]|\s*$)",
+)
 
 
 @dataclass
@@ -230,15 +237,40 @@ def _initial_letters(raw: str) -> str:
     return "".join(letters)
 
 
-def citation_has_et_al(*parts: object) -> bool:
-    """True when the citation abbreviates the author list."""
+def _citation_chunks(*parts: object) -> list[str]:
     chunks: list[str] = []
     for part in parts:
         if isinstance(part, str) and part.strip():
             chunks.append(part)
         elif isinstance(part, list):
             chunks.extend(item for item in part if isinstance(item, str) and item.strip())
-    return _ET_AL.search("\n".join(chunks)) is not None
+    return chunks
+
+
+def citation_has_et_al(*parts: object) -> bool:
+    """True when the citation abbreviates the author list with et al."""
+    return _ET_AL.search("\n".join(_citation_chunks(*parts))) is not None
+
+
+def citation_has_ellipsis(*parts: object) -> bool:
+    """True when an ellipsis truncates the printed author list.
+
+    Matches ASCII "...", spaced ". . .", and Unicode "…", including APA
+    first-N plus ellipsis plus the final author. An ellipsis that only sits
+    in a title, such as "Progress... Shortcomings", is not an author cut.
+    """
+    chunks = _citation_chunks(*parts)
+    for chunk in chunks:
+        if _ELLIPSIS_TOKEN.match(chunk.strip()):
+            return True
+        if _AUTHOR_ELLIPSIS.search(chunk):
+            return True
+    return False
+
+
+def citation_abbreviates_authors(*parts: object) -> bool:
+    """True when et al. or an ellipsis marks a truncated author list."""
+    return citation_has_et_al(*parts) or citation_has_ellipsis(*parts)
 
 
 def _without_et_al(text: str) -> str:
@@ -249,6 +281,8 @@ def _split_author(raw: str) -> tuple[str, str]:
     """Surname and initials from a name in any common printed form."""
     text = _without_et_al(raw.strip())
     if not text or text.casefold() in {"et al", "etal", "and others", "y col"}:
+        return "", ""
+    if _ELLIPSIS_TOKEN.match(text):
         return "", ""
     if "," in text:
         left, right = text.split(",", 1)
@@ -423,8 +457,9 @@ def authors_match(
     Returns whether they match, the reported similarity, how many printed
     authors were found, and how many printed authors there were.
     "Smith, Ada" then "Lovelace, Ada" matches "Ada Lovelace" then "Ada Smith".
-    An "et al." citation matches when every printed author is on the record.
-    Its similarity is that printed count, not the rest of the record.
+    An "et al." or ellipsis-truncated citation matches when every printed
+    author is on the record. Its similarity is that printed count, not the
+    rest of the record.
     """
     left = [keys for keys in (author_keys(name) for name in extracted) if keys]
     right = [keys for keys in (author_keys(name) for name in record) if keys]
@@ -477,7 +512,7 @@ def _authors(value: object) -> list[str]:
             "bad_authors",
             "authors must be a list of name strings, or omit the field.",
         )
-    return [item.strip() for item in value if item.strip()]
+    return [item.strip() for item in value if item.strip() and not _ELLIPSIS_TOKEN.match(item.strip())]
 
 
 def reference_result(
@@ -499,7 +534,7 @@ def reference_result(
     if raw_doi is not None and not isinstance(raw_doi, str):
         raise ExtractionError("bad_doi", "doi must be a string such as 10.1000/example, or omit it.")
     doi = norm_doi(raw_doi if isinstance(raw_doi, str) else None)
-    et_al = citation_has_et_al(authors, quote, citation)
+    et_al = citation_abbreviates_authors(extraction.get("authors"), authors, quote, citation)
     # extraction.year is the year printed in the reference. work.year is the
     # cited record's own year. The citing paper's year is not compared here.
     cited_year = work.year

@@ -2992,7 +2992,7 @@ def repair_author_order_labels(session: Session) -> int:
     counts those printed authors. A second call changes nothing. Returns how
     many rows were written.
     """
-    from publicpapers.checks.references import authors_match, citation_has_et_al
+    from publicpapers.checks.references import authors_match, citation_abbreviates_authors
     from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH
     from publicpapers.models import Item
 
@@ -3018,7 +3018,7 @@ def repair_author_order_labels(session: Session) -> int:
         if not isinstance(printed, list) or not isinstance(record, list):
             continue
         item = session.get(Item, row.item_id)
-        et_al = citation_has_et_al(printed, row.quote, item.text if item is not None else None)
+        et_al = citation_abbreviates_authors(printed, row.quote, item.text if item is not None else None)
         ok, score, matched, printed_count = authors_match(
             [str(name) for name in printed],
             [str(name) for name in record],

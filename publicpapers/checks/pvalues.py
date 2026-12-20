@@ -197,8 +197,8 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
     p_point = _p_of(test, _as_float(statistic_s), df1, df2, int(tails))
     p_lo = min(probabilities)
     p_hi = max(probabilities)
-    rep_lo, rep_hi = rounding_bin(reported)
-    target = parse_reported(reported)
+    rep_lo, rep_hi = rounding_bin(reported, p_value=True)
+    target = parse_reported(reported, p_value=True)
 
     if comparison == "=":
         consistent = p_lo < float(rep_hi) and float(rep_lo) <= p_hi
@@ -254,6 +254,6 @@ def pvalue_result(extraction: dict) -> tuple[str, dict]:
         "p_interval": [p_lo, p_hi],
         "alpha": 0.05,
         "intervals_overlap": comparison == "=" and consistent,
-        "decimal_places_p": decimal_places(reported),
+        "decimal_places_p": decimal_places(reported, p_value=True),
     }
     return label, evidence

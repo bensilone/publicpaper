@@ -174,3 +174,228 @@ def test_numeric_df_matches_trailing_zeros_in_the_quote():
         assert "statistic" in exc.message
     else:
         raise AssertionError("a shorter statistic matched the printed statistic")
+
+
+_FOODS_AUTHORS = [
+    "Xiaodong Zhai",
+    "Yuhong Xue",
+    "Yue Sun",
+    "Xingdan Ma",
+    "Wanwan Ban",
+    "Gobinath Marappan",
+    "Haroon Elrasheid Tahir",
+    "Xiaowei Huang",
+    "Kunlong Wu",
+    "Zhilong Chen",
+    "Wenwu Zou",
+    "Biao Liu",
+    "Liang Zhang",
+    "Zhikun Yang",
+    "Jaroslav Katona",
+]
+_FOODS_PRINTED = [
+    "Zhai X.",
+    "Xue Y.",
+    "Sun Y.",
+    "Ma X.",
+    "Ban W.",
+    "Marappan G.",
+    "Katona J.",
+]
+_FOODS_TITLE = (
+    "Colorimetric Food Freshness Indicators for Intelligent Packaging: "
+    "Progress, Shortcomings, and Promising Solutions"
+)
+
+
+def _foods_work():
+    return work_from_crossref(
+        {
+            "DOI": "10.3390/foods14162813",
+            "title": [_FOODS_TITLE],
+            "author": [
+                {"given": name.rsplit(" ", 1)[0], "family": name.rsplit(" ", 1)[1]}
+                for name in _FOODS_AUTHORS
+            ],
+            "issued": {"date-parts": [[2025]]},
+        }
+    )
+
+
+def test_apa_ellipsis_author_list_is_not_a_jaccard_mismatch():
+    """DOI 10.3390/foods14162813 printed 7 of 15 authors with an ellipsis, not et al."""
+    from publicpapers.checks.references import citation_has_ellipsis
+
+    work = _foods_work()
+    assert len(work.authors) == 15
+    quotes = (
+        "Zhai X., Xue Y., Sun Y., Ma X., Ban W., Marappan G., ... Katona J. "
+        + _FOODS_TITLE
+        + ". 2025.",
+        "Zhai X., Xue Y., Sun Y., Ma X., Ban W., Marappan G., . . . Katona J. "
+        + _FOODS_TITLE
+        + ". 2025.",
+        "Zhai X., Xue Y., Sun Y., Ma X., Ban W., Marappan G., … Katona J. "
+        + _FOODS_TITLE
+        + ". 2025.",
+        "Zhai X. ... Marappan G. Katona J. " + _FOODS_TITLE + ". 2025.",
+    )
+    for quote in quotes:
+        assert citation_has_ellipsis(quote)
+        label, evidence = reference_result(
+            {
+                "check": "reference",
+                "title": _FOODS_TITLE,
+                "authors": _FOODS_PRINTED,
+                "year": 2025,
+                "doi": "10.3390/foods14162813",
+            },
+            work,
+            quote=quote,
+            citation=quote,
+        )
+        assert label == CONSISTENT, quote
+        assert evidence["authors_printed_matched"] == "7/7"
+        assert evidence["authors_match"] is True
+        assert evidence["authors_jaccard"] == 1.0
+
+    # The same seven names, with no ellipsis or et al., are not the whole record.
+    bare = "Zhai X., Xue Y., Sun Y., Ma X., Ban W., Marappan G., Katona J. " + _FOODS_TITLE + ". 2025."
+    label, evidence = reference_result(
+        {
+            "check": "reference",
+            "title": _FOODS_TITLE,
+            "authors": _FOODS_PRINTED,
+            "year": 2025,
+            "doi": "10.3390/foods14162813",
+        },
+        work,
+        quote=bare,
+        citation=bare,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_printed_matched"] == "7/7"
+    assert evidence["authors_jaccard"] == 0.4667
+
+    fabricated = list(_FOODS_PRINTED)
+    fabricated[2] = "Smith Z."
+    bad_quote = quotes[0].replace("Sun Y.", "Smith Z.")
+    label, evidence = reference_result(
+        {
+            "check": "reference",
+            "title": _FOODS_TITLE,
+            "authors": fabricated,
+            "year": 2025,
+            "doi": "10.3390/foods14162813",
+        },
+        work,
+        quote=bad_quote,
+        citation=bad_quote,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_match"] is False
+    assert evidence["authors_printed_matched"] == "6/7"
+
+    # An ellipsis that only sits in a title does not abbreviate the author list.
+    titled = "Zhai X., Xue Y. Progress... Shortcomings. 2025."
+    assert citation_has_ellipsis(titled) is False
+    label, evidence = reference_result(
+        {
+            "check": "reference",
+            "title": "Progress... Shortcomings",
+            "authors": ["Zhai X.", "Xue Y."],
+            "year": 2025,
+            "doi": "10.3390/foods14162813",
+        },
+        work,
+        quote=titled,
+        citation=titled,
+    )
+    assert label == REFERENCE_METADATA_MISMATCH
+    assert evidence["authors_jaccard"] == 0.1333
+
+
+def test_spaced_scientific_notation_p_values_parse_and_ground():
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.fingerprint import fingerprint
+
+    assert parse_reported("10 −16", p_value=True) == parse_reported("1e-16")
+    assert parse_reported("10 − 16", p_value=True) == parse_reported("1e-16")
+    assert parse_reported("10 - 16", p_value=True) == parse_reported("1e-16")
+    assert parse_reported("10\u2009−\u200916", p_value=True) == parse_reported("1e-16")
+    assert parse_reported("10 -9", p_value=True) == parse_reported("1e-9")
+    assert parse_reported("3.3 × 10 −6") == parse_reported("0.0000033")
+    assert parse_reported("3.3 × 10 − 6") == parse_reported("0.0000033")
+    assert parse_reported("3.3x10^-6") == parse_reported("0.0000033")
+    assert parse_reported("3.3 * 10^{-6}") == parse_reported("0.0000033")
+    try:
+        parse_reported("10 - 4")
+    except ExtractionError as exc:
+        assert exc.code == "not_a_decimal"
+    else:
+        raise AssertionError("10 - 4 is subtraction, not a power of ten")
+    try:
+        parse_reported("10 − 16")
+    except ExtractionError as exc:
+        assert exc.code == "not_a_decimal"
+    else:
+        raise AssertionError("a bare spaced power is a p-value form, not a general decimal")
+
+    cases = (
+        (
+            "z = 9.10, p < 10 −16",
+            {"check": "pvalue", "test": "z", "statistic": "9.10", "p": "p < 10 −16"},
+        ),
+        (
+            "z = 9.10, p < 10 − 12",
+            {"check": "pvalue", "test": "z", "statistic": "9.10", "p": "< 10 − 12"},
+        ),
+        (
+            "z = 9.10, p < 10\u2009−\u20099",
+            {"check": "pvalue", "test": "z", "statistic": "9.10", "p": "<10 −9"},
+        ),
+        (
+            "z = 9.10, p < 10 - 16",
+            {"check": "pvalue", "test": "z", "statistic": "9.10", "p": "10 - 16", "comparison": "<"},
+        ),
+        (
+            "t (20) = 8.10, P = 3.3 × 10 −6",
+            {"check": "pvalue", "test": "t", "statistic": "8.10", "df": 20, "p": "P = 3.3 × 10 −6"},
+        ),
+        (
+            "t (20) = 8.10, P = 3.3 × 10 −6",
+            {"check": "pvalue", "test": "t", "statistic": "8.10", "df": 20, "p": "3.3 × 10 −6"},
+        ),
+        (
+            "t (20) = 8.10, P = 3.3 × 10 −6",
+            {"check": "pvalue", "test": "t", "statistic": "8.10", "df": 20, "p": "0.0000033"},
+        ),
+    )
+    for quote, extraction in cases:
+        normalized = normalize_extraction(extraction, "statistic")
+        assert_grounded(normalized, quote, quote, "statistic")
+        label, evidence = pvalue_result(normalized)
+        assert evidence["p_reported"]
+        fingerprint(normalized, "statistic")
+        assert label in {CONSISTENT, "p_value_mismatch", "significance_threshold_mismatch"}
+
+    assert appears("1e-16", "z = 9.10, p < 10 − 16", p_value=True)
+    assert appears("0.0000033", "t (20) = 8.10, P = 3.3 × 10 −6")
+    assert not appears("0.0001", "the difference 10 - 4 = 6")
+    try:
+        assert_grounded(
+            {
+                "check": "pvalue",
+                "test": "z",
+                "statistic": "9.10",
+                "p": "<0.05",
+            },
+            "z = 9.10, p < 10 −16",
+            "z = 9.10, p < 10 −16",
+            "statistic",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "number_not_in_quote"
+    else:
+        raise AssertionError("a p value that is not in the quote was accepted")
+

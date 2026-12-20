@@ -42,7 +42,9 @@ def _number_pattern(canonical: str) -> str | None:
     """Match a printed number without taking digits from a neighboring field.
 
     1050 matches 1050, 1,050, and 1 050. 5.2 does not match 5.20. 22 does not
-    match the final digits of 0.22.
+    match the final digits of 0.22. A negative value matches a leading minus
+    with optional space after it, including a Unicode minus that fold_text
+    has already turned into ASCII '-'.
     """
     body = canonical
     sign = ""
@@ -69,11 +71,15 @@ def _number_pattern(canonical: str) -> str | None:
         core = _grouped_digits(body)
     else:
         return None
-    sign_pat = r"-" if sign else r"[+]?"
     # A sentence may end "0.001." The dot is a full stop, not another decimal.
-    if "." in canonical or canonical.startswith("."):
-        return rf"(?<![\d.]){sign_pat}{core}(?!\d|\.\d)"
-    return rf"(?<![\d.]){sign_pat}{core}(?!\d)(?!\.\d)"
+    tail = r"(?!\d|\.\d)" if "." in canonical or canonical.startswith(".") else r"(?!\d)(?!\.\d)"
+    if sign:
+        # Optional space after a unary minus, as in "− 0.86". A range dash
+        # stays a range: "1-0.86" and "1 - 0.86" are not the number -0.86.
+        # Group 1 is the signed token so the preceding delimiter stays out of
+        # the occupied span.
+        return rf"(?:^|[^0-9.\s])\s*(-\s*{core}){tail}"
+    return rf"(?<![\d.])[+]?{core}{tail}"
 
 
 def _dash_fold(value: str) -> str:
@@ -167,7 +173,13 @@ def number_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[t
         if start < 0:
             return []
         return [(start, start + len(_folded(needle)))]
-    return [(match.start(), match.end()) for match in re.finditer(pattern, folded)]
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(pattern, folded):
+        if match.lastindex:
+            spans.append(match.span(match.lastindex))
+        else:
+            spans.append(match.span())
+    return spans
 
 
 def _free_span(

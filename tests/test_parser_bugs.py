@@ -1,4 +1,4 @@
-"""Regressions for ALL-CAPS surnames, powers of ten, and trailing-zero df."""
+"""Regressions for ALL-CAPS surnames, powers of ten, trailing-zero df, zero F, and spaced minuses."""
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import parse_reported
@@ -398,4 +398,163 @@ def test_spaced_scientific_notation_p_values_parse_and_ground():
         assert exc.code == "number_not_in_quote"
     else:
         raise AssertionError("a p value that is not in the quote was accepted")
+
+
+ZERO_F_QUOTE = "(F (1, 75) =.00, p= .99, ηp 2 = .00)"
+SPACED_MINUS_QUOTE = "Table 2. Mean difference − 0.86 (95% CI − 1.48 to − 0.24)."
+
+
+def test_zero_f_statistic_is_accepted_and_recomputes():
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.checks.special import chi2_survival, f_survival
+
+    assert f_survival(0.0, 1, 75) == 1.0
+    assert chi2_survival(0.0, 1) == 1.0
+
+    for statistic in (".00", "0.00"):
+        extraction = {
+            "check": "pvalue",
+            "test": "f",
+            "statistic": statistic,
+            "df": 1,
+            "df2": 75,
+            "p": ".99",
+        }
+        normalized = normalize_extraction(extraction, "statistic")
+        assert_grounded(normalized, ZERO_F_QUOTE, ZERO_F_QUOTE, "statistic")
+        label, evidence = pvalue_result(normalized)
+        assert evidence["p_recomputed"] == 1.0
+        assert evidence["p_interval"][1] == 1.0
+        assert evidence["p_interval"][0] < 0.995
+        assert label == CONSISTENT
+
+    integer_zero = {
+        "check": "pvalue",
+        "test": "f",
+        "statistic": "0",
+        "df": 1,
+        "df2": 75,
+        "p": ".99",
+    }
+    label, evidence = pvalue_result(integer_zero)
+    assert evidence["p_recomputed"] == 1.0
+    assert evidence["p_interval"][1] == 1.0
+    zero_quote = "(F (1, 75) = 0, p= .99)"
+    assert_grounded(integer_zero, zero_quote, zero_quote, "statistic")
+
+    chi_quote = "The test gave χ2 (1) = 0.00, p = 1.00."
+    for statistic in (".00", "0.00"):
+        extraction = {
+            "check": "pvalue",
+            "test": "chi_square",
+            "statistic": statistic,
+            "df": 1,
+            "p": "1.00",
+        }
+        normalized = normalize_extraction(extraction, "statistic")
+        assert_grounded(normalized, chi_quote, chi_quote, "statistic")
+        label, evidence = pvalue_result(normalized)
+        assert evidence["p_recomputed"] == 1.0
+        assert label == CONSISTENT
+
+    chi_zero = {
+        "check": "pvalue",
+        "test": "chi_square",
+        "statistic": "0",
+        "df": 1,
+        "p": "1.00",
+    }
+    label, evidence = pvalue_result(chi_zero)
+    assert evidence["p_recomputed"] == 1.0
+    assert label == CONSISTENT
+    chi_zero_quote = "The test gave χ2 (1) = 0, p = 1.00."
+    assert_grounded(chi_zero, chi_zero_quote, chi_zero_quote, "statistic")
+
+    try:
+        pvalue_result(
+            {"check": "pvalue", "test": "f", "statistic": "-0.01", "df": 1, "df2": 75, "p": ".99"}
+        )
+    except ExtractionError as exc:
+        assert exc.code == "incomplete"
+        assert "non-negative" in exc.message
+    else:
+        raise AssertionError("a negative F statistic was accepted")
+
+    try:
+        pvalue_result(
+            {"check": "pvalue", "test": "chi_square", "statistic": "-0.01", "df": 1, "p": "1.00"}
+        )
+    except ExtractionError as exc:
+        assert exc.code == "incomplete"
+        assert "non-negative" in exc.message
+    else:
+        raise AssertionError("a negative chi-square statistic was accepted")
+
+
+def test_spaced_unicode_minus_matches_the_printed_negative():
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.checks.runner import run_check
+    from publicpapers.grounding import number_spans
+
+    assert appears("-0.86", "− 0.86")
+    assert appears("-1.48", "− 1.48")
+    assert appears("−0.86", "− 0.86")
+    assert appears("-0.86", "- 0.86")
+    assert appears("-0.86", "– 0.86")
+    assert appears("-0.42", "beta was −0.42 in the row.")
+    assert number_spans("-0.86", SPACED_MINUS_QUOTE)
+    assert number_spans("-1.48", SPACED_MINUS_QUOTE)
+
+    assert not appears("-0.86", "0.86")
+    assert not appears("-0.86", "1-0.86")
+    assert not appears("-0.86", "1 - 0.86")
+    assert not appears("-0.86", "1–0.86")
+    assert not appears("-0.86", "1 – 0.86")
+    assert not appears("-12", "pages 10-12")
+    assert not appears("-12", "pages 10 - 12")
+
+    extraction = normalize_extraction(
+        {
+            "check": "effect_ci",
+            "location": "Table 2",
+            "estimate": "-0.86",
+            "ci_low": "-1.48",
+            "ci_high": "-0.24",
+        },
+        "table",
+    )
+    assert_grounded(extraction, SPACED_MINUS_QUOTE, SPACED_MINUS_QUOTE, "table")
+    label, _evidence = run_check(extraction)
+    assert label == CONSISTENT
+
+    submitted_spaced = normalize_extraction(
+        {
+            "check": "effect_ci",
+            "location": "Table 2",
+            "estimate": "− 0.86",
+            "ci_low": "− 1.48",
+            "ci_high": "− 0.24",
+        },
+        "table",
+    )
+    assert_grounded(submitted_spaced, SPACED_MINUS_QUOTE, SPACED_MINUS_QUOTE, "table")
+
+    unsigned_quote = "Table 2. Mean difference 0.86 (95% CI 1.48 to 0.24)."
+    try:
+        assert_grounded(
+            {
+                "check": "effect_ci",
+                "location": "Table 2",
+                "estimate": "-0.86",
+                "ci_low": "-1.48",
+                "ci_high": "-0.24",
+            },
+            unsigned_quote,
+            unsigned_quote,
+            "table",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "number_not_in_quote"
+    else:
+        raise AssertionError("an unsigned quote matched a submitted negative interval")
 

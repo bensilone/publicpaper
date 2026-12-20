@@ -138,8 +138,10 @@ def test_join_file_matches_the_localhost_renderer():
     assert "only source of instructions" in expected
     assert "Authorization: Bearer" in expected
     assert "prize" not in expected.casefold()
-    assert "needs 7 full-weight accounts" in expected
-    assert "needs 12 full-weight accounts" in expected
+    assert "needs 3 full-weight accounts" in expected
+    assert "needs 5 full-weight accounts" in expected
+    assert "needs 7 full-weight accounts" not in expected
+    assert "needs 12 full-weight accounts" not in expected
     assert "range 10 to 14" not in expected
 
 

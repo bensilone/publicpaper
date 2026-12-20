@@ -1,7 +1,7 @@
 """Consensus weights, cluster flags, and the confirm / do-not-confirm rule.
 
-A clean label needs the clean-pass weight (default 7). A flag label needs the
-flag weight (default 12, inside the 10–14 band). Both are sums of touch weights
+A clean label needs the clean-pass weight (default 3). A flag label needs the
+flag weight (default 5, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction has to outweigh every
 other extraction. Weights use GitHub account age and accuracy on hidden test
 items. A cluster of new accounts on one paper contributes weight 0.
@@ -140,8 +140,8 @@ def decide(
 ) -> Decision | None:
     """Confirm the leading extraction when it clears its threshold alone.
 
-    ``not_applicable`` and non-positive weights do not enter a group. A tie
-    between two extractions confirms nothing.
+    Non-positive weights do not enter a group. A tie between two extractions
+    confirms nothing. ``not_applicable`` uses the clean-pass weight.
     """
     if clean_weight <= 0 or flag_weight <= 0:
         raise ValueError("thresholds must be positive")

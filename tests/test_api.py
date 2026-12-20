@@ -693,6 +693,72 @@ def test_a_public_result_below_the_launch_bar_returns_to_review(client):
     assert client.get("/lookup", params={"doi": "10.2/demote-flag"}).status_code == 200
 
 
+def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
+    client.app.state.settings.clean_pass_weight = 3
+    client.app.state.settings.flag_weight = 5
+    clean_id = add_paper(client, doi="10.2/bar-clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    for index in range(2):
+        name = f"bar-clean-{index}"
+        make_user(client, name)
+        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK)
+        assert response.status_code == 200, response.text
+    assert client.get("/api/papers", params={"doi": "10.2/bar-clean"}).json()["status"] == "unconfirmed"
+    make_user(client, "bar-clean-2")
+    response = lease_and_submit(client, "bar-clean-2", clean_id, extraction, MEAN_OK)
+    assert response.status_code == 200, response.text
+    clean = client.get("/api/papers", params={"doi": "10.2/bar-clean"}).json()
+    assert clean["status"] == "confirmed"
+    assert clean["findings"][0]["label"] == "consistent"
+
+    table_id = add_paper(
+        client,
+        doi="10.2/bar-na",
+        field="biology",
+        texts=[("table", "Model fit\nRMSE | 0.42\nR² | 0.81")],
+    )[0]
+    reason = {"check": "not_applicable", "reason": "The table prints RMSE and R² only."}
+    for index in range(2):
+        name = f"bar-na-{index}"
+        make_user(client, name)
+        response = lease_and_submit(client, name, table_id, reason, "Model fit", label="not_applicable")
+        assert response.status_code == 200, response.text
+    session = client.app.state.Session()
+    try:
+        assert session.get(Item, table_id).confirmed_at is None
+    finally:
+        session.close()
+    make_user(client, "bar-na-2")
+    response = lease_and_submit(client, "bar-na-2", table_id, reason, "Model fit", label="not_applicable")
+    assert response.status_code == 200, response.text
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, table_id)
+        assert item.confirmed_at is not None
+        assert item.confirmed_label == "not_applicable"
+    finally:
+        session.close()
+
+    flag_id = add_paper(client, doi="10.2/bar-flag", field="biology", texts=[("statistic", MEAN_BAD)])[0]
+    flag_extraction = {"check": "grim", "mean": "5.23", "n": 10}
+    for index in range(4):
+        name = f"bar-flag-{index}"
+        make_user(client, name)
+        response = lease_and_submit(
+            client, name, flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+        )
+        assert response.status_code == 200, response.text
+    assert client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()["status"] == "unconfirmed"
+    make_user(client, "bar-flag-4")
+    response = lease_and_submit(
+        client, "bar-flag-4", flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+    )
+    assert response.status_code == 200, response.text
+    flag = client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()
+    assert flag["status"] == "confirmed"
+    assert flag["findings"][0]["label"] == "statistically_impossible"
+
+
 def test_clean_pass_needs_five_and_stays_private_until_then(client):
     item_id = add_paper(client, doi="10.2/clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
     extraction = {"check": "grim", "mean": "5.20", "n": 10}

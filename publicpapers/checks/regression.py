@@ -159,7 +159,7 @@ def _p_matches(p_low: float, p_high: float, printed: str) -> bool:
         return meets_printed(Decimal(str(p_low)), Decimal(str(p_high)), number)
     from publicpapers.checks.numbers import parse_reported
 
-    center = float(parse_reported(number))
+    center = float(parse_reported(number, p_value=True))
     if operator == "<":
         return p_low < center
     if operator == "≤":

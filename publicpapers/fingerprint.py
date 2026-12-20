@@ -19,7 +19,7 @@ def _dec(value: object, field: str) -> str:
             f"{field}_must_be_string",
             f"{field} must be a string such as \"5.20\".",
         )
-    return canon_decimal(value)
+    return canon_decimal(value, p_value=field == "p")
 
 
 def _int(value: object, field: str) -> int:

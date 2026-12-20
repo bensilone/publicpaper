@@ -91,10 +91,12 @@ def normalize_stars(data: dict, item_kind: str | None) -> dict:
 def _printed_p_span(printed: str) -> tuple[float, float] | None:
     """Range of probabilities the printed p allows, for a legend comparison."""
     operator, number = split_p_operator(printed)
-    low, high = printed_bin(number)
+    from publicpapers.checks.numbers import rounding_bin
+
+    low, high = rounding_bin(number, p_value=True)
     if operator is None:
         return float(low), float(high)
-    bound = float(parse_reported(number))
+    bound = float(parse_reported(number, p_value=True))
     if operator in {"<", "≤"}:
         return 0.0, bound
     if operator in {">", "≥"}:

@@ -83,24 +83,39 @@ def _dash_fold(value: str) -> str:
     return value
 
 
-_POWER_IN_TEXT = re.compile(
-    r"(?<![\d.])10(?:"
+_TIMES = r"[×xX*·⋅∙]"
+_POWER_TAIL = (
+    r"10(?:"
     r"\s*\^\s*\{?\s*[+\-]?\d+\s*\}?"
     r"|\s*[+\-]\d+"
+    r"|[+\-]\s*\d+"
+    r"|[⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+    r")"
+)
+_POWER_TAIL_SPACED = (
+    r"10(?:"
+    r"\s*\^\s*\{?\s*[+\-]?\d+\s*\}?"
+    r"|\s*[+\-]\s*\d+"
     r"|[+\-]\d+"
     r"|[⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹]+"
     r")"
 )
+_POWER_IN_TEXT = re.compile(
+    rf"(?<![\d.])(?:(?:\d+(?:\.\d*)?|\.\d+)\s*{_TIMES}\s*)?{_POWER_TAIL}"
+)
+_POWER_IN_TEXT_SPACED = re.compile(
+    rf"(?<![\d.])(?:(?:\d+(?:\.\d*)?|\.\d+)\s*{_TIMES}\s*)?{_POWER_TAIL_SPACED}"
+)
 _PRINTED_NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?!\d)")
 
 
-def _power_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
-    """Spans where the quote prints a power of ten equal to the submitted value."""
+def _power_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
+    """Spans where the quote prints scientific notation equal to the submitted value."""
     from decimal import Decimal, InvalidOperation
 
     from publicpapers.checks.numbers import scientific_decimal
 
-    expanded = scientific_decimal(needle)
+    expanded = scientific_decimal(needle, p_value=p_value)
     if expanded is None:
         try:
             wanted = Decimal(needle.strip())
@@ -110,8 +125,9 @@ def _power_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
         wanted = Decimal(expanded)
     found: list[tuple[int, int]] = []
     haystack = _dash_fold(fold_text(haystack))
-    for match in _POWER_IN_TEXT.finditer(haystack):
-        printed = scientific_decimal(match.group(0))
+    pattern = _POWER_IN_TEXT_SPACED if p_value else _POWER_IN_TEXT
+    for match in pattern.finditer(haystack):
+        printed = scientific_decimal(match.group(0), p_value=p_value)
         if printed is not None and Decimal(printed) == wanted:
             found.append((match.start(), match.end()))
     return found
@@ -137,14 +153,14 @@ def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     return found
 
 
-def number_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
+def number_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
     folded = _dash_fold(fold_text(haystack))
     from publicpapers.checks.numbers import ascii_number
 
-    powers = _power_spans(needle, haystack)
+    powers = _power_spans(needle, haystack, p_value=p_value)
     if powers:
         return powers
-    canonical = fold_text(ascii_number(needle))
+    canonical = fold_text(ascii_number(needle, p_value=p_value))
     pattern = _number_pattern(canonical)
     if pattern is None:
         start = folded.find(_folded(needle))
@@ -158,20 +174,24 @@ def _free_span(
     needle: str,
     haystack: str,
     occupied: list[tuple[int, int]],
+    *,
+    p_value: bool = False,
 ) -> tuple[int, int] | None:
-    for start, end in number_spans(needle, haystack):
+    for start, end in number_spans(needle, haystack, p_value=p_value):
         if all(end <= used_start or start >= used_end for used_start, used_end in occupied):
             return start, end
     return None
 
 
-def appears(needle: str, haystack: str) -> bool:
+def appears(needle: str, haystack: str, *, p_value: bool = False) -> bool:
     text = fold_text(needle.strip())
     from publicpapers.checks.numbers import ascii_number
 
-    canonical = fold_text(ascii_number(text))
+    canonical = fold_text(ascii_number(text, p_value=p_value))
     if _number_pattern(canonical) is not None:
-        return bool(number_spans(needle, haystack))
+        return bool(number_spans(needle, haystack, p_value=p_value))
+    if p_value and number_spans(needle, haystack, p_value=True):
+        return True
     return _folded(text) in _folded(haystack)
 
 
@@ -197,7 +217,7 @@ def _ground_numbers(quote: str, fields: list[tuple[str, object]]) -> None:
                     span = (start, end)
                     break
         if span is None:
-            span = _free_span(str(value), quote, occupied)
+            span = _free_span(str(value), quote, occupied, p_value=field == "p")
         if span is None:
             raise _missing_from_quote(field, shown)
         occupied.append(span)

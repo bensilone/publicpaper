@@ -10,7 +10,9 @@ from publicpapers.checks.errors import ExtractionError
 
 
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
-# Spaces on both sides of the minus are subtraction, not a power of ten.
+# Spaces on both sides of a bare minus are subtraction, not a power of ten.
+# A p-value may still print that form, including thin spaces that NFKC turns
+# into ordinary spaces: "p < 10 − 16".
 _POWER_OF_TEN = re.compile(
     r"^10(?:"
     r"\s*\^\s*\{?\s*([+-]?\d+)\s*\}?"
@@ -18,7 +20,18 @@ _POWER_OF_TEN = re.compile(
     r"|([+-])\s*(\d+)"
     r")$"
 )
+_POWER_OF_TEN_SPACED = re.compile(
+    r"^10(?:"
+    r"\s*\^\s*\{?\s*([+-]?\d+)\s*\}?"
+    r"|\s*([+-])\s*(\d+)"
+    r")$"
+)
 _SCI_NOTATION = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
+_TIMES = r"[×xX*·⋅∙]"
+_COEFF_SCI = re.compile(
+    rf"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*{_TIMES}\s*(10.*)$"
+)
+_SPACED_SUBTRACTION = re.compile(r"\d\s+-\s+\d")
 
 
 def _dash_fold_keep_space(raw: str) -> str:
@@ -29,32 +42,49 @@ def _dash_fold_keep_space(raw: str) -> str:
     return text
 
 
-def scientific_decimal(raw: str) -> str | None:
-    """Plain decimal for 1e-4, 10^-4, 10 −4, and 10⁻⁴. None when the text is not that form.
+def _power_exponent(text: str, *, allow_spaced: bool) -> int | None:
+    match = (_POWER_OF_TEN_SPACED if allow_spaced else _POWER_OF_TEN).match(text)
+    if match is None:
+        return None
+    if match.group(1) is not None:
+        return int(match.group(1))
+    if allow_spaced:
+        return int(match.group(2) + match.group(3))
+    if match.group(2) is not None:
+        return int(match.group(2) + match.group(3))
+    return int(match.group(4) + match.group(5))
 
-    "10 - 4" has spaces on both sides of the minus, so it stays subtraction.
+
+def scientific_decimal(raw: str, *, p_value: bool = False) -> str | None:
+    """Plain decimal for scientific notation and powers of ten.
+
+    Accepts 1e-4, 10^-4, 10 −4, 10⁻⁴, and a coefficient such as 3.3 × 10 −6.
+    "10 - 4" has spaces on both sides of the minus, so it stays subtraction
+    unless p_value is true. A p-value of that shape is an exponent, including
+    after NFKC turns thin spaces into ordinary spaces.
     """
     text = _dash_fold_keep_space(raw)
-    if re.search(r"\d\s+-\s+\d", text):
+    coeff = _COEFF_SCI.match(text)
+    if coeff is not None:
+        exponent = _power_exponent(coeff.group(2).strip(), allow_spaced=True)
+        if exponent is None:
+            return None
+        value = Decimal(coeff.group(1)) * (Decimal(10) ** exponent)
+        return format(value, "f")
+    if not p_value and _SPACED_SUBTRACTION.search(text):
         return None
     compact = re.sub(r"\s+", "", text)
     if _SCI_NOTATION.match(compact):
         value = Decimal(compact)
         return format(value, "f")
-    match = _POWER_OF_TEN.match(text)
-    if match is None:
+    exponent = _power_exponent(text, allow_spaced=p_value)
+    if exponent is None:
         return None
-    if match.group(1) is not None:
-        exponent = int(match.group(1))
-    elif match.group(2) is not None:
-        exponent = int(match.group(2) + match.group(3))
-    else:
-        exponent = int(match.group(4) + match.group(5))
     value = Decimal(10) ** exponent
     return format(value, "f")
 
 
-def ascii_number(raw: str) -> str:
+def ascii_number(raw: str, *, p_value: bool = False) -> str:
     """Printed numbers become ASCII before parsing.
 
     U+2212, U+2012, and U+2013 are minus signs. Non-breaking and thin spaces
@@ -62,7 +92,7 @@ def ascii_number(raw: str) -> str:
     "." is left for the parser, which already accepts ".05". Scientific
     notation and a bare power of ten become a plain decimal.
     """
-    expanded = scientific_decimal(raw)
+    expanded = scientific_decimal(raw, p_value=p_value)
     if expanded is not None:
         return expanded
     text = unicodedata.normalize("NFKC", raw.strip())
@@ -128,8 +158,8 @@ def _comma_decimal(text: str) -> str:
     return re.sub(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])", r"\1.\2", text)
 
 
-def decimal_places(raw: str) -> int:
-    text = ascii_number(raw)
+def decimal_places(raw: str, *, p_value: bool = False) -> int:
+    text = ascii_number(raw, p_value=p_value)
     if text.startswith(("+", "-")):
         text = text[1:]
     if "." not in text:
@@ -140,8 +170,8 @@ def decimal_places(raw: str) -> int:
     return len(frac)
 
 
-def parse_reported(raw: str) -> Decimal:
-    text = ascii_number(raw)
+def parse_reported(raw: str, *, p_value: bool = False) -> Decimal:
+    text = ascii_number(raw, p_value=p_value)
     if text.startswith("."):
         text = "0" + text
     if text.startswith("-."):
@@ -150,7 +180,7 @@ def parse_reported(raw: str) -> Decimal:
         value = Decimal(text)
     except Exception as exc:
         raise ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.") from exc
-    places = decimal_places(raw)
+    places = decimal_places(raw, p_value=p_value)
     quant = Decimal(10) ** -places if places else Decimal(1)
     return value.quantize(quant, rounding=ROUND_HALF_UP)
 
@@ -160,19 +190,19 @@ def round_half_up(value: Decimal, places: int) -> Decimal:
     return value.quantize(quant, rounding=ROUND_HALF_UP)
 
 
-def canon_decimal(raw: str) -> str:
+def canon_decimal(raw: str, *, p_value: bool = False) -> str:
     """Stable printed form: '.50' and '0.50' share a fingerprint; '0.5' does not."""
-    places = decimal_places(raw)
-    value = parse_reported(raw)
+    places = decimal_places(raw, p_value=p_value)
+    value = parse_reported(raw, p_value=p_value)
     if places == 0:
         return format(value.quantize(Decimal(1), rounding=ROUND_HALF_UP), "f")
     return format(value, f".{places}f")
 
 
-def rounding_bin(raw: str) -> tuple[Decimal, Decimal]:
+def rounding_bin(raw: str, *, p_value: bool = False) -> tuple[Decimal, Decimal]:
     """Half-open interval of values that round half-up to the printed number."""
-    places = decimal_places(raw)
-    target = parse_reported(raw)
+    places = decimal_places(raw, p_value=p_value)
+    target = parse_reported(raw, p_value=p_value)
     ulp = Decimal(10) ** -places if places else Decimal(1)
     half = ulp / 2
     return target - half, target + half
@@ -199,7 +229,7 @@ def require_int(value: object, field: str) -> int:
 def require_number_str(value: object, field: str) -> str:
     text = require_str(value, field)
     try:
-        parse_reported(text)
+        parse_reported(text, p_value=field == "p")
     except ExtractionError as exc:
         if exc.code == "not_a_decimal":
             raise ExtractionError(

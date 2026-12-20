@@ -73,7 +73,7 @@ def as_printed(value: object, field: str) -> str:
     text = value.strip()
     if text.endswith("%"):
         text = text[:-1].strip()
-    return canon_decimal(text)
+    return canon_decimal(text, p_value=field == "p")
 
 
 def as_location(value: object) -> str:

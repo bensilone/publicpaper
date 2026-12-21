@@ -3,7 +3,7 @@
 {% block body %}
 <section class="page-intro">
   <h1>Leaderboard</h1>
-  <p>Counts include only touches that agreed with a confirmed outcome. Papers helped confirm is the number of those papers. Test accuracy is the share of hidden calibration items extracted as planted. It is blank until three of those items have been scored.</p>
+  <p>Score is 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper. Submissions are recorded public checks that have not been voided. Confirmed checks are those submissions that agreed with a confirmed outcome. Papers confirmed is the number of those papers. Test accuracy is the share of hidden calibration items extracted as planted. It is blank until three of those items have been scored.</p>
 </section>
 <nav class="tabs" aria-label="Time window">
   <a href="/leaderboard" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>
@@ -17,8 +17,10 @@
     <tr>
       <th scope="col">Rank</th>
       <th scope="col">GitHub login</th>
-      <th scope="col">Confirmed touches</th>
-      <th scope="col">Papers helped confirm</th>
+      <th scope="col">Score</th>
+      <th scope="col">Submissions</th>
+      <th scope="col">Confirmed checks</th>
+      <th scope="col">Papers confirmed</th>
       <th scope="col">GitHub since</th>
       <th scope="col">Test accuracy</th>
     </tr>
@@ -31,6 +33,8 @@
         {% include "avatar.html" %}
         <a href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
       </td>
+      <td>{{ row.score }}</td>
+      <td>{{ row.submissions }}</td>
       <td>{{ row.confirmed_checks }}</td>
       <td>{{ row.papers_helped }}</td>
       <td>{{ row.github_since }}</td>
@@ -48,9 +52,9 @@
     <path d="M14 48c1.5-8 7-12 14-12s12.5 4 14 12M40 48c1-6 5-9 10-9 4 0 7 2 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
   </svg>
   {% if window == "all" %}
-  <p>No confirmed touches yet.</p>
+  <p>No recorded submissions yet.</p>
   {% else %}
-  <p>No confirmed touches in this window.</p>
+  <p>No recorded submissions in this window.</p>
   {% endif %}
 </div>
 {% endif %}

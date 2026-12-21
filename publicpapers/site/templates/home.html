@@ -190,7 +190,7 @@
       <a href="/leaderboard">View all</a>
     </div>
     <div class="panel">
-    <p class="muted">Confirmed touches, and the papers those touches helped confirm.</p>
+    <p class="muted">1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper.</p>
     {% if leaders %}
     <ol class="board">
       {% for row in leaders %}
@@ -198,7 +198,7 @@
         <span class="rank">{{ loop.index }}</span>
         {% include "avatar.html" %}
         <a class="who-link" href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
-        <span class="board-counts">{{ row.confirmed_checks }} touch{% if row.confirmed_checks != 1 %}es{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %}</span>
+        <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed check{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed</span>
       </li>
       {% endfor %}
     </ol>
@@ -209,7 +209,7 @@
         <circle cx="50" cy="26" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <path d="M14 48c1.5-8 7-12 14-12s12.5 4 14 12M40 48c1-6 5-9 10-9 4 0 7 2 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
       </svg>
-      <p>No confirmed touches yet.</p>
+      <p>No recorded submissions yet.</p>
     </div>
     {% endif %}
     </div>

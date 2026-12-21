@@ -4184,21 +4184,25 @@ def leaderboard_rows(
     *,
     since: datetime | None = None,
 ) -> list[dict]:
-    """Touches that agreed with a confirmed outcome, and the papers they helped confirm.
+    """Recorded public submissions, with extra weight for confirmed results.
 
-    ``since`` limits those touches to a window. Hidden tests and calibration
-    papers are not counted.
+    ``since`` limits those submissions to a window. Hidden tests, calibration
+    papers, non-public papers, and voided submissions are not counted.
+    Score is 1 per recorded submission, plus 10 per confirmed check, plus 25
+    per confirmed paper.
     """
-    touches = func.count(Submission.id)
-    papers_helped = func.count(func.distinct(Item.paper_id))
+    submissions = func.count(Submission.id)
+    confirmed_match = Submission.in_confirmed_result.is_(True) & Paper.confirmed_at.is_not(None)
+    confirmed_checks = func.count(case((confirmed_match, Submission.id)))
+    papers_helped = func.count(func.distinct(case((confirmed_match, Item.paper_id))))
+    score = submissions * 1 + confirmed_checks * 10 + papers_helped * 25
     # Group the scalar columns only. contributors.fields is JSON and must not
     # be part of GROUP BY or SELECT DISTINCT.
     filters = [
-        Submission.in_confirmed_result.is_(True),
+        Submission.voided_at.is_(None),
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
         Paper.source != "calibration",
-        Paper.confirmed_at.is_not(None),
     ]
     if since is not None:
         filters.append(Submission.created_at >= since)
@@ -4208,8 +4212,10 @@ def leaderboard_rows(
             Contributor.github_created_at,
             Contributor.test_total,
             Contributor.test_correct,
-            touches,
+            submissions,
+            confirmed_checks,
             papers_helped,
+            score,
         )
         .join(Submission, Submission.contributor_id == Contributor.id)
         .join(Item, Item.id == Submission.item_id)
@@ -4222,19 +4228,29 @@ def leaderboard_rows(
             Contributor.test_total,
             Contributor.test_correct,
         )
-        .order_by(touches.desc(), Contributor.github_login)
+        .order_by(
+            score.desc(),
+            confirmed_checks.desc(),
+            submissions.desc(),
+            Contributor.github_login,
+        )
         .limit(limit)
     ).all()
     result = []
-    for login, github_created_at, test_total, test_correct, count, helped in rows:
+    for login, github_created_at, test_total, test_correct, submitted, confirmed, helped, points in rows:
         accuracy = None
         if test_total >= 3:
             accuracy = round(test_correct / test_total, 4)
+        submitted_n = int(submitted)
+        confirmed_n = int(confirmed)
+        helped_n = int(helped)
         result.append(
             {
                 "login": login,
-                "confirmed_checks": int(count),
-                "papers_helped": int(helped),
+                "submissions": submitted_n,
+                "confirmed_checks": confirmed_n,
+                "papers_helped": helped_n,
+                "score": int(points) if points is not None else submitted_n + confirmed_n * 10 + helped_n * 25,
                 "github_since": as_utc(github_created_at).year,
                 "test_accuracy": accuracy,
             }

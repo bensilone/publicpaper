@@ -165,7 +165,8 @@ GitHub Actions runs both jobs: SQLite, and Postgres 16 as a service container.
 The suite covers GRIM, GRIMMER (including an exhaustive check of the integer
 search on a small bound), p-value recomputation against published critical
 values, reference matching, consensus thresholds, cluster weighting, and the
-rule that unconfirmed submissions are absent from the public JSON and HTML.
+rule that unconfirmed quotes and titles stay off the public JSON and HTML.
+The homepage checks-by-model chart counts recorded public submissions.
 
 ## Checks
 

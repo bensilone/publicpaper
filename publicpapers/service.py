@@ -3857,9 +3857,11 @@ def _field_pairs(session: Session, column, *filters) -> list[tuple[str, int]]:
 
 
 def _model_pairs(session: Session) -> list[tuple[str, int]]:
-    """Checks on confirmed public studies. Calibration, hidden tests, and voided rows are left out.
+    """Recorded public submissions, grouped by model.
 
-    An unconfirmed submission stays off the public chart, including its model name.
+    Matches the public touches scope: non-voided rows on public,
+    non-calibration papers and non-hidden-test items. Confirmation is
+    not required.
     """
     rows = session.execute(
         select(Submission.model, func.count())
@@ -3871,7 +3873,6 @@ def _model_pairs(session: Session) -> list[tuple[str, int]]:
             Item.is_hidden_test.is_(False),
             Paper.public.is_(True),
             Paper.source != "calibration",
-            Paper.confirmed_at.is_not(None),
         )
         .group_by(Submission.model)
     ).all()

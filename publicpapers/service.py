@@ -2932,6 +2932,113 @@ def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
     return {"page": page, "limit": limit, "total": total, "papers": papers}
 
 
+def recorded_submission_count(session: Session, contributor_id: str) -> int:
+    """Recorded public submissions, using the same bar as the leaderboard.
+
+    Hidden tests, calibration papers, non-public papers, and voided
+    submissions are not counted. Unconfirmed papers still count here,
+    because that total is already public on the leaderboard.
+    """
+    return int(
+        session.scalar(
+            select(func.count())
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(
+                Submission.contributor_id == contributor_id,
+                Submission.voided_at.is_(None),
+                Item.is_hidden_test.is_(False),
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+            )
+        )
+        or 0
+    )
+
+
+def contributor_confirmed_papers(
+    session: Session,
+    contributor_id: str,
+    *,
+    page: int = 1,
+    limit: int = 20,
+) -> dict:
+    """Public confirmed papers this contributor recorded a check on.
+
+    The paper bar matches ``/api/papers`` and ``/findings``: public, not
+    calibration, confirmed, and with a DOI. A paper is listed only when
+    this contributor has at least one recorded non-hidden-test submission
+    on it. Unconfirmed papers, open items, non-public papers, and hidden
+    tests are never named, counted, or returned.
+    """
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    checked = (
+        select(
+            Item.paper_id.label("paper_id"),
+            func.count(func.distinct(Item.id)).label("items_checked"),
+        )
+        .join(Submission, Submission.item_id == Item.id)
+        .where(
+            Submission.contributor_id == contributor_id,
+            Submission.voided_at.is_(None),
+            Item.is_hidden_test.is_(False),
+        )
+        .group_by(Item.paper_id)
+        .subquery()
+    )
+    paper_filter = (
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+        Paper.confirmed_at.is_not(None),
+        Paper.doi.is_not(None),
+    )
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Paper)
+            .join(checked, checked.c.paper_id == Paper.id)
+            .where(*paper_filter)
+        )
+        or 0
+    )
+    rows = session.execute(
+        select(Paper, checked.c.items_checked)
+        .join(checked, checked.c.paper_id == Paper.id)
+        .where(*paper_filter)
+        .order_by(Paper.confirmed_at.desc(), Paper.doi)
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    papers = []
+    for paper, items_checked in rows:
+        confirmed = as_utc(paper.confirmed_at)
+        field = paper.field or "other"
+        papers.append(
+            {
+                "doi": paper.doi,
+                "title": paper.title or paper.doi,
+                "year": paper.year,
+                "field": field,
+                "field_label": FIELD_LABELS.get(field, field),
+                "status": "confirmed",
+                "items_checked": int(items_checked),
+                "confirmed_at": confirmed.isoformat(),
+                "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0"),
+                "doi_url": f"https://doi.org/{paper.doi}",
+                "paper_path": f"/lookup?doi={paper.doi}",
+            }
+        )
+    return {
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "recorded_submissions": recorded_submission_count(session, contributor_id),
+        "papers": papers,
+    }
+
+
 # After norm_doi: 10.<digits>/<suffix>. Short test DOIs such as 10.2/clean still match.
 _DOI_SYNTAX = re.compile(r"^10\.\d+/\S+$")
 

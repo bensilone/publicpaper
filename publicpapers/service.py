@@ -18,7 +18,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import case, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from publicpapers.calibration import calibration_specs
@@ -881,6 +881,251 @@ def _choose_item_on_paper(
     return _pick_balanced(items)
 
 
+_FRONTIER_ITEM_CAP = 500
+_BACKLOG_CORPUS_OPEN_RATE = 0.05
+
+
+def _clamped_rate(value: float) -> float:
+    return min(1.0, max(0.0, float(value)))
+
+
+def _frontier_size(settings: Settings) -> int:
+    return max(1, min(200, int(settings.active_frontier_size or 75)))
+
+
+def _frontier_probe_limit(settings: Settings) -> int:
+    return min(512, max(128, _frontier_size(settings) * 4))
+
+
+def _unconfirmed_backlog_exists(session: Session) -> bool:
+    """True when at least one public paper is still unconfirmed. LIMIT 1, no scan of items."""
+    row = session.scalar(
+        select(Paper.id)
+        .where(
+            Paper.public.is_(True),
+            Paper.source != "calibration",
+            Paper.confirmed_at.is_(None),
+        )
+        .limit(1)
+    )
+    return row is not None
+
+
+def _effective_corpus_open_rate(session: Session, settings: Settings) -> float:
+    """Open new corpus papers slowly while unconfirmed papers remain."""
+    rate = _clamped_rate(settings.corpus_open_rate)
+    if rate <= 0:
+        return 0.0
+    if _unconfirmed_backlog_exists(session):
+        return min(rate, _BACKLOG_CORPUS_OPEN_RATE)
+    return rate
+
+
+def _paper_matches_preferences(
+    paper: Paper,
+    contributor: Contributor,
+    settings: Settings,
+) -> bool:
+    fields = list(contributor.fields or [])
+    if fields and ANY not in fields and paper.field not in fields:
+        return False
+    if paper.year is not None:
+        if contributor.recency == "older" and paper.year >= settings.recency_cutoff_year:
+            return False
+        if contributor.recency == "newer" and paper.year < settings.recency_cutoff_year:
+            return False
+    return True
+
+
+def _recent_touched_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """Paper ids from a bounded window of recent live submissions."""
+    limit = _frontier_probe_limit(settings)
+    item_ids = list(
+        session.scalars(
+            select(Submission.item_id)
+            .where(Submission.voided_at.is_(None))
+            .order_by(Submission.touched_at.desc().nulls_last(), Submission.created_at.desc())
+            .limit(limit)
+        )
+    )
+    if not item_ids:
+        return []
+    paper_ids: list[str] = []
+    seen: set[str] = set()
+    for paper_id in session.scalars(
+        select(Item.paper_id)
+        .where(
+            Item.id.in_(item_ids),
+            Item.is_hidden_test.is_(False),
+        )
+        .limit(limit)
+    ):
+        if paper_id in seen:
+            continue
+        seen.add(paper_id)
+        paper_ids.append(paper_id)
+    return paper_ids
+
+
+def _frontier_progress(
+    session: Session,
+    paper_ids: list[str],
+) -> dict[str, tuple[float, int, int]]:
+    """Confirmed share, live touches, and confirmed count for a bounded paper set."""
+    if not paper_ids:
+        return {}
+    item_rows = session.execute(
+        select(
+            Item.paper_id,
+            func.count(),
+            func.sum(case((Item.confirmed_at.is_not(None), 1), else_=0)),
+        )
+        .where(
+            Item.paper_id.in_(paper_ids),
+            Item.is_hidden_test.is_(False),
+            Item.retired_at.is_(None),
+        )
+        .group_by(Item.paper_id)
+        .limit(len(paper_ids))
+    ).all()
+    touch_rows = session.execute(
+        select(Item.paper_id, func.count())
+        .join(Submission, Submission.item_id == Item.id)
+        .where(
+            Item.paper_id.in_(paper_ids),
+            Item.is_hidden_test.is_(False),
+            Submission.voided_at.is_(None),
+        )
+        .group_by(Item.paper_id)
+        .limit(len(paper_ids))
+    ).all()
+    touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
+    progress: dict[str, tuple[float, int, int]] = {}
+    for paper_id, total, confirmed in item_rows:
+        total_n = int(total or 0)
+        confirmed_n = int(confirmed or 0)
+        share = (confirmed_n / total_n) if total_n else 0.0
+        progress[paper_id] = (share, touches.get(paper_id, 0), confirmed_n)
+    for paper_id in paper_ids:
+        progress.setdefault(paper_id, (0.0, touches.get(paper_id, 0), 0))
+    return progress
+
+
+def _active_frontier_papers(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+) -> list[Paper]:
+    """Up to active_frontier_size unconfirmed papers that already have a submission.
+
+    Candidates come from a bounded recent-submission probe. Papers closer to
+    finishing rank first, then the kept set is shuffled so no contributor can
+    name the paper they will receive.
+    """
+    paper_ids = _recent_touched_paper_ids(session, settings)
+    if not paper_ids:
+        return []
+    papers = list(
+        session.scalars(
+            select(Paper)
+            .where(
+                Paper.id.in_(paper_ids),
+                Paper.public.is_(True),
+                Paper.confirmed_at.is_(None),
+                Paper.source != "calibration",
+            )
+            .limit(len(paper_ids))
+        )
+    )
+    eligible = [paper for paper in papers if _paper_matches_preferences(paper, contributor, settings)]
+    if not eligible:
+        return []
+    progress = _frontier_progress(session, [paper.id for paper in eligible])
+    eligible.sort(
+        key=lambda paper: progress.get(paper.id, (0.0, 0, 0)),
+        reverse=True,
+    )
+    frontier = eligible[: _frontier_size(settings)]
+    random.shuffle(frontier)
+    return frontier
+
+
+def _other_touch_counts(
+    session: Session,
+    item_ids: list[str],
+    contributor_id: str,
+) -> dict[str, int]:
+    if not item_ids:
+        return {}
+    rows = session.execute(
+        select(Submission.item_id, func.count())
+        .where(
+            Submission.item_id.in_(item_ids),
+            Submission.voided_at.is_(None),
+            Submission.contributor_id != contributor_id,
+        )
+        .group_by(Submission.item_id)
+        .limit(len(item_ids))
+    ).all()
+    return {item_id: int(count or 0) for item_id, count in rows}
+
+
+def _choose_item_on_frontier_paper(
+    session: Session,
+    paper: Paper,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> Item | None:
+    """Prefer items with 1–2 touches from other accounts, then unchecked items."""
+    from publicpapers.discovery import DISCOVERY_KINDS
+
+    filters = [
+        *_eligible_filters(contributor, settings, now),
+        Item.paper_id == paper.id,
+        Item.kind.not_in(DISCOVERY_KINDS),
+        Item.kind != METADATA_CHECK_KIND,
+    ]
+    items = list(
+        session.scalars(
+            select(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*filters)
+            .limit(_FRONTIER_ITEM_CAP)
+        )
+    )
+    if not items:
+        return None
+    assignable = [
+        item
+        for item in items
+        if _item_is_assignable(session, item, contributor, settings, now)
+    ]
+    if not assignable:
+        return None
+    counts = _other_touch_counts(session, [item.id for item in assignable], contributor.id)
+    overlapping = [item for item in assignable if counts.get(item.id, 0) in (1, 2)]
+    unchecked = [item for item in assignable if counts.get(item.id, 0) == 0]
+    remainder = [item for item in assignable if counts.get(item.id, 0) >= 3]
+    for bucket in (overlapping, unchecked, remainder):
+        if bucket:
+            return _pick_balanced(bucket)
+    return None
+
+
+def _choose_frontier_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> Item | None:
+    for paper in _active_frontier_papers(session, contributor, settings):
+        item = _choose_item_on_frontier_paper(session, paper, contributor, settings, now)
+        if item is not None:
+            return item
+    return None
+
+
 def _assign_public_item(
     session: Session,
     contributor: Contributor,
@@ -903,10 +1148,11 @@ def _assign_public_item(
             if exc.code != "no_items":
                 raise
             pool_item = None
+    open_rate = _effective_corpus_open_rate(session, settings)
     should_open = pool_item is None or (
         pool_item.kind != METADATA_CHECK_KIND
-        and settings.corpus_open_rate > 0
-        and random.random() < settings.corpus_open_rate
+        and open_rate > 0
+        and random.random() < open_rate
     )
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
@@ -1077,6 +1323,11 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND)
     if meta is not None and random.random() < 0.5:
         return meta
+    frontier_rate = _clamped_rate(settings.frontier_assignment_rate)
+    if frontier_rate > 0 and random.random() < frontier_rate:
+        frontier_item = _choose_frontier_item(session, contributor, settings, now)
+        if frontier_item is not None:
+            return frontier_item
     found: dict[str, Item] = {}
     for kind in kinds:
         item = _probe_public_item(session, contributor, settings, now, kind)

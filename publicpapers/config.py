@@ -39,8 +39,14 @@ class Settings(BaseSettings):
     # storage_dir/corpus when the backend is local.
     corpus_bucket: str = ""
     # Share of assignments that open a not-yet-parsed corpus paper.
-    # The item pool is used the rest of the time so a paper can collect reviewers.
-    corpus_open_rate: float = 0.35
+    # Kept low while unconfirmed papers remain, so existing papers can finish.
+    # An empty eligible pool still opens a corpus paper immediately.
+    corpus_open_rate: float = 0.05
+    # Share of public-pool draws that prefer already-touched unconfirmed papers.
+    # The rest stay a pure random draw across the open pool.
+    frontier_assignment_rate: float = 0.75
+    # Upper bound on the randomized set of in-progress papers used by that draw.
+    active_frontier_size: int = 75
     # Share of assignments that are discovery work. The rest stay confirmation.
     # Reproduction is preferred inside the discovery share.
     discovery_rate: float = 0.30

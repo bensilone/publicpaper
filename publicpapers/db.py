@@ -183,6 +183,18 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
+    # Frontier assignment walks recent live submissions and stops at LIMIT.
+    """
+    CREATE INDEX IF NOT EXISTS ix_submissions_live_touched_at
+    ON submissions (touched_at DESC)
+    WHERE voided_at IS NULL
+    """,
+    # Open items on one frontier paper. paper_id leads so the lookup stays bounded.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_paper_open
+    ON items (paper_id, kind)
+    WHERE confirmed_at IS NULL AND retired_at IS NULL
+    """,
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor_role ON contributions (contributor_id, role)",
@@ -604,14 +616,16 @@ def _run_ddl(engine, statement: str) -> None:
 
     A second boot that finds the object already present never calls this.
     A lock timeout is logged and startup continues, so serving is not blocked
-    by a reclassify transaction. Corpus indexes on Postgres use CONCURRENTLY
-    so a 2M-row build does not block assignment writes.
+    by a reclassify transaction. Indexes on Postgres use CONCURRENTLY so a
+    build on corpus_papers, items, or submissions does not block assignment writes.
     """
     if engine.dialect.name != "postgresql":
         with engine.begin() as conn:
             conn.execute(text(statement))
         return
-    if "corpus_papers" in statement and _CREATE_INDEX.search(statement):
+    if _CREATE_INDEX.search(statement) and any(
+        table in statement for table in ("corpus_papers", "items", "submissions", "papers", "leases")
+    ):
         _run_concurrent_index(engine, statement)
         return
     for attempt in range(3):
@@ -655,7 +669,7 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
 
     Checking the catalog first means a normal boot locks nothing. The API boot
     skips corpus_papers indexes; the corpus job creates those. On Postgres
-    those corpus builds use CREATE INDEX CONCURRENTLY, outside a transaction,
+    index builds use CREATE INDEX CONCURRENTLY, outside a transaction,
     so assignment writes are not blocked. Each new index is its own
     transaction otherwise, so a wait on one table does not hold locks on the others.
     """

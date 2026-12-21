@@ -1,4 +1,4 @@
-"""Confirmed findings and the leaderboard stay free of open work."""
+"""Confirmed findings stay free of open work. The leaderboard ranks recorded submissions."""
 
 import re
 from datetime import timedelta
@@ -36,7 +36,16 @@ def _contributor(session, login: str) -> Contributor:
     return row
 
 
-def _paper(session, *, doi: str, title: str, confirmed: bool, year: int = 2018) -> Paper:
+def _paper(
+    session,
+    *,
+    doi: str,
+    title: str,
+    confirmed: bool,
+    year: int = 2018,
+    public: bool = True,
+    source: str = "pmc_oa",
+) -> Paper:
     paper = Paper(
         id=new_id(),
         doi=doi,
@@ -44,8 +53,8 @@ def _paper(session, *, doi: str, title: str, confirmed: bool, year: int = 2018) 
         authors=["Ada Smith"],
         year=year,
         field="biology",
-        source="pmc_oa",
-        public=True,
+        source=source,
+        public=public,
         content_hash="sha256:findings",
         storage_key="",
         byte_size=1,
@@ -67,6 +76,7 @@ def _item(
     evidence: dict | None,
     when,
     kind: str = "statistic",
+    hidden: bool = False,
 ) -> Item:
     item = Item(
         id=new_id(),
@@ -74,7 +84,7 @@ def _item(
         kind=kind,
         position=0,
         text=text,
-        is_hidden_test=False,
+        is_hidden_test=hidden,
         confirmed_label=label,
         confirmed_quote=quote,
         confirmed_evidence=evidence,
@@ -87,7 +97,15 @@ def _item(
     return item
 
 
-def _touch(session, contributor: Contributor, item: Item, *, agreed: bool, when) -> None:
+def _touch(
+    session,
+    contributor: Contributor,
+    item: Item,
+    *,
+    agreed: bool,
+    when,
+    voided: bool = False,
+) -> None:
     lease = Lease(
         id=new_id(),
         contributor_id=contributor.id,
@@ -113,6 +131,7 @@ def _touch(session, contributor: Contributor, item: Item, *, agreed: bool, when)
             fingerprint="fp-b9",
             in_confirmed_result=agreed,
             created_at=when,
+            voided_at=when if voided else None,
         )
     )
 
@@ -172,7 +191,7 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
     finally:
         session.close()
 
-    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE, QUIET_LOGIN)
+    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE)
     page = client.get("/")
     findings = client.get("/findings")
     recent = client.get("/api/findings/recent")
@@ -185,10 +204,13 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
         for secret in secrets:
             assert secret not in body
         assert re.search(r"\b9\.99\b", body) is None
-    # Recorded public submissions appear on the homepage model chart.
+    # Recorded public submissions appear on the homepage model chart and leaderboard.
     assert "secret-model-b9" in page.text
+    assert QUIET_LOGIN in page.text
     assert "secret-model-b9" not in findings.text
     assert "secret-model-b9" not in recent.text
+    assert QUIET_LOGIN not in findings.text
+    assert QUIET_LOGIN not in recent.text
     assert PUBLIC_TITLE in page.text
     assert PUBLIC_QUOTE in page.text
     assert "Flagged for review" in page.text
@@ -255,29 +277,256 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
 
     all_time = client.get("/api/leaderboard").json()
     assert all_time["window"] == "all"
-    assert [row["login"] for row in all_time["contributors"]] == [OLD_LOGIN, NEW_LOGIN]
+    assert [row["login"] for row in all_time["contributors"]] == [OLD_LOGIN, NEW_LOGIN, QUIET_LOGIN]
+    assert all_time["contributors"][0]["submissions"] == 2
     assert all_time["contributors"][0]["confirmed_checks"] == 2
     assert all_time["contributors"][0]["papers_helped"] == 2
+    assert all_time["contributors"][0]["score"] == 72
+    assert all_time["contributors"][1]["submissions"] == 1
     assert all_time["contributors"][1]["confirmed_checks"] == 1
     assert all_time["contributors"][1]["papers_helped"] == 1
-    assert QUIET_LOGIN not in client.get("/api/leaderboard").text
+    assert all_time["contributors"][1]["score"] == 36
+    assert all_time["contributors"][2]["submissions"] == 1
+    assert all_time["contributors"][2]["confirmed_checks"] == 0
+    assert all_time["contributors"][2]["papers_helped"] == 0
+    assert all_time["contributors"][2]["score"] == 1
     assert SECRET_TITLE not in client.get("/api/leaderboard").text
 
     week = client.get("/api/leaderboard", params={"window": "7d"}).json()["contributors"]
-    assert [row["login"] for row in week] == [NEW_LOGIN]
+    assert [row["login"] for row in week] == [NEW_LOGIN, QUIET_LOGIN]
+    assert week[0]["submissions"] == 1
+    assert week[0]["confirmed_checks"] == 1
+    assert week[0]["score"] == 36
+    assert week[1]["submissions"] == 1
+    assert week[1]["confirmed_checks"] == 0
+    assert week[1]["score"] == 1
     month = client.get("/api/leaderboard", params={"window": "30d"}).json()["contributors"]
-    assert {row["login"] for row in month} == {OLD_LOGIN, NEW_LOGIN}
+    assert {row["login"] for row in month} == {OLD_LOGIN, NEW_LOGIN, QUIET_LOGIN}
+    month_old = next(row for row in month if row["login"] == OLD_LOGIN)
+    assert month_old["submissions"] == 2
+    assert month_old["confirmed_checks"] == 2
+    assert month_old["papers_helped"] == 2
+    assert month_old["score"] == 72
 
     page = client.get("/leaderboard", params={"window": "7d"})
     assert page.status_code == 200
     assert "7 days" in page.text
     assert NEW_LOGIN in page.text
     assert OLD_LOGIN not in page.text
+    assert QUIET_LOGIN in page.text
     assert f"https://github.com/{NEW_LOGIN}" in page.text
+    assert "1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper" in page.text
     home = client.get("/")
     assert OLD_LOGIN in home.text
-    assert "papers" in home.text
-    assert QUIET_LOGIN not in home.text
+    assert QUIET_LOGIN in home.text
+    assert "1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper" in home.text
+    assert SECRET_TITLE not in home.text
+
+
+def _open_items(session, paper: Paper, count: int, prefix: str) -> list[Item]:
+    items = []
+    for index in range(count):
+        items.append(
+            _item(
+                session,
+                paper,
+                text=f"{prefix} {index}.",
+                label=None,
+                quote=None,
+                evidence=None,
+                when=None,
+            )
+        )
+        items[-1].position = index
+    return items
+
+
+def test_unconfirmed_public_submissions_appear_with_submission_score(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        early = _contributor(session, "early-hand-b9")
+        paper = _paper(session, doi="10.9/early-open", title="Open board paper", confirmed=False)
+        for item in _open_items(session, paper, 3, "Open check"):
+            _touch(session, early, item, agreed=False, when=now)
+        session.commit()
+    finally:
+        session.close()
+
+    board = client.get("/api/leaderboard").json()["contributors"]
+    assert [row["login"] for row in board] == ["early-hand-b9"]
+    assert board[0]["submissions"] == 3
+    assert board[0]["confirmed_checks"] == 0
+    assert board[0]["papers_helped"] == 0
+    assert board[0]["score"] == 3
+
+    page = client.get("/leaderboard")
+    assert page.status_code == 200
+    assert "early-hand-b9" in page.text
+    assert ">3</td>" in page.text
+    home = client.get("/")
+    assert "early-hand-b9" in home.text
+    assert "3 pts" in home.text
+    assert "3 submissions" in home.text
+
+
+def test_confirmed_results_outrank_many_unconfirmed_submissions(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        busy = _contributor(session, "busy-hand-b9")
+        confirmed = _contributor(session, "steady-hand-b9")
+        open_paper = _paper(session, doi="10.9/busy-open", title="Busy open paper", confirmed=False)
+        done = _paper(session, doi="10.9/steady-done", title="Steady confirmed paper", confirmed=True)
+        for item in _open_items(session, open_paper, 20, "Busy check"):
+            _touch(session, busy, item, agreed=False, when=now)
+        done_item = _item(
+            session,
+            done,
+            text="Steady sentence.",
+            label="consistent",
+            quote="Steady sentence.",
+            evidence={"check": "grim", "consistent": True, "mean": "1.00", "n": 4},
+            when=now,
+        )
+        _touch(session, confirmed, done_item, agreed=True, when=now)
+        session.commit()
+    finally:
+        session.close()
+
+    board = client.get("/api/leaderboard").json()["contributors"]
+    assert [row["login"] for row in board] == ["steady-hand-b9", "busy-hand-b9"]
+    assert board[0]["score"] == 36
+    assert board[0]["confirmed_checks"] == 1
+    assert board[0]["papers_helped"] == 1
+    assert board[1]["submissions"] == 20
+    assert board[1]["score"] == 20
+    page = client.get("/leaderboard")
+    assert page.text.index("steady-hand-b9") < page.text.index("busy-hand-b9")
+    home = client.get("/")
+    assert home.text.index("steady-hand-b9") < home.text.index("busy-hand-b9")
+
+
+def test_leaderboard_excludes_voided_hidden_calibration_and_private_work(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        kept = _contributor(session, "kept-hand-b9")
+        voided = _contributor(session, "voided-hand-b9")
+        hidden = _contributor(session, "hidden-hand-b9")
+        calibrated = _contributor(session, "calib-hand-b9")
+        private = _contributor(session, "private-hand-b9")
+        public_paper = _paper(session, doi="10.9/kept-open", title="Kept open paper", confirmed=False)
+        kept_item = _item(session, public_paper, text="Kept sentence.", label=None, quote=None, evidence=None, when=None)
+        void_item = _item(session, public_paper, text="Voided sentence.", label=None, quote=None, evidence=None, when=None)
+        void_item.position = 1
+        hidden_item = _item(
+            session,
+            public_paper,
+            text="Hidden sentence.",
+            label=None,
+            quote=None,
+            evidence=None,
+            when=None,
+            hidden=True,
+        )
+        hidden_item.position = 2
+        calibration = _paper(
+            session,
+            doi="10.9/calib-board",
+            title="Calibration board paper",
+            confirmed=False,
+            source="calibration",
+        )
+        calib_item = _item(session, calibration, text="Calibration sentence.", label=None, quote=None, evidence=None, when=None)
+        secret = _paper(
+            session,
+            doi="10.9/private-board",
+            title="Private board paper",
+            confirmed=False,
+            public=False,
+        )
+        private_item = _item(session, secret, text="Private sentence.", label=None, quote=None, evidence=None, when=None)
+        _touch(session, kept, kept_item, agreed=False, when=now)
+        _touch(session, voided, void_item, agreed=False, when=now, voided=True)
+        _touch(session, hidden, hidden_item, agreed=False, when=now)
+        _touch(session, calibrated, calib_item, agreed=False, when=now)
+        _touch(session, private, private_item, agreed=False, when=now)
+        session.commit()
+    finally:
+        session.close()
+
+    board = client.get("/api/leaderboard").json()["contributors"]
+    assert [row["login"] for row in board] == ["kept-hand-b9"]
+    assert board[0]["score"] == 1
+    page = client.get("/leaderboard").text
+    home = client.get("/").text
+    for login in ("voided-hand-b9", "hidden-hand-b9", "calib-hand-b9", "private-hand-b9"):
+        assert login not in page
+        assert login not in home
+        assert login not in client.get("/api/leaderboard").text
+    assert "kept-hand-b9" in page
+    assert "kept-hand-b9" in home
+
+
+def test_leaderboard_windows_filter_submissions_and_confirmed_counts(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        mixed = _contributor(session, "mixed-hand-b9")
+        stale = _contributor(session, "stale-hand-b9")
+        old_paper = _paper(session, doi="10.9/window-old", title="Old confirmed paper", confirmed=True)
+        new_paper = _paper(session, doi="10.9/window-new", title="New open paper", confirmed=False)
+        old_item = _item(
+            session,
+            old_paper,
+            text="Old confirmed sentence.",
+            label="consistent",
+            quote="Old confirmed sentence.",
+            evidence={"check": "grim", "consistent": True, "mean": "1.00", "n": 4},
+            when=now - timedelta(days=10),
+        )
+        new_item = _item(session, new_paper, text="New open sentence.", label=None, quote=None, evidence=None, when=None)
+        stale_item = _item(
+            session,
+            old_paper,
+            text="Stale confirmed sentence.",
+            label="consistent",
+            quote="Stale confirmed sentence.",
+            evidence={"check": "grim", "consistent": True, "mean": "2.00", "n": 4},
+            when=now - timedelta(days=10),
+        )
+        stale_item.position = 1
+        _touch(session, mixed, old_item, agreed=True, when=now - timedelta(days=10))
+        _touch(session, mixed, new_item, agreed=False, when=now)
+        _touch(session, stale, stale_item, agreed=True, when=now - timedelta(days=10))
+        session.commit()
+    finally:
+        session.close()
+
+    week = client.get("/api/leaderboard", params={"window": "7d"}).json()["contributors"]
+    assert [row["login"] for row in week] == ["mixed-hand-b9"]
+    assert week[0]["submissions"] == 1
+    assert week[0]["confirmed_checks"] == 0
+    assert week[0]["papers_helped"] == 0
+    assert week[0]["score"] == 1
+
+    month = {row["login"]: row for row in client.get("/api/leaderboard", params={"window": "30d"}).json()["contributors"]}
+    assert set(month) == {"mixed-hand-b9", "stale-hand-b9"}
+    assert month["mixed-hand-b9"]["submissions"] == 2
+    assert month["mixed-hand-b9"]["confirmed_checks"] == 1
+    assert month["mixed-hand-b9"]["papers_helped"] == 1
+    assert month["mixed-hand-b9"]["score"] == 37
+    assert month["stale-hand-b9"]["submissions"] == 1
+    assert month["stale-hand-b9"]["confirmed_checks"] == 1
+    assert month["stale-hand-b9"]["score"] == 36
+
+    all_time = {row["login"]: row for row in client.get("/api/leaderboard").json()["contributors"]}
+    assert all_time["mixed-hand-b9"]["score"] == 37
+    assert all_time["stale-hand-b9"]["score"] == 36
+    page = client.get("/leaderboard", params={"window": "7d"})
+    assert "mixed-hand-b9" in page.text
+    assert "stale-hand-b9" not in page.text
 
 
 def test_recent_findings_cache_ignores_a_later_insert(client):

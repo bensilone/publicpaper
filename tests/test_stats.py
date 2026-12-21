@@ -1,4 +1,4 @@
-"""Public stats are counts. Open work does not leak through them."""
+"""Public stats are counts. Open quotes and titles do not leak through them."""
 
 from datetime import timedelta
 
@@ -271,8 +271,10 @@ def test_homepage_pie_is_empty_without_studies(client):
     assert body["fields_indexed"] == []
     assert body["fields_opened"] == []
     assert body["checks_by_model"] == []
-    assert "No checks recorded yet." in page.text
+    assert "No submissions recorded yet." in page.text
     assert "Checks by model" in page.text
+    assert "Recorded submissions on public studies." in page.text
+    assert "Checks on confirmed studies." not in page.text
 
 
 def test_homepage_pie_shows_indexed_and_opened_fields(client):
@@ -505,7 +507,138 @@ def test_checks_by_model_groups_case_and_skips_calibration(client):
     assert page.text.index("GPT-4") < page.text.index("Unspecified")
     assert "Hidden-Model" not in page.text
     assert "Voided" not in page.text
-    assert "No checks recorded yet." not in page.text
+    assert "No submissions recorded yet." not in page.text
+    assert "Recorded submissions on public studies." in page.text
+    assert "fraud" not in page.text.casefold()
+    assert "prize" not in page.text.casefold()
+
+
+def _add_model_submission(session, person, paper, *, model, hidden=False, voided=False, when=None):
+    from publicpapers.models import Lease, Submission
+
+    now = when or utcnow()
+    item = Item(
+        id=new_id(),
+        paper_id=paper.id,
+        kind="statistic",
+        position=0,
+        text="A public check.",
+        is_hidden_test=hidden,
+    )
+    session.add(item)
+    session.flush()
+    lease = Lease(
+        id=new_id(),
+        contributor_id=person.id,
+        item_id=item.id,
+        created_at=now,
+        expires_at=now + timedelta(minutes=30),
+        submitted_at=now,
+    )
+    session.add(lease)
+    session.flush()
+    session.add(
+        Submission(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=item.id,
+            lease_id=lease.id,
+            model=model,
+            quote="A public check.",
+            extraction={},
+            bot_label="consistent",
+            server_label="consistent",
+            server_evidence={},
+            fingerprint=new_id(),
+            in_confirmed_result=False,
+            created_at=now,
+            voided_at=now if voided else None,
+        )
+    )
+
+
+def test_checks_by_model_counts_recorded_unconfirmed_submissions(client):
+    from sqlalchemy import select
+
+    from publicpapers.models import Contributor
+
+    make_user(client, "open-model-bot")
+    session = client.app.state.Session()
+    try:
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "open-model-bot"))
+        now = utcnow()
+        open_paper = Paper(
+            id=new_id(),
+            doi="10.9/open-models",
+            title="Open model counts",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:open-models",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        private = Paper(
+            id=new_id(),
+            doi="10.9/private-models",
+            title="Private model counts",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="pmc_oa",
+            public=False,
+            content_hash="sha256:private-models",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        calibration = Paper(
+            id=new_id(),
+            doi="10.9/cal-models",
+            title="Calibration model counts",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="calibration",
+            public=True,
+            content_hash="sha256:cal-models",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        session.add_all([open_paper, private, calibration])
+        session.flush()
+        _add_model_submission(session, person, open_paper, model="Open-Model", when=now)
+        _add_model_submission(session, person, open_paper, model="Voided-Open", voided=True, when=now)
+        _add_model_submission(session, person, open_paper, model="Hidden-Open", hidden=True, when=now)
+        _add_model_submission(session, person, private, model="Private-Model", when=now)
+        _add_model_submission(session, person, calibration, model="Cal-Model", when=now)
+        session.commit()
+        assert open_paper.confirmed_at is None
+    finally:
+        session.close()
+
+    stats = client.get("/api/stats")
+    body = stats.json()
+    assert [row["label"] for row in body["checks_by_model"]] == ["Open-Model"]
+    assert sum(row["count"] for row in body["checks_by_model"]) == 1
+    assert body["checks_by_model"][0]["count"] == 1
+    assert body["checks_by_model"][0]["model"] == "open-model"
+    for excluded in ("Voided-Open", "Hidden-Open", "Private-Model", "Cal-Model"):
+        assert excluded not in stats.text
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "Checks by model" in page.text
+    assert "Recorded submissions on public studies." in page.text
+    assert "Open-Model" in page.text
+    assert "Voided-Open" not in page.text
+    assert "Hidden-Open" not in page.text
+    assert "Private-Model" not in page.text
+    assert "Cal-Model" not in page.text
+    assert "No submissions recorded yet." not in page.text
     assert "fraud" not in page.text.casefold()
     assert "prize" not in page.text.casefold()
 

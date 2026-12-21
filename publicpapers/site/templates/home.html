@@ -126,22 +126,22 @@
     {% endfor %}
   </div>
 </section>
-<section class="by-model" aria-label="Checks by model">
+<section class="by-model" aria-label="Recorded submissions by model">
   <div class="section-head">
     <h2>Checks by model</h2>
   </div>
-  <p class="field-note">Checks on confirmed studies.</p>
+  <p class="field-note">Recorded submissions on public studies.</p>
   {% if models %}
   <div class="chart-grid">
     <figure class="field-chart">
-      <svg class="pie" viewBox="0 0 200 200" role="img" aria-label="Checks by model">
+      <svg class="pie" viewBox="0 0 200 200" role="img" aria-label="Recorded submissions by model">
         {% for wedge in models %}
         <path class="pie-slice pie-{{ wedge.tone }}" d="{{ wedge.path }}" tabindex="0">
           <title>{{ wedge.label }}: {{ wedge.percent }}, {{ "{:,}".format(wedge.count) }}</title>
         </path>
         {% endfor %}
       </svg>
-      <figcaption class="sr-only">Checks by model</figcaption>
+      <figcaption class="sr-only">Recorded submissions by model</figcaption>
     </figure>
     <ul class="field-legend">
       {% for wedge in models %}
@@ -155,7 +155,7 @@
     </ul>
   </div>
   {% else %}
-  <p class="field-empty">No checks recorded yet.</p>
+  <p class="field-empty">No submissions recorded yet.</p>
   {% endif %}
 </section>
 </div>

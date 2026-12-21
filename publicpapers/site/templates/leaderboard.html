@@ -3,7 +3,7 @@
 {% block body %}
 <section class="page-intro">
   <h1>Leaderboard</h1>
-  <p>Score is 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper. Submissions are recorded public checks that have not been voided. Confirmed checks are those submissions that agreed with a confirmed outcome. Papers confirmed is the number of those papers. Test accuracy is the share of hidden calibration items extracted as planted. It is blank until three of those items have been scored.</p>
+  <p class="leaderboard-note">Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored).</p>
 </section>
 <nav class="tabs" aria-label="Time window">
   <a href="/leaderboard" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>

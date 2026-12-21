@@ -321,7 +321,16 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
     assert OLD_LOGIN not in page.text
     assert QUIET_LOGIN in page.text
     assert f"https://github.com/{NEW_LOGIN}" in page.text
-    assert "1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper" in page.text
+    assert (
+        "Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper. "
+        "Test accuracy is the share of hidden calibration checks passed (shown after 3 scored)."
+        in page.text
+    )
+    assert 'class="leaderboard-note"' in page.text
+    css = client.get("/static/style.css").text
+    assert ".lede, .page-intro p, .hero p { max-width: 65ch; }" in css
+    note_rule = css.split(".page-intro .leaderboard-note {", 1)[1].split("}", 1)[0]
+    assert "max-width: none" in note_rule
     home = client.get("/")
     assert OLD_LOGIN in home.text
     assert QUIET_LOGIN in home.text

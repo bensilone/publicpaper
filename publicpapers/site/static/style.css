@@ -704,6 +704,8 @@ select { min-width: 11rem; }
 
 .page-intro h1 { max-width: 16ch; }
 
+.page-intro .leaderboard-note { max-width: none; }
+
 .record h1, .paper-title { max-width: 28ch; }
 
 .authors { font-size: 1.05rem; }

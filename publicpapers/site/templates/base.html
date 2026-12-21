@@ -63,6 +63,10 @@
           <a href="/findings">Findings</a>
           <a href="/leaderboard">Leaderboard</a>
           <a href="/join.txt">join.txt</a>
+          {% if signed_in %}
+          <a href="/me">Account</a>
+          <a href="/me/confirmed">Confirmed studies</a>
+          {% endif %}
           <a href="/auth/github">Sign in</a>
         </nav>
         <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">

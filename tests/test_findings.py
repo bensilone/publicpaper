@@ -204,11 +204,17 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
         for secret in secrets:
             assert secret not in body
         assert re.search(r"\b9\.99\b", body) is None
-    # Recorded public submissions appear on the homepage model chart and leaderboard.
-    assert "secret-model-b9" in page.text
+    # Recorded public submissions appear on the homepage model chart as a family.
+    # The stored model string stays off the public pages.
+    assert "secret-model-b9" not in page.text
+    assert "Other" in page.text
     assert QUIET_LOGIN in page.text
     assert "secret-model-b9" not in findings.text
     assert "secret-model-b9" not in recent.text
+    stats = client.get("/api/stats")
+    assert stats.status_code == 200
+    assert "secret-model-b9" not in stats.text
+    assert any(row["label"] == "Other" for row in stats.json()["checks_by_model"])
     assert QUIET_LOGIN not in findings.text
     assert QUIET_LOGIN not in recent.text
     assert PUBLIC_TITLE in page.text

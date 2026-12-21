@@ -364,13 +364,39 @@ def test_checks_by_model_groups_case_and_skips_calibration(client):
     from publicpapers.models import Lease, Submission
     from publicpapers.service import arrange_model_counts
 
-    folded = [("Model {:02d}".format(index), index + 1) for index in range(12)]
-    folded.append(("", 2))
+    folded = [
+        ("Grok", 12),
+        ("ChatGPT", 11),
+        ("Claude", 10),
+        ("DeepSeek", 9),
+        ("Gemini", 8),
+        ("Llama", 7),
+        ("Qwen", 6),
+        ("Mistral", 5),
+        ("Cohere", 4),
+        ("Perplexity", 3),
+        ("Kimi", 2),
+        ("GLM", 1),
+        ("custom-agent", 4),
+        ("", 2),
+    ]
     slices = arrange_model_counts(folded)
     assert slices[-1]["label"] == "Unspecified"
     assert slices[-1]["count"] == 2
     assert slices[-2]["label"] == "Other"
-    assert [row["label"] for row in slices[:-2]] == ["Model {:02d}".format(index) for index in range(11, 2, -1)]
+    assert slices[-2]["count"] == 10
+    assert [row["label"] for row in slices[:-2]] == [
+        "Grok",
+        "ChatGPT",
+        "Claude",
+        "DeepSeek",
+        "Gemini",
+        "Llama",
+        "Qwen",
+        "Mistral",
+        "Cohere",
+    ]
+    assert [row["label"] for row in slices].count("Other") == 1
     assert arrange_model_counts([]) == []
 
     make_user(client, "model-bot")
@@ -497,14 +523,15 @@ def test_checks_by_model_groups_case_and_skips_calibration(client):
     finally:
         session.close()
     body = client.get("/api/stats").json()
-    assert [row["label"] for row in body["checks_by_model"]] == ["GPT-4", "Claude", "Unspecified"]
+    assert [row["label"] for row in body["checks_by_model"]] == ["ChatGPT", "Claude", "Unspecified"]
     assert body["checks_by_model"][0]["count"] == 3
-    assert body["checks_by_model"][0]["model"] == "gpt-4"
+    assert body["checks_by_model"][0]["model"] == "chatgpt"
     assert body["checks_by_model"][-1]["count"] == 1
     page = client.get("/")
     assert "Checks by model" in page.text
     assert "pie-biology" in page.text
-    assert page.text.index("GPT-4") < page.text.index("Unspecified")
+    assert page.text.index("ChatGPT") < page.text.index("Unspecified")
+    assert "GPT-4" not in page.text
     assert "Hidden-Model" not in page.text
     assert "Voided" not in page.text
     assert "No submissions recorded yet." not in page.text
@@ -623,22 +650,121 @@ def test_checks_by_model_counts_recorded_unconfirmed_submissions(client):
 
     stats = client.get("/api/stats")
     body = stats.json()
-    assert [row["label"] for row in body["checks_by_model"]] == ["Open-Model"]
+    assert [row["label"] for row in body["checks_by_model"]] == ["Other"]
     assert sum(row["count"] for row in body["checks_by_model"]) == 1
     assert body["checks_by_model"][0]["count"] == 1
-    assert body["checks_by_model"][0]["model"] == "open-model"
-    for excluded in ("Voided-Open", "Hidden-Open", "Private-Model", "Cal-Model"):
+    assert body["checks_by_model"][0]["model"] == "other"
+    for excluded in ("Open-Model", "Voided-Open", "Hidden-Open", "Private-Model", "Cal-Model"):
         assert excluded not in stats.text
     page = client.get("/")
     assert page.status_code == 200
     assert "Checks by model" in page.text
     assert "Recorded submissions on public studies." in page.text
-    assert "Open-Model" in page.text
+    assert "Other" in page.text
+    assert "Open-Model" not in page.text
     assert "Voided-Open" not in page.text
     assert "Hidden-Open" not in page.text
     assert "Private-Model" not in page.text
     assert "Cal-Model" not in page.text
     assert "No submissions recorded yet." not in page.text
+    assert "fraud" not in page.text.casefold()
+    assert "prize" not in page.text.casefold()
+
+
+def test_checks_by_model_groups_agent_variants_into_families(client):
+    from sqlalchemy import select
+
+    from publicpapers.models import Contributor, Submission
+
+    make_user(client, "family-bot")
+    session = client.app.state.Session()
+    stored = []
+    grok_variants = (
+        "grok-bot (PublicPapersTester, Ben's test bot)",
+        "Grok Bot",
+        "grok-3",
+        "grok-bot (PublicPapersTester, Ben test bot)",
+    )
+    family_models = (
+        "gpt-4o",
+        "chatgpt",
+        "o3-mini",
+        "claude-3.7-sonnet (Alice's bot)",
+        "deepseek-r1",
+        "google/gemini-2.0",
+        "meta-llama/llama-3",
+        "qwen",
+        "mistral",
+        "custom-agent-handle",
+        "another free text model",
+    )
+    try:
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "family-bot"))
+        now = utcnow()
+        paper = Paper(
+            id=new_id(),
+            doi="10.9/family-models",
+            title="Family model counts",
+            authors=["Ada"],
+            year=2020,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:family-models",
+            storage_key="",
+            byte_size=1,
+            created_at=now,
+        )
+        session.add(paper)
+        session.flush()
+        for name in grok_variants + family_models:
+            _add_model_submission(session, person, paper, model=name, when=now)
+            stored.append(name)
+        session.commit()
+        saved = list(session.scalars(select(Submission.model).order_by(Submission.created_at, Submission.id)))
+    finally:
+        session.close()
+
+    assert sorted(saved) == sorted(stored)
+    stats = client.get("/api/stats")
+    body = stats.json()
+    rows = {row["label"]: row for row in body["checks_by_model"]}
+    assert rows["Grok"]["count"] == 4
+    assert rows["Grok"]["model"] == "grok"
+    assert rows["ChatGPT"]["count"] == 3
+    assert rows["Claude"]["count"] == 1
+    assert rows["DeepSeek"]["count"] == 1
+    assert rows["Gemini"]["count"] == 1
+    assert rows["Llama"]["count"] == 1
+    assert rows["Qwen"]["count"] == 1
+    assert rows["Mistral"]["count"] == 1
+    assert rows["Other"]["count"] == 2
+    assert [row["label"] for row in body["checks_by_model"]].count("Other") == 1
+    leaked = (
+        "PublicPapersTester",
+        "Ben's test bot",
+        "Ben test bot",
+        "Alice's bot",
+        "custom-agent-handle",
+        "another free text model",
+        "grok-bot",
+        "Grok Bot",
+        "gpt-4o",
+        "o3-mini",
+        "claude-3.7-sonnet",
+        "deepseek-r1",
+    )
+    for text in leaked:
+        assert text not in stats.text
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "Checks by model" in page.text
+    assert "Grok" in page.text
+    assert "ChatGPT" in page.text
+    assert "Claude" in page.text
+    assert "Other" in page.text
+    for text in leaked:
+        assert text not in page.text
     assert "fraud" not in page.text.casefold()
     assert "prize" not in page.text.casefold()
 

@@ -50,6 +50,7 @@ from publicpapers.labels import (
     label_text,
     labels_for_kind,
 )
+from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
 from publicpapers.models import (
     ApiToken,
     ClusterFlag,
@@ -3727,34 +3728,33 @@ _PIE_TONES = (
 
 
 def arrange_model_counts(pairs: list[tuple[str, int]]) -> list[dict]:
-    """Checks by model. Blank names are Unspecified and stay last.
+    """Checks by model family. Blank names are Unspecified and stay last.
 
-    Case and surrounding space do not split a model. More than ten named
-    models fold the smallest into Other, which sits just before Unspecified.
+    Raw strings, including agent suffixes, roll up to a high-level family.
+    Unrecognized names join Other. More than ten named families fold the
+    smallest into Other, which sits just before Unspecified. Other is never
+    listed twice.
     """
     counts: dict[str, int] = {}
-    spellings: dict[str, dict[str, int]] = {}
     for raw, count in pairs:
-        text = " ".join(str(raw or "").split())
         amount = int(count or 0)
         if amount <= 0:
             continue
-        if not text or text.casefold() in {"unknown", "unspecified", "n/a", "none", "null"}:
-            key, shown = "unspecified", "Unspecified"
-        else:
-            key, shown = text.casefold(), text
+        key, _label = normalize_model_family(raw)
         counts[key] = counts.get(key, 0) + amount
-        spellings.setdefault(key, {})
-        spellings[key][shown] = spellings[key].get(shown, 0) + amount
     named = sorted(
-        ((key, count) for key, count in counts.items() if key != "unspecified"),
-        key=lambda row: (-row[1], _model_label(row[0], spellings)),
+        (
+            (key, count)
+            for key, count in counts.items()
+            if key not in {"unspecified", "other"} and count > 0
+        ),
+        key=lambda row: (-row[1], MODEL_FAMILY_LABELS.get(row[0], row[0])),
     )
-    other = 0
+    other = counts.get("other", 0)
     if len(named) > 9:
-        other = sum(count for _, count in named[9:])
+        other += sum(count for _, count in named[9:])
         named = named[:9]
-    ordered = [(key, count, _model_label(key, spellings)) for key, count in named]
+    ordered = [(key, count, MODEL_FAMILY_LABELS[key]) for key, count in named]
     if other > 0:
         ordered.append(("other", other, "Other"))
     unspecified = counts.get("unspecified", 0)
@@ -3777,13 +3777,6 @@ def arrange_model_counts(pairs: list[tuple[str, int]]) -> list[dict]:
             }
         )
     return slices
-
-
-def _model_label(key: str, spellings: dict[str, dict[str, int]]) -> str:
-    choices = spellings.get(key) or {}
-    if not choices:
-        return key
-    return sorted(choices.items(), key=lambda item: (-item[1], item[0]))[0][0]
 
 
 def pie_wedges(slices: list[dict]) -> list[dict]:
@@ -3857,11 +3850,12 @@ def _field_pairs(session: Session, column, *filters) -> list[tuple[str, int]]:
 
 
 def _model_pairs(session: Session) -> list[tuple[str, int]]:
-    """Recorded public submissions, grouped by model.
+    """Recorded public submissions, grouped by the stored model string.
 
     Matches the public touches scope: non-voided rows on public,
     non-calibration papers and non-hidden-test items. Confirmation is
-    not required.
+    not required. Family labels are applied later, so the stored value
+    stays verbatim.
     """
     rows = session.execute(
         select(Submission.model, func.count())

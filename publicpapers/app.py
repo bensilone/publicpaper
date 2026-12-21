@@ -35,6 +35,7 @@ from publicpapers.service import (
     assignment_payload,
     item_lookup,
     assign_item,
+    lease_paper_context,
     contributor_confirmed_papers,
     contributor_from_bearer,
     contributor_public,
@@ -1109,6 +1110,14 @@ def create_app(settings: Settings) -> FastAPI:
                 ) from exc
             reason = body.reason or None
         return release_lease(session, contributor, lease_id, reason)
+
+    @app.get("/api/assignments/{lease_id}/context")
+    def api_lease_context(
+        lease_id: str,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return lease_paper_context(session, app.state.storage, contributor, lease_id)
 
     @app.post("/api/submissions")
     def api_submit(

@@ -574,7 +574,8 @@ def test_assignment_is_random_within_preferences_and_hides_answers(client):
     assigned = client.post("/api/assignments", headers=auth("bio-reader"), json={})
     assert assigned.status_code == 200, assigned.text
     body = assigned.json()
-    assert set(body) == {"lease_id", "expires_at", "item", "benign_explanations"}
+    assert set(body) == {"lease_id", "expires_at", "context_url", "item", "benign_explanations"}
+    assert body["context_url"] == f"/api/assignments/{body['lease_id']}/context"
     assert set(body["item"]) == {
         "id",
         "kind",

@@ -1438,9 +1438,12 @@ def assignment_payload(
 
     prior = prior_flag_label(session, item.id) if session is not None else None
     benign = assignment_benign(item.kind, prior)
+    from publicpapers.context import context_url_for
+
     payload = {
         "lease_id": lease.id,
         "expires_at": as_utc(lease.expires_at).isoformat(),
+        "context_url": context_url_for(lease.id),
         "item": {
             "id": item.id,
             "kind": item.kind,
@@ -1607,6 +1610,42 @@ def assign_item(
 _RELEASE_REASONS = {"skip", "cannot_process"}
 
 
+def require_active_lease(
+    session: Session,
+    contributor: Contributor,
+    lease_id: str,
+) -> tuple[Lease, Item]:
+    """The caller's lease, only while it is still open."""
+    lease = session.get(Lease, lease_id)
+    if lease is None or lease.contributor_id != contributor.id:
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if lease.submitted_at is not None:
+        raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
+    if lease.released_at is not None:
+        raise ApiError(409, "lease_already_released", "This lease was already released.")
+    now = utcnow()
+    if as_utc(lease.expires_at) <= now:
+        raise ApiError(409, "lease_expired", "This lease has expired.")
+    item = session.get(Item, lease.item_id)
+    if item is None:
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    return lease, item
+
+
+def lease_paper_context(
+    session: Session,
+    storage: Storage,
+    contributor: Contributor,
+    lease_id: str,
+) -> dict:
+    """Scrubbed same-paper context for the holder of an active lease."""
+    from publicpapers.context import paper_context_for_lease
+
+    lease, item = require_active_lease(session, contributor, lease_id)
+    paper = session.get(Paper, item.paper_id)
+    return paper_context_for_lease(session, storage, lease.id, item, paper)
+
+
 def release_lease(
     session: Session,
     contributor: Contributor,
@@ -1620,17 +1659,8 @@ def release_lease(
             "bad_release_reason",
             "reason must be skip or cannot_process, or omitted.",
         )
-    lease = session.get(Lease, lease_id)
-    if lease is None or lease.contributor_id != contributor.id:
-        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
-    if lease.submitted_at is not None:
-        raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
-    if lease.released_at is not None:
-        raise ApiError(409, "lease_already_released", "This lease was already released.")
-    now = utcnow()
-    if as_utc(lease.expires_at) <= now:
-        raise ApiError(409, "lease_expired", "This lease has expired.")
-    lease.released_at = now
+    lease, _item = require_active_lease(session, contributor, lease_id)
+    lease.released_at = utcnow()
     lease.release_reason = reason
     session.flush()
     return {"released": True, "lease_id": lease.id, "reason": reason}

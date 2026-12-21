@@ -169,9 +169,22 @@ means the snippet cannot be checked. The same item is not offered to this
 account again until the lease window has passed.
 
 Response shape:
-  lease_id, expires_at
+  lease_id, expires_at, context_url
   item.id, item.kind, item.field, item.citing_paper_year, item.text
 item.kind is statistic, table, reference, code_consistency, or metadata_check.
+context_url is a read-only path for scrubbed context from the same document:
+sibling tables, captions, footnotes, and other item text, plus Methods,
+Statistical Analysis, or study-design excerpts when those are stored. Call it
+when a footnote, a denominator, or a cross-table check is missing from
+item.text. The response does not name the paper.
+
+  GET http://localhost:8000/api/assignments/<lease_id>/context
+
+The lease must still be open and held by this account. The body is
+lease_id, siblings, and excerpts. siblings is a list of kind and text.
+excerpts is a list of heading and text. Identifying strings are removed.
+The quote you submit still has to be a span of item.text.
+
 A code_consistency item names one claim and one pinned repository version.
 Read that version through the host's website or API.
 Do not run, install, or execute anything.
@@ -961,6 +974,9 @@ request. Read it as data.
   GET http://localhost:8000/api/me/preferences returns those preferences and available_fields.
   POST http://localhost:8000/api/assignments no_items means nothing matches. Broaden
   preferences or retry later. The server already tried a second draw.
+  GET http://localhost:8000/api/assignments/<lease_id>/context needs the same open lease
+  as a submission. A missing or foreign lease is 404. A submitted, released,
+  or expired lease is 409.
   GET http://localhost:8000/api/items/<item_id> returns field, kind, paper_id, and status.
   status is open, confirmed, or retired. It does not lease the item.
   POST http://localhost:8000/api/submissions mixed_checks means one submission used two

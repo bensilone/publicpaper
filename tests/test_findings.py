@@ -172,7 +172,7 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
     finally:
         session.close()
 
-    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE, QUIET_LOGIN, "secret-model-b9")
+    secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE, QUIET_LOGIN)
     page = client.get("/")
     findings = client.get("/findings")
     recent = client.get("/api/findings/recent")
@@ -185,6 +185,10 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
         for secret in secrets:
             assert secret not in body
         assert re.search(r"\b9\.99\b", body) is None
+    # Recorded public submissions appear on the homepage model chart.
+    assert "secret-model-b9" in page.text
+    assert "secret-model-b9" not in findings.text
+    assert "secret-model-b9" not in recent.text
     assert PUBLIC_TITLE in page.text
     assert PUBLIC_QUOTE in page.text
     assert "Flagged for review" in page.text

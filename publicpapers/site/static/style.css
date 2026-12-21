@@ -647,6 +647,13 @@ select { min-width: 11rem; }
 
 .paper-meta { display: flex; gap: 0.6rem; align-items: center; margin: 0.45rem 0 0; }
 
+.study-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem 1.1rem;
+  margin: 0.7rem 0 0;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Confirmed studies · Public Paper{% endblock %}
+{% block body %}
+<section class="page-intro">
+  <p class="eyebrow">Account</p>
+  <h1>Confirmed studies</h1>
+  <p>Studies you helped check. A study is listed only after independent verification reaches consensus and the paper is public.</p>
+</section>
+{% if papers %}
+<ul class="paper-list">
+  {% for paper in papers %}
+  <li class="paper-card">
+    <a href="/lookup?doi={{ paper.doi | urlencode }}">{{ paper.title or paper.doi }}</a>
+    <p class="paper-meta venue">
+      {% if paper.year %}<span>{{ paper.year }}</span>{% endif %}
+      {% if paper.year and paper.field_label %}<span aria-hidden="true">·</span>{% endif %}
+      {% if paper.field_label %}<span class="chip field-tag field-{{ paper.field }}">{{ paper.field_label }}</span>{% endif %}
+    </p>
+    <p class="paper-meta">
+      <span class="chip chip-consistent">Confirmed</span>
+      <span class="muted">{{ paper.items_checked }} {% if paper.items_checked == 1 %}item{% else %}items{% endif %} you checked</span>
+    </p>
+    <p class="muted"><time datetime="{{ paper.confirmed_at }}">Confirmed {{ paper.confirmed_on }}</time></p>
+    <p class="study-links">
+      <a href="/lookup?doi={{ paper.doi | urlencode }}">Open on Public Paper</a>
+      <a href="{{ paper.doi_url }}">{{ paper.doi }}</a>
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}
+  <a href="/me/confirmed?page={{ page - 1 }}">Previous</a>
+  {% endif %}
+  <span>Page {{ page }} of {{ page_count }}</span>
+  {% if page < page_count %}
+  <a href="/me/confirmed?page={{ page + 1 }}">Next</a>
+  {% endif %}
+</nav>
+{% else %}
+<div class="empty">
+  <svg viewBox="0 0 80 64" aria-hidden="true">
+    <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <p>No confirmed studies yet.</p>
+  <p>A study appears here after independent verification reaches consensus. Until then, open work stays off this page.</p>
+  {% if recorded_submissions %}
+  <p>You have {{ recorded_submissions }} recorded submission{% if recorded_submissions != 1 %}s{% endif %}.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

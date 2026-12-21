@@ -36,6 +36,7 @@ from publicpapers.service import (
     item_lookup,
     assign_item,
     lease_paper_context,
+    contributor_confirmed_papers,
     contributor_from_bearer,
     contributor_public,
     list_api_tokens,
@@ -72,7 +73,20 @@ from publicpapers.service import (
 from publicpapers.storage import build_storage
 
 _SITE = Path(__file__).resolve().parent / "site"
-templates = Jinja2Templates(directory=str(_SITE / "templates"))
+
+
+def _signed_in_context(request: Request) -> dict:
+    """Show account links when this browser already holds a session cookie."""
+    header = request.headers.get("authorization", "")
+    cookie = (request.cookies.get("pp_token") or "").strip()
+    signed_in = bool(cookie) or header.lower().startswith("bearer ")
+    return {"signed_in": signed_in}
+
+
+templates = Jinja2Templates(
+    directory=str(_SITE / "templates"),
+    context_processors=[_signed_in_context],
+)
 logger = logging.getLogger("publicpapers")
 
 
@@ -808,12 +822,60 @@ def create_app(settings: Settings) -> FastAPI:
 
         return set_report_status(session, report_id, body.status)
 
+    def _session_contributor(request: Request, session: Session):
+        """The signed-in contributor, or None when the browser has no valid key."""
+        header = request.headers.get("authorization", "")
+        token = ""
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        elif request.cookies.get("pp_token"):
+            token = request.cookies.get("pp_token", "")
+        if not token:
+            return None
+        try:
+            return contributor_from_bearer(
+                session,
+                settings,
+                token,
+                dev_created_at=request.headers.get("x-dev-github-created-at"),
+                dev_github_id=request.headers.get("x-dev-github-id"),
+            )
+        except ApiError as exc:
+            if exc.status == 401:
+                return None
+            raise
+
     @app.get("/me", response_class=HTMLResponse)
     def me_page(request: Request, contributor=Depends(require_contributor)):
         return templates.TemplateResponse(
             request,
             "me.html",
             {"contributor": contributor_public(contributor), "fields": FIELDS, "field_labels": FIELD_LABELS},
+        )
+
+    @app.get("/me/confirmed", response_class=HTMLResponse)
+    def me_confirmed_page(
+        request: Request,
+        page: int = 1,
+        session: Session = Depends(db_session),
+    ):
+        contributor = _session_contributor(request, session)
+        if contributor is None:
+            return RedirectResponse("/auth/github", status_code=302)
+        if page < 1:
+            page = 1
+        payload = contributor_confirmed_papers(session, contributor.id, page=page, limit=20)
+        return templates.TemplateResponse(
+            request,
+            "confirmed.html",
+            {
+                "papers": payload["papers"],
+                "page": payload["page"],
+                "limit": payload["limit"],
+                "total": payload["total"],
+                "recorded_submissions": payload["recorded_submissions"],
+                "page_count": max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"]),
+            },
         )
 
     @app.get("/api/me/tokens")
@@ -854,6 +916,15 @@ def create_app(settings: Settings) -> FastAPI:
         body = contributor_public(contributor)
         body["discovery_contributions"] = discovery_contribution_count(session, contributor.id)
         return body
+
+    @app.get("/api/me/confirmed")
+    def api_me_confirmed(
+        page: int = 1,
+        limit: int = 20,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return contributor_confirmed_papers(session, contributor.id, page=page, limit=limit)
 
     @app.get("/api/me/preferences")
     def api_get_preferences(

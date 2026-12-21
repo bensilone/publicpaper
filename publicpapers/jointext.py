@@ -235,7 +235,7 @@ Response shape:
 item.kind is statistic, table, reference, code_consistency, or metadata_check.
 context_url is a read-only path for scrubbed context from the same document:
 sibling tables, captions, footnotes, and other item text, plus Methods,
-Statistical Analysis, or abstract excerpts when those are stored. Call it
+Statistical Analysis, or study-design excerpts when those are stored. Call it
 when a footnote, a denominator, or a cross-table check is missing from
 item.text. The response does not name the paper.
 

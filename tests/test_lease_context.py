@@ -7,7 +7,12 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from publicpapers.context import identity_needles, methods_excerpts_from_xml, scrub_text
+from publicpapers.context import (
+    affiliations_from_xml,
+    identity_needles,
+    methods_excerpts_from_xml,
+    scrub_text,
+)
 from publicpapers.intake.pipeline import ingest_xml
 from publicpapers.models import Contributor, Item, Lease, Paper
 from publicpapers.service import new_id, utcnow
@@ -30,8 +35,9 @@ IDENTIFYING_ABSTRACT = (
     "Example study of integer scores by Ada Smith. "
     "DOI 10.1234/example.paper PMC999 PMID: 12345678. "
     "See https://example.org/paper and write to ada.smith@example.edu. "
-    "Supported by grant R01AB123456."
+    "Supported by grant R01AB123456. Distinctive abstract phrasing about kiln-dried barley scores."
 )
+AFFILIATION = "Department of Biology, University of North Example, Example City"
 
 CONTEXT_XML = b"""<?xml version="1.0"?>
 <article>
@@ -44,6 +50,7 @@ CONTEXT_XML = b"""<?xml version="1.0"?>
       <contrib-group>
         <contrib contrib-type="author">
           <name><surname>Smith</surname><given-names>Ada</given-names></name>
+          <aff>Department of Biology, University of North Example, Example City</aff>
         </contrib>
       </contrib-group>
       <pub-date pub-type="epub"><year>2019</year></pub-date>
@@ -51,14 +58,18 @@ CONTEXT_XML = b"""<?xml version="1.0"?>
         <license-p>This is an open access article under CC-BY.</license-p>
       </license>
       <abstract>
-        <p>Example study of integer scores by Ada Smith. DOI 10.1234/example.paper.</p>
+        <p>Example study of integer scores by Ada Smith. DOI 10.1234/example.paper. Distinctive abstract phrasing about kiln-dried barley scores.</p>
       </abstract>
     </article-meta>
   </front>
   <body>
     <sec sec-type="methods">
       <title>Materials and methods</title>
-      <p>Participants were adults. Contact ada.smith@example.edu or https://example.org/lab.</p>
+      <p>Participants were adults recruited in 2019 at Department of Biology, University of North Example, Example City. Contact ada.smith@example.edu or https://example.org/lab.</p>
+      <sec>
+        <title>Study design</title>
+        <p>This was a two-arm study. Enrollment closed in 2019 with N = 10.</p>
+      </sec>
       <sec>
         <title>Statistical analysis</title>
         <p>Means used the integer scale. The denominator was the intention-to-treat sample of N = 10. Smith 2019.</p>
@@ -189,6 +200,14 @@ def test_scrubber_redacts_identifiers_and_known_names():
     assert "@" not in cleaned
     assert "r01ab123456" not in folded
     assert "[redacted]" in cleaned
+    kept = scrub_text(
+        "Enrollment closed in 2019 with N = 10 at Department of Biology, University of North Example, Example City.",
+        identity_needles(paper, affiliations=[AFFILIATION]),
+    )
+    assert "2019" in kept
+    assert "N = 10" in kept
+    assert "University of North Example" not in kept
+    assert AFFILIATION.casefold() not in kept.casefold()
 
 
 def test_methods_parser_keeps_analysis_and_skips_acknowledgments():
@@ -196,9 +215,11 @@ def test_methods_parser_keeps_analysis_and_skips_acknowledgments():
     headings = " ".join(row["heading"] for row in excerpts).casefold()
     blob = " ".join(row["text"] for row in excerpts)
     assert "method" in headings
+    assert "study design" in headings
     assert "intention-to-treat" in blob
     assert "R01AB123456" not in blob
     assert "grant" not in blob.casefold()
+    assert any(AFFILIATION in item for item in affiliations_from_xml(CONTEXT_XML))
 
 
 def test_owner_reads_scrubbed_sibling_tables_and_methods(client):
@@ -238,8 +259,14 @@ def test_owner_reads_scrubbed_sibling_tables_and_methods(client):
     assert "Follow-up counts" in sibling_text
     assert "M = 5.20" not in sibling_text
     headings = " ".join(row["heading"] for row in body["excerpts"]).casefold()
-    assert "method" in headings or "statistical" in headings or "abstract" in headings
+    assert "method" in headings or "statistical" in headings or "study design" in headings
+    assert "abstract" not in headings
     assert "intention-to-treat" in excerpt_text or "integer scale" in excerpt_text
+    assert "kiln-dried barley" not in excerpt_text.casefold()
+    assert "kiln-dried barley" not in _dump(body).casefold()
+    assert "University of North Example" not in excerpt_text
+    assert "2019" in excerpt_text
+    assert "N = 10" in excerpt_text
     assert "R01AB123456" not in excerpt_text
     assert leased_id not in _dump(body)
 
@@ -306,8 +333,11 @@ def test_db_siblings_are_served_when_no_snapshot_is_stored(client):
     assert "Scores by group" in sibling_text
     assert "per-protocol" in sibling_text
     excerpts = "\n".join(row["text"] for row in body["excerpts"])
+    blob = _dump(body).casefold()
     assert "integer scores" not in excerpts.casefold()
-    assert any(row["heading"] == "Abstract" for row in body["excerpts"])
+    assert "kiln-dried barley" not in blob
+    assert not any(row["heading"] == "Abstract" for row in body["excerpts"])
+    assert body["excerpts"] == []
 
 
 def test_context_rejects_missing_token_foreign_owner_and_closed_leases(client):

@@ -43,9 +43,10 @@ _NIH_GRANT = re.compile(r"\b[RPKUF]\d{2}[A-Z]{2}\d{6}\b")
 _METHODS_HEADING = re.compile(
     r"\b(?:materials?\s+and\s+methods|patients?\s+and\s+methods|"
     r"experimental\s+procedures|statistical\s+analys[ie]s|statistical\s+methods|"
-    r"data\s+analys[ie]s|methods|statistics)\b",
+    r"data\s+analys[ie]s|study\s+design|experimental\s+design|methods|statistics)\b",
     re.I,
 )
+_YEAR_OR_NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
 _SKIP_HEADING = re.compile(
     r"\b(?:acknowledgements?|acknowledgments?|funding|author\s+contributions?|"
     r"competing\s+interests?|conflicts?\s+of\s+interest|correspondence|"
@@ -73,7 +74,11 @@ def empty_context(lease_id: str) -> dict:
     return {"lease_id": lease_id, "siblings": [], "excerpts": []}
 
 
-def identity_needles(paper: Paper | None, corpus: CorpusPaper | None = None) -> list[str]:
+def identity_needles(
+    paper: Paper | None,
+    corpus: CorpusPaper | None = None,
+    affiliations: list[str] | None = None,
+) -> list[str]:
     """Known identifiers and names to strip from returned text."""
     needles: list[str] = []
     if paper is not None:
@@ -81,19 +86,33 @@ def identity_needles(paper: Paper | None, corpus: CorpusPaper | None = None) -> 
             if value and str(value).strip():
                 needles.append(str(value).strip())
         for author in paper.authors or []:
-            name = str(author).strip()
+            if isinstance(author, dict):
+                name = str(author.get("name") or "").strip()
+                for key in ("affiliation", "affiliations", "institution"):
+                    raw = author.get(key)
+                    if isinstance(raw, list):
+                        affiliations = list(affiliations or []) + [str(item) for item in raw]
+                    elif raw:
+                        affiliations = list(affiliations or []) + [str(raw)]
+            else:
+                name = str(author).strip()
             if not name:
                 continue
             needles.append(name)
             parts = [part for part in re.split(r"[\s,]+", name) if part]
             if parts:
                 surname = parts[-1].strip(".")
-                if len(surname) >= 2:
+                if len(surname) >= 2 and not _YEAR_OR_NUMBER.match(surname):
                     needles.append(surname)
     if corpus is not None:
         for value in (corpus.title, corpus.doi, corpus.pmcid, corpus.pmid, corpus.journal, corpus.source_url):
             if value and str(value).strip():
                 needles.append(str(value).strip())
+    for affiliation in affiliations or []:
+        text = norm_ws(str(affiliation))
+        if len(text) < 6 or _YEAR_OR_NUMBER.match(text):
+            continue
+        needles.append(text)
     # Longest first so a full title is removed before a surname inside it.
     unique: list[str] = []
     seen: set[str] = set()
@@ -195,6 +214,32 @@ def _element_prose(element: ET.Element) -> str:
     return norm_ws(" ".join(parts))
 
 
+def affiliations_from_xml(raw: bytes) -> list[str]:
+    """Author affiliation strings stored in a JATS snapshot."""
+    head = raw[:4000].lstrip().lower()
+    if not (head.startswith(b"<") or b"<article" in head or b"<aff" in head):
+        return []
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for element in root.iter():
+        tag = local(element.tag)
+        if tag not in {"aff", "aff-alternatives", "institution"}:
+            continue
+        text = _element_prose(element) or norm_ws("".join(element.itertext()))
+        if len(text) < 6 or _YEAR_OR_NUMBER.match(text):
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(text)
+    return found
+
+
 def methods_excerpts_from_xml(raw: bytes) -> list[dict]:
     """Methods and statistical-analysis prose from a stored JATS snapshot."""
     head = raw[:4000].lstrip().lower()
@@ -282,7 +327,8 @@ def paper_context_for_lease(
         return payload
 
     corpus = _corpus_for_paper(session, paper)
-    needles = identity_needles(paper, corpus)
+    raw = snapshot_bytes(storage, paper)
+    needles = identity_needles(paper, corpus, affiliations_from_xml(raw) if raw else None)
     total = 0
 
     siblings: list[dict] = []
@@ -299,7 +345,6 @@ def paper_context_for_lease(
             break
 
     excerpts: list[dict] = []
-    raw = snapshot_bytes(storage, paper)
     if raw:
         for excerpt in methods_excerpts_from_xml(raw):
             heading = scrub_text(excerpt["heading"], needles)
@@ -313,12 +358,6 @@ def paper_context_for_lease(
             total += len(text)
             if len(excerpts) >= MAX_EXCERPTS:
                 break
-
-    abstract = (paper.abstract_text or "").strip()
-    if abstract and len(excerpts) < MAX_EXCERPTS and total < MAX_TOTAL_CHARS:
-        text = _clip(scrub_text(abstract, needles), MAX_EXCERPT_CHARS)
-        if text:
-            excerpts.append({"heading": "Abstract", "text": text})
 
     payload["siblings"] = siblings
     payload["excerpts"] = excerpts

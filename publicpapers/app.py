@@ -56,14 +56,6 @@ from publicpapers.service import (
     recent_confirmed,
     recent_findings,
     release_lease,
-    backfill_void_reasons,
-    release_reopened_items,
-    repair_author_order_labels,
-    repair_item_texts,
-    restore_voided_submissions,
-    retire_uncheckable_references,
-    void_invalid_submissions,
-    void_submissions_on_released_leases,
     amend_own_submission_label,
     preferences_public,
     release_stale_open_lease,
@@ -237,19 +229,11 @@ def create_app(settings: Settings) -> FastAPI:
         )
         with app.state.Session() as session:
             ensure_hidden_tests(session, app.state.storage)
-            retire_uncheckable_references(session)
-            repair_item_texts(session)
-            repaired = repair_author_order_labels(session)
-            if repaired:
-                logger.info("repaired_author_order count=%s", repaired)
-            backfill_void_reasons(session, app.state.storage)
-            restore_voided_submissions(session, app.state.storage, settings)
-            void_invalid_submissions(session, app.state.storage, settings)
-            void_submissions_on_released_leases(session, app.state.storage, settings)
-            release_reopened_items(session, app.state.storage, settings)
             session.commit()
-        # Confirmation demotion runs in the consensus job, in batches, so a
-        # lock on items or papers cannot hold this process before /health.
+        # Full-table submission re-grounding and the related maintenance scans
+        # run from `python -m publicpapers submissions recheck`. Confirmation
+        # demotion runs in the consensus job, in batches, so a lock on items
+        # or papers cannot hold this process before /health.
         yield
         app.state.http.close()
         engine.dispose()

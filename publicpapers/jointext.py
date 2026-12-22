@@ -471,7 +471,7 @@ only an accession or a URL:
   Masala O, Seshadri R. Annu. 2004. p. 41
   [EMBL:SRP017681] [https://www.ebi.ac.uk/ena/browser/view/SRP017681]
 
-Intake does not create those items. A startup step retires stored copies
+Intake does not create those items. A maintenance command retires stored copies
 that have never been submitted. Do not send not_applicable for one. If a
 lease still returns one, release it:
 

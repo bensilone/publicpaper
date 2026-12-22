@@ -2,6 +2,8 @@
 
 `python -m publicpapers submissions reevaluate --check ratio_ci` is safe to
 run more than once. A second run changes nothing when the code is unchanged.
+`python -m publicpapers submissions recheck` re-grounds stored submissions
+and runs the related maintenance scans. Web startup does not run that pass.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from publicpapers.models import Submission
 from publicpapers.service import (
     ApiError,
     amend_submission_label,
+    recheck_stored_submissions,
     reevaluate_submissions,
     resolve_by_prefix,
     restore_voided_submissions,
@@ -27,6 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     command = sub.add_parser("reevaluate")
     command.add_argument("--check", default="all", help="ratio_ci, or all")
+    sub.add_parser(
+        "recheck",
+        help="Re-ground stored submissions and run related maintenance. Safe to repeat.",
+    )
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
@@ -50,6 +57,21 @@ def main(argv: list[str] | None = None) -> int:
             changed = reevaluate_submissions(session, storage, settings, check=args.check)
             session.commit()
             print(f"changed {changed} outcomes", flush=True)
+            return 0
+        if args.cmd == "recheck":
+            result = recheck_stored_submissions(session, storage, settings)
+            session.commit()
+            print(
+                "rechecked "
+                f"voided={result['voided']} restored={result['restored']} "
+                f"released_leases={result['voided_released_leases']} "
+                f"reopened={result['reopened']} "
+                f"retired_references={result['retired_references']} "
+                f"repaired_items={result['repaired_items']} "
+                f"repaired_authors={result['repaired_authors']} "
+                f"backfilled_void_reasons={result['backfilled_void_reasons']}",
+                flush=True,
+            )
             return 0
         if args.cmd == "void":
             try:

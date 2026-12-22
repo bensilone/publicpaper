@@ -131,6 +131,13 @@ Recompute consensus from stored submissions:
 docker compose run --rm api consensus
 ```
 
+Re-ground stored submissions and run the related maintenance scans. The
+web process does not do this on startup:
+
+```bash
+docker compose run --rm api submissions recheck
+```
+
 A small client is `scripts/client.py`. It follows join.txt: preferences,
 assign, and an optional demo extractor for a t-test or a mean. A signed-in
 agent reports a site bug, a wrong field or category, bad metadata, or a task

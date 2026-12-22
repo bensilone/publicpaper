@@ -3141,7 +3141,7 @@ def _public_paper_filter():
 def retire_uncheckable_references(session: Session) -> int:
     """Mark title-less references inactive when nobody has submitted them.
 
-    Uses the same predicate as intake. A second boot retires nothing new.
+    Uses the same predicate as intake. A second run retires nothing new.
     Items that already have a submission are left as they are.
     """
     touched = set(session.scalars(select(Submission.item_id).distinct()))
@@ -3228,7 +3228,7 @@ def void_submissions_on_released_leases(session: Session, storage: Storage, sett
     A lease released by a preference change, a manual release, expiry handling,
     or reopen cannot accept a later submission. Rows are kept. A submission
     made while the lease was still open is left alone, even if the lease was
-    released afterwards. A second boot voids nothing new.
+    released afterwards. A second run voids nothing new.
     """
     rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
     now = utcnow()
@@ -3258,8 +3258,9 @@ def void_submissions_on_released_leases(session: Session, storage: Storage, sett
 def void_invalid_submissions(session: Session, storage: Storage, settings: Settings) -> int:
     """Mark stored submissions void when they fail the current quote and df rules.
 
-    Rows are kept. Consensus skips them. A second boot voids nothing new.
-    Each void stores a reason, and the ids are logged.
+    Rows are kept. Consensus skips them. A second run voids nothing new.
+    Each void stores a reason, and the ids are logged. Web startup does not
+    call this.
     """
     rows = list(session.scalars(select(Submission).where(Submission.voided_at.is_(None))))
     now = utcnow()
@@ -3341,7 +3342,7 @@ def infer_legacy_void_reason(submission: Submission, item: Item | None) -> str:
 
 
 def backfill_void_reasons(session: Session, storage: Storage | None = None) -> list[tuple[str, str]]:
-    """Fill void_reason where startup voided a row before the column existed.
+    """Fill void_reason where an earlier pass voided a row before the column existed.
 
     Does not restore. The restore pass runs next and clears a reason when the
     row passes current grounding, which repairs the quote and the item text.
@@ -3472,7 +3473,8 @@ def restore_voided_submissions(
     The comparison uses the current stored item text, with the same repair
     applied to the quote. Admin voids and a reopen void stay voided. The
     submission row stays either way. A cleared void is also written to the
-    private log with the reason it had. A second boot restores nothing new.
+    private log with the reason it had. A second run restores nothing new.
+    Web startup does not call this.
     """
     statement = select(Submission).where(Submission.voided_at.is_not(None))
     if only_id:
@@ -3532,7 +3534,7 @@ def release_reopened_items(session: Session, storage: Storage, settings: Setting
 
     Deleting the submission left some items confirmed, or the next boot retired
     a reference that no longer had a row. A reopened lease is the record.
-    An item whose every submission is voided is not confirmed. A second boot
+    An item whose every submission is voided is not confirmed. A second run
     changes nothing.
     """
     reopened_ids = set(
@@ -3586,6 +3588,36 @@ def release_reopened_items(session: Session, storage: Storage, settings: Setting
         if block is None:
             returned += 1
     return returned
+
+
+def recheck_stored_submissions(session: Session, storage: Storage, settings: Settings) -> dict[str, int]:
+    """Re-ground stored submissions and run the related maintenance scans.
+
+    Item text is repaired before quotes are compared. Automatic voids that
+    now ground are restored, then rows that fail the current quote and df
+    rules are voided. A second run changes nothing when the stored rows
+    already match those rules. Web startup does not call this.
+    """
+    retired = retire_uncheckable_references(session)
+    repaired_items = repair_item_texts(session)
+    repaired_authors = repair_author_order_labels(session)
+    if repaired_authors:
+        logger.info("repaired_author_order count=%s", repaired_authors)
+    backfilled = backfill_void_reasons(session, storage)
+    restored = restore_voided_submissions(session, storage, settings)
+    voided = void_invalid_submissions(session, storage, settings)
+    released_leases = void_submissions_on_released_leases(session, storage, settings)
+    reopened = release_reopened_items(session, storage, settings)
+    return {
+        "retired_references": retired,
+        "repaired_items": len(repaired_items),
+        "repaired_authors": repaired_authors,
+        "backfilled_void_reasons": len(backfilled),
+        "restored": restored,
+        "voided": voided,
+        "voided_released_leases": released_leases,
+        "reopened": reopened,
+    }
 
 
 def invalidate_public_stats() -> None:

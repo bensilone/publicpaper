@@ -153,6 +153,7 @@ a:hover { text-decoration-thickness: 2px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 1rem;
   min-height: 4.1rem;
 }
@@ -161,6 +162,7 @@ a:hover { text-decoration-thickness: 2px; }
   display: flex;
   align-items: center;
   gap: 0.45rem 1.1rem;
+  flex: none;
 }
 
 .brand {
@@ -171,6 +173,7 @@ a:hover { text-decoration-thickness: 2px; }
   text-decoration: none;
   font-weight: 600;
   letter-spacing: -0.02em;
+  flex: none;
 }
 
 .logo { width: 1.9rem; height: 1.9rem; color: var(--accent); flex: none; }
@@ -178,19 +181,75 @@ a:hover { text-decoration-thickness: 2px; }
 .site-nav {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 0.35rem 1.1rem;
 }
 
-.site-nav a {
+.site-nav a,
+.nav-more-toggle {
   color: var(--ink);
   text-decoration: none;
   padding: 0.35rem 0.15rem;
   transition: color 0.15s ease;
+  white-space: nowrap;
 }
 
-.site-nav a[aria-current="page"] {
+.site-nav a[aria-current="page"],
+.nav-more-toggle[aria-current="true"] {
   color: var(--accent);
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.nav-more {
+  position: relative;
+}
+
+.nav-more-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nav-more-chevron {
+  width: 0.72rem;
+  height: 0.72rem;
+  display: block;
+  transition: transform 0.15s ease;
+}
+
+.nav-more.is-open .nav-more-chevron {
+  transform: rotate(180deg);
+}
+
+.nav-more-menu {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  min-width: 12.5rem;
+  padding: 0.35rem 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  z-index: 25;
+}
+
+.nav-more-menu[hidden] {
+  display: none;
+}
+
+.nav-more-menu a {
+  padding: 0.45rem 0.85rem;
+}
+
+.nav-more-menu a[aria-current="page"] {
+  box-shadow: none;
+  background: var(--accent-soft);
 }
 
 .nav-toggle {
@@ -1103,6 +1162,20 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
     display: flex;
     z-index: 30;
   }
+  .nav-more { width: 100%; }
+  .nav-more-toggle {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .nav-more-menu {
+    position: static;
+    min-width: 0;
+    margin-top: 0.15rem;
+    padding: 0.1rem 0 0.2rem 0.55rem;
+    border: 0;
+    background: transparent;
+  }
+  .nav-more-menu a { padding: 0.4rem 0.15rem; }
   .steps ol, .footer-grid, .home-split, .pair, .chart-row { grid-template-columns: 1fr; }
   #fields-indexed:checked ~ .is-indexed,
   #fields-opened:checked ~ .is-opened,

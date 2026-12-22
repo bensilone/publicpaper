@@ -25,9 +25,9 @@ that are missing: `leases.released_at`, `leases.release_reason`,
 `CREATE INDEX IF NOT EXISTS` for `ix_items_kind_paper`,
 `ix_items_retired_kind`, `ix_items_confirmed_at`,
 `ix_submissions_item_id_touch`, `ix_leases_item_open`, and
-`ix_submissions_voided`. The same boot retires reference items that have
-no title and no submission, and marks void any stored submission that
-fails the current df, n, and quote rules. Voided rows are kept and no
+`ix_submissions_voided`. Boot does not retire title-less references and
+does not re-ground stored submissions. Those scans run with
+`python -m publicpapers submissions recheck`. Voided rows are kept and no
 longer count toward consensus. There is no
 new required environment variable and no paper reload. Do not drop the
 database. SQLite development databases created by this revision already
@@ -355,6 +355,19 @@ gcloud run jobs execute publicpapers-consensus --region us-east1 --wait
 gcloud run jobs execute publicpapers-corpus --region us-east1 --wait
 gcloud run services logs read publicpapers --region us-east1
 ```
+
+After a deploy that changes quote, df, or grounding rules, re-check stored
+submissions from a one-off container or a local process pointed at the
+same database. The web service does not run this pass on startup:
+
+```bash
+python -m publicpapers submissions recheck
+```
+
+The same command retires title-less references that have never been
+submitted, repairs stored item encoding, and restores automatic voids
+that now ground. A second run changes nothing when the stored rows
+already match the current rules.
 
 Private logs are rows in `private_logs` and objects under `private-logs/` in
 the bucket. There is no public URL for them. The bucket is created with

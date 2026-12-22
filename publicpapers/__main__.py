@@ -1,4 +1,7 @@
-"""Process entrypoint. `serve` runs the API; `intake` and `consensus` are jobs."""
+"""Process entrypoint. `serve` runs the API; `intake` and `consensus` are jobs.
+
+`submissions recheck` re-grounds stored submissions. Web startup does not.
+"""
 
 from __future__ import annotations
 

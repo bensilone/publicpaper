@@ -52,6 +52,11 @@ def test_table_footnote_superscripts_do_not_glue_onto_counts_or_labels():
           <td>Group<sup>a</sup></td>
         </tr>
       </table>
+      <table-wrap-foot>
+        <fn><label>1</label><p>Sample size footnote.</p></fn>
+        <fn><label>2</label><p>BMI footnote.</p></fn>
+        <fn><label>3</label><p>Activity footnote.</p></fn>
+      </table-wrap-foot>
     </table-wrap>
         """
     )
@@ -61,6 +66,8 @@ def test_table_footnote_superscripts_do_not_glue_onto_counts_or_labels():
     assert "N = 4361" not in text
     assert "N = 4111" not in text
     assert "N = 8471" not in text
+    assert "BMI-SDS2" not in text
+    assert "MVPA3" not in text
     assert "N = 436" in text
     assert "N = 411" in text
     assert "N = 847" in text
@@ -209,9 +216,39 @@ def test_squared_regression_terms_keep_their_exponents():
     assert "N = 436" in text
     assert "1.0001" not in text
     assert "1.000" in text
-    assert "BMI-SDS" in text
-    assert "MVPA" in text
+    assert "BMI-SDS2" in text
+    assert "MVPA3" in text
     assert "4361" not in text
+
+
+def test_superscript_citations_and_declared_word_footnotes_are_stripped():
+    xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 8</label>
+      <caption><p>Cited counts from Cole et al.<sup><xref ref-type="bibr" rid="b54">54</xref></sup></p></caption>
+      <table>
+        <tr><th>Source</th><th>n</th></tr>
+        <tr><td>Martin<sup><xref ref-type="bibr" rid="b75">75</xref></sup></td><td>20</td></tr>
+        <tr><td>Pre-test<sup>1</sup></td><td>18</td></tr>
+        <tr><td>Unipolar depressive episode<sup>2</sup></td><td>12</td></tr>
+      </table>
+      <table-wrap-foot>
+        <fn id="fn1"><p>1. Baseline visit.</p></fn>
+        <fn><label>2</label><p>Diagnosis footnote.</p></fn>
+      </table-wrap-foot>
+    </table-wrap>
+        """
+    )
+    text = next(item.text for item in parse_jats(xml).items if item.kind == "table")
+    assert "Cole et al.54" not in text
+    assert "Cole et al." in text
+    assert "Martin75" not in text
+    assert "Martin" in text
+    assert "Pre-test1" not in text
+    assert "Pre-test" in text
+    assert "episode2" not in text
+    assert "Unipolar depressive episode" in text
 
 
 def test_math_superscripts_and_units_stay_readable():

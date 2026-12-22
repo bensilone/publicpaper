@@ -139,7 +139,9 @@ def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: st
     return False
 
 
-_FOOTNOTE_XREF = {"fn", "table-fn"}
+_FOOTNOTE_XREF = {"fn", "table-fn", "bibr"}
+_LEADING_FOOTNOTE = re.compile(r"^\s*(\d{1,3})[.)]\s+")
+_FOOTNOTE_ID = re.compile(r"(\d{1,3})$")
 _FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
 _FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
 _FOOTNOTE_DIGITS = re.compile(r"^\d{1,3}$")
@@ -214,18 +216,51 @@ def _ordinal_superscript(preceding: str, inner: str) -> bool:
     return bool(_ORDINAL_SUFFIX.match(inner.strip()) and re.search(r"\d$", preceding.rstrip()))
 
 
-def _footnote_superscript(preceding: str, inner: str) -> bool:
+def _footnote_superscript(preceding: str, inner: str, labels: set[str] | None = None) -> bool:
     mark = inner.strip()
     if not mark or _math_superscript(preceding, mark) or _ordinal_superscript(preceding, mark):
         return False
     if _FOOTNOTE_SYMBOLS.match(mark) or _FOOTNOTE_LETTERS.match(mark):
         return True
-    # A bare numeric superscript is a footnote only after a printed number.
-    # Age<sup>2</sup>, BMI-SDS<sup>2</sup>, and ηp<sup>2</sup> stay exponents.
-    if _FOOTNOTE_DIGITS.match(mark):
-        base = preceding.rstrip()
-        return bool(base) and base[-1].isdigit()
-    return False
+    if not _FOOTNOTE_DIGITS.match(mark):
+        return False
+    base = preceding.rstrip()
+    # Numeric superscripts after printed numbers are footnotes even without a foot.
+    if base and base[-1].isdigit():
+        return True
+    # On a word or label, strip only a number this table declared as a footnote.
+    return mark in (labels or set())
+
+
+def _sup_wraps_marker(element: ET.Element) -> bool:
+    return any(_is_footnote_xref(node) for node in element.iter() if node is not element)
+
+
+def _table_footnote_labels(element: ET.Element) -> set[str]:
+    """Numeric footnote labels declared in this table's own wrap foot."""
+    labels: set[str] = set()
+    for foot in element.iter():
+        if local(foot.tag) != "table-wrap-foot":
+            continue
+        for node in foot.iter():
+            tag = local(node.tag)
+            if tag == "label":
+                text = _inner_text(node).strip().rstrip(".)")
+                if text.isdigit():
+                    labels.add(text)
+            elif tag == "fn":
+                match = _FOOTNOTE_ID.search(str(node.attrib.get("id") or ""))
+                if match:
+                    labels.add(match.group(1))
+            elif tag == "sup":
+                text = _inner_text(node).strip()
+                if text.isdigit():
+                    labels.add(text)
+            if tag in {"fn", "p"}:
+                match = _LEADING_FOOTNOTE.match("".join(node.itertext()))
+                if match:
+                    labels.add(match.group(1))
+    return labels
 
 
 def _preceding_in_parent(parent: ET.Element, index: int) -> str:
@@ -250,12 +285,19 @@ def _preceding_in_parent(parent: ET.Element, index: int) -> str:
     return _inner_text(previous)
 
 
-def _skip_table_footnote(parent: ET.Element, index: int, child: ET.Element) -> bool:
+def _skip_table_footnote(
+    parent: ET.Element,
+    index: int,
+    child: ET.Element,
+    labels: set[str] | None = None,
+) -> bool:
     if _is_footnote_xref(child):
         return True
     if local(child.tag) != "sup":
         return False
-    return _footnote_superscript(_preceding_in_parent(parent, index), _inner_text(child))
+    if _sup_wraps_marker(child):
+        return True
+    return _footnote_superscript(_preceding_in_parent(parent, index), _inner_text(child), labels)
 
 
 def _text(element: ET.Element) -> str:
@@ -268,7 +310,7 @@ def _text(element: ET.Element) -> str:
     return norm_ws(" ".join(parts))
 
 
-def _table_caption_text(element: ET.Element) -> str:
+def _table_caption_text(element: ET.Element, labels: set[str] | None = None) -> str:
     """Caption or label text, with footnote markers removed and _text joining kept."""
     parts: list[str] = []
 
@@ -279,7 +321,7 @@ def _table_caption_text(element: ET.Element) -> str:
     def walk(node: ET.Element) -> None:
         add(node.text)
         for index, child in enumerate(list(node)):
-            if not _skip_table_footnote(node, index, child):
+            if not _skip_table_footnote(node, index, child, labels):
                 walk(child)
             add(child.tail)
 
@@ -288,7 +330,7 @@ def _table_caption_text(element: ET.Element) -> str:
     return norm_ws(" ".join(parts))
 
 
-def _cell_text(element: ET.Element) -> str:
+def _cell_text(element: ET.Element, labels: set[str] | None = None) -> str:
     """Cell text in document order, without footnote markers glued onto values."""
     chunks: list[str] = []
 
@@ -296,7 +338,7 @@ def _cell_text(element: ET.Element) -> str:
         if node.text:
             chunks.append(node.text)
         for index, child in enumerate(list(node)):
-            if not _skip_table_footnote(node, index, child):
+            if not _skip_table_footnote(node, index, child, labels):
                 walk(child)
             if child.tail:
                 chunks.append(child.tail)
@@ -315,10 +357,11 @@ def _table_label(value: str) -> str:
 
 def _table_text(element: ET.Element) -> str:
     lines: list[str] = []
+    labels = _table_footnote_labels(element)
     for child in element.iter():
         if local(child.tag) not in {"caption", "label"} or child is element:
             continue
-        caption = _table_caption_text(child)
+        caption = _table_caption_text(child, labels)
         if local(child.tag) == "label":
             caption = _table_label(caption)
         if caption and caption not in lines:
@@ -327,7 +370,7 @@ def _table_text(element: ET.Element) -> str:
         if local(row.tag) not in {"tr", "row"}:
             continue
         cells = [
-            _cell_text(cell)
+            _cell_text(cell, labels)
             for cell in list(row)
             if local(cell.tag) in {"td", "th", "cell"}
         ]

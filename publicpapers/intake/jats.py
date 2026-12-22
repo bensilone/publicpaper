@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
@@ -142,12 +143,12 @@ _FOOTNOTE_XREF = {"fn", "table-fn"}
 _FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
 _FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
 _FOOTNOTE_DIGITS = re.compile(r"^\d{1,3}$")
+_ORDINAL_SUFFIX = re.compile(r"^(st|nd|rd|th)$", re.I)
 _SIGNED_EXPONENT = re.compile(r"[-−+]")
 _TEN_BASE = re.compile(r"(?<!\d)10$")
 _UNIT_BASE = re.compile(
     r"(?:^|[^A-Za-z])(?:mm|cm|dm|km|nm|µm|μm|um|kg|mg|µg|μg|ug|ml|µl|μl|ul|m|g|L|l|s)$"
 )
-_LETTER_BASE = re.compile(r"(?:^|[^A-Za-z0-9])(?:[A-Za-z]|χ|Χ)$")
 _BARE_TABLE_LABEL = re.compile(r"^\d+[A-Za-z]?\.?$")
 
 
@@ -162,6 +163,30 @@ def _inner_text(element: ET.Element) -> str:
     return "".join(element.itertext())
 
 
+def _math_letter(char: str) -> bool:
+    """Latin, Greek, and Unicode math-italic letters can carry an exponent."""
+    if len(char) != 1:
+        return False
+    if ("A" <= char <= "Z") or ("a" <= char <= "z"):
+        return True
+    code = ord(char)
+    if 0x0370 <= code <= 0x03FF or 0x1F00 <= code <= 0x1FFF:
+        return True
+    if 0x1D400 <= code <= 0x1D7FF:
+        return True
+    return unicodedata.category(char).startswith("L") and not char.isascii()
+
+
+def _single_letter_base(preceding: str) -> bool:
+    text = preceding.rstrip()
+    if not text or not _math_letter(text[-1]):
+        return False
+    if len(text) == 1:
+        return True
+    previous = text[-2]
+    return not (previous.isalnum() or _math_letter(previous))
+
+
 def _math_superscript(preceding: str, inner: str) -> bool:
     """True when a superscript is an exponent or a unit, not a footnote mark."""
     mark = inner.strip()
@@ -172,14 +197,18 @@ def _math_superscript(preceding: str, inner: str) -> bool:
     base = preceding.rstrip()
     if not base:
         return False
-    if _TEN_BASE.search(base) or _UNIT_BASE.search(base) or _LETTER_BASE.search(base):
+    if _TEN_BASE.search(base) or _UNIT_BASE.search(base) or _single_letter_base(base):
         return True
     return False
 
 
+def _ordinal_superscript(preceding: str, inner: str) -> bool:
+    return bool(_ORDINAL_SUFFIX.match(inner.strip()) and re.search(r"\d$", preceding.rstrip()))
+
+
 def _footnote_superscript(preceding: str, inner: str) -> bool:
     mark = inner.strip()
-    if not mark or _math_superscript(preceding, mark):
+    if not mark or _math_superscript(preceding, mark) or _ordinal_superscript(preceding, mark):
         return False
     return bool(
         _FOOTNOTE_SYMBOLS.match(mark)
@@ -188,53 +217,70 @@ def _footnote_superscript(preceding: str, inner: str) -> bool:
     )
 
 
-def _serialize(element: ET.Element, *, spaced: bool) -> str:
-    """Plain text. Footnote marks are dropped so they cannot glue onto a value."""
-    chunks: list[str] = []
+def _preceding_in_parent(parent: ET.Element, index: int) -> str:
+    """Base text for a superscript, taken only from this parent element."""
+    if index == 0:
+        return parent.text or ""
+    previous = list(parent)[index - 1]
+    tail = previous.tail or ""
+    if tail.strip():
+        return tail
+    return _inner_text(previous)
 
-    def add(value: str | None) -> None:
-        if not value:
-            return
-        if spaced:
-            stripped = value.strip()
-            if stripped:
-                chunks.append(stripped)
-            return
-        chunks.append(value)
 
-    raw: list[str] = []
-
-    def walk(node: ET.Element) -> None:
-        add(node.text)
-        if node.text:
-            raw.append(node.text)
-        for child in list(node):
-            if _is_footnote_xref(child):
-                add(child.tail)
-                if child.tail:
-                    raw.append(child.tail)
-                continue
-            if local(child.tag) == "sup" and _footnote_superscript("".join(raw), _inner_text(child)):
-                add(child.tail)
-                if child.tail:
-                    raw.append(child.tail)
-                continue
-            walk(child)
-            add(child.tail)
-            if child.tail:
-                raw.append(child.tail)
-
-    walk(element)
-    joined = " ".join(chunks) if spaced else "".join(chunks)
-    return norm_ws(joined)
+def _skip_table_footnote(parent: ET.Element, index: int, child: ET.Element) -> bool:
+    if _is_footnote_xref(child):
+        return True
+    if local(child.tag) != "sup":
+        return False
+    return _footnote_superscript(_preceding_in_parent(parent, index), _inner_text(child))
 
 
 def _text(element: ET.Element) -> str:
-    return _serialize(element, spaced=True)
+    parts: list[str] = []
+    for node in element.iter():
+        if node.text and node.text.strip():
+            parts.append(node.text.strip())
+        if node.tail and node.tail.strip():
+            parts.append(node.tail.strip())
+    return norm_ws(" ".join(parts))
+
+
+def _table_caption_text(element: ET.Element) -> str:
+    """Caption or label text, with footnote markers removed and _text joining kept."""
+    parts: list[str] = []
+
+    def add(value: str | None) -> None:
+        if value and value.strip():
+            parts.append(value.strip())
+
+    def walk(node: ET.Element) -> None:
+        add(node.text)
+        for index, child in enumerate(list(node)):
+            if not _skip_table_footnote(node, index, child):
+                walk(child)
+            add(child.tail)
+
+    walk(element)
+    add(element.tail)
+    return norm_ws(" ".join(parts))
 
 
 def _cell_text(element: ET.Element) -> str:
-    return _serialize(element, spaced=False)
+    """Cell text in document order, without footnote markers glued onto values."""
+    chunks: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        if node.text:
+            chunks.append(node.text)
+        for index, child in enumerate(list(node)):
+            if not _skip_table_footnote(node, index, child):
+                walk(child)
+            if child.tail:
+                chunks.append(child.tail)
+
+    walk(element)
+    return norm_ws("".join(chunks))
 
 
 def _table_label(value: str) -> str:
@@ -250,7 +296,7 @@ def _table_text(element: ET.Element) -> str:
     for child in element.iter():
         if local(child.tag) not in {"caption", "label"} or child is element:
             continue
-        caption = _text(child)
+        caption = _table_caption_text(child)
         if local(child.tag) == "label":
             caption = _table_label(caption)
         if caption and caption not in lines:

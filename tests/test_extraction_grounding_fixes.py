@@ -6,7 +6,7 @@ from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import parse_reported
 from publicpapers.context import methods_excerpts_from_xml
-from publicpapers.grounding import appears, assert_grounded
+from publicpapers.grounding import appears, assert_grounded, location_in_quote
 from publicpapers.intake.jats import parse_jats
 from publicpapers.intake.pipeline import ingest_xml
 from tests.test_api import auth, make_user
@@ -69,6 +69,115 @@ def test_table_footnote_superscripts_do_not_glue_onto_counts_or_labels():
     assert "BMI-SDS" in text
     assert "MVPA" in text
     assert "Group" in text
+
+
+def test_greek_and_math_italic_exponents_are_preserved():
+    xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 3</label>
+      <caption>
+        <title>demographic characteristics</title>
+        <p>χ<sup>2</sup> value for the comparison</p>
+      </caption>
+      <table>
+        <tr>
+          <td>η<sup>2</sup><sub>p</sub> = 0.34</td>
+          <td>ω<sup>2</sup></td>
+          <td>ε<sup>2</sup></td>
+          <td>σ<sup>2</sup></td>
+        </tr>
+        <tr>
+          <td>τ<sup>2</sup></td>
+          <td>𝜒<sup>2</sup></td>
+          <td>m<sup>2</sup></td>
+          <td>R<sup>2</sup></td>
+        </tr>
+      </table>
+    </table-wrap>
+    <sec>
+      <title>Outcomes</title>
+      <p>The area was m<sup>2</sup> after the adjustment.</p>
+    </sec>
+        """
+    )
+    paper = parse_jats(xml)
+    table = next(item.text for item in paper.items if item.kind == "table")
+    assert "η2" in table
+    assert "0.34" in table
+    assert "ω2" in table
+    assert "ε2" in table
+    assert "σ2" in table
+    assert "τ2" in table
+    assert "𝜒2" in table
+    assert "χ 2" in table or "χ2" in table
+    assert "characteristics χ value" not in table
+    prose = " ".join(item.text for item in paper.items)
+    assert "m 2" in prose or "m2" in prose
+    caption_xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 4</label>
+      <caption><title>Outcomes</title><p>m<sup>2</sup> of treated surface</p></caption>
+      <table>
+        <tr><th>Arm</th><th>n</th></tr>
+        <tr><td>treated</td><td>12</td></tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    caption_table = next(item.text for item in parse_jats(caption_xml).items if item.kind == "table")
+    assert "m 2" in caption_table or "m2" in caption_table
+    assert "Outcomes m of" not in caption_table
+    assert "Outcomes m\n" not in caption_table
+
+
+def test_ordinal_superscripts_are_preserved():
+    xml = _paper_xml(
+        """
+    <p>The mean score was M = 5.23 (N = 10) at the 1<sup>st</sup> interview.</p>
+    <table-wrap>
+      <label>Table 6</label>
+      <caption><p>Follow-up visits</p></caption>
+      <table>
+        <tr><th>Visit</th><th>n</th></tr>
+        <tr><td>1<sup>st</sup></td><td>10</td></tr>
+        <tr><td>2<sup>nd</sup></td><td>11</td></tr>
+        <tr><td>3<sup>rd</sup></td><td>12</td></tr>
+        <tr><td>5<sup>th</sup> min</td><td>13</td></tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    paper = parse_jats(xml)
+    blob = "\n".join(item.text for item in paper.items)
+    assert "1 st" in blob or "1st" in blob
+    table = next(item.text for item in paper.items if item.kind == "table")
+    assert "1st" in table
+    assert "2nd" in table
+    assert "3rd" in table
+    assert "5th min" in table
+    assert "1 interview" not in blob
+
+
+def test_reference_text_keeps_main_joining_when_markup_is_present():
+    xml = _paper_xml(
+        """
+    <p>The groups differed, t(18) = 2.10, p = .050, which we report directly.</p>
+        """
+    ).replace(
+        b"</article>",
+        b"""<back><ref-list><ref id="r1"><element-citation>
+          <article-title>Sleep and serotonin in healthy adults</article-title>
+          <year>2014</year>
+          <person-group><name><surname>Doe</surname><given-names>Jane</given-names></name></person-group>
+          <pub-id pub-id-type="doi">10.5555/sleep</pub-id>
+        </element-citation></ref></ref-list></back></article>""",
+    )
+    references = [item.text for item in parse_jats(xml).items if item.kind == "reference"]
+    assert references
+    assert "Sleep and serotonin in healthy adults" in references[0]
+    assert "10.5555/sleep" in references[0]
 
 
 def test_math_superscripts_and_units_stay_readable():
@@ -149,8 +258,10 @@ def test_existing_bare_numeric_header_accepts_table_location():
     )
     quote = item
     assert_grounded(extraction, item, quote, "table")
-    assert appears("Table 5", quote)
-    assert appears("Table 5", BARE_TABLE)
+    assert location_in_quote("Table 5", quote)
+    assert location_in_quote("Table 5", BARE_TABLE)
+    assert not appears("Table 5", quote)
+    assert not appears("Table 5", "5 patients were enrolled in the trial.")
 
 
 def test_bare_location_and_wrong_table_number_stay_rejected():
@@ -189,6 +300,25 @@ def test_bare_location_and_wrong_table_number_stay_rejected():
         assert exc.code == "quote_not_in_source"
     else:
         raise AssertionError("Table 9 must not match a bare header of 5")
+    patients = "5 patients were enrolled and 48 (48%) of 100 completed follow-up."
+    try:
+        assert_grounded(
+            {
+                "check": "pct_count",
+                "location": "Table 5",
+                "total": "100",
+                "rows": [{"count": "48", "percent": "48"}],
+            },
+            patients,
+            patients,
+            "table",
+        )
+    except ExtractionError as exc:
+        assert exc.code == "quote_not_in_source"
+    else:
+        raise AssertionError("Table 5 must not match a sentence that starts with 5")
+    assert not location_in_quote("Table 5", patients)
+    assert location_in_quote("Table 5", "5\nOutcomes by arm with printed counts")
 
 
 def _grim(mean: str, n: str | int, quote: str) -> None:

@@ -130,7 +130,7 @@ def _power_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[t
     else:
         wanted = Decimal(expanded)
     found: list[tuple[int, int]] = []
-    haystack = _dash_fold(fold_text(haystack))
+    haystack = _number_haystack(haystack)
     pattern = _POWER_IN_TEXT_SPACED if p_value else _POWER_IN_TEXT
     for match in pattern.finditer(haystack):
         printed = scientific_decimal(match.group(0), p_value=p_value)
@@ -148,7 +148,7 @@ def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     except (InvalidOperation, ValueError):
         return []
     found: list[tuple[int, int]] = []
-    haystack = _dash_fold(fold_text(haystack))
+    haystack = _number_haystack(haystack)
     for match in _PRINTED_NUMBER.finditer(haystack):
         try:
             printed = Decimal(match.group(0))
@@ -159,8 +159,38 @@ def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     return found
 
 
+def _number_haystack(haystack: str) -> str:
+    from publicpapers.checks.numbers import normalize_international_numbers
+
+    return normalize_international_numbers(_dash_fold(fold_text(haystack)))
+
+
+_TABLE_LOCATION = re.compile(r"^(?:table|tab\.?)\s+(\d+[a-z]?)$")
+_BARE_TABLE_LINE = re.compile(r"^(\d+[a-z]?)[.:]?$")
+
+
+def _bare_table_header(location: str, haystack: str) -> bool:
+    """Table 5 matches only when the first header line is the bare number 5."""
+    match = _TABLE_LOCATION.match(fold_text(location.strip()))
+    if match is None:
+        return False
+    number = match.group(1)
+    lines = [line.strip() for line in (haystack or "").splitlines() if line.strip()]
+    if not lines:
+        return False
+    found = _BARE_TABLE_LINE.match(fold_text(lines[0]))
+    return found is not None and found.group(1) == number
+
+
+def location_in_quote(location: str, quote: str) -> bool:
+    """A location label, including Table 5 against a stored bare header line of 5."""
+    if appears(location, quote):
+        return True
+    return _bare_table_header(location, quote)
+
+
 def number_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
-    folded = _dash_fold(fold_text(haystack))
+    folded = _number_haystack(haystack)
     from publicpapers.checks.numbers import ascii_number
 
     powers = _power_spans(needle, haystack, p_value=p_value)
@@ -383,7 +413,7 @@ def _ground_recompute(kind: str, extraction: dict, quote: str, *, check_files: b
     location = extraction.get("location")
     if kind == "trial_registry" and location in (None, ""):
         location = None
-    elif not isinstance(location, str) or not appears(location, quote):
+    elif not isinstance(location, str) or not location_in_quote(location, quote):
         raise ExtractionError(
             "quote_not_in_source",
             "The quote does not include the location label.",

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from publicpapers.intake.jats import local, norm_ws
 from publicpapers.models import CorpusPaper, Item, Paper
 from publicpapers.storage import Storage
+from publicpapers.textrepair import prepare_xml_bytes, repair_text
 
 REDACTED = "[redacted]"
 
@@ -214,14 +215,22 @@ def _element_prose(element: ET.Element) -> str:
     return norm_ws(" ".join(parts))
 
 
+def _xml_root(raw: bytes) -> ET.Element | None:
+    """Parse a stored snapshot as UTF-8 even when the declaration says Latin-1."""
+    payload = prepare_xml_bytes(raw)
+    try:
+        return ET.fromstring(payload)
+    except ET.ParseError:
+        return None
+
+
 def affiliations_from_xml(raw: bytes) -> list[str]:
     """Author affiliation strings stored in a JATS snapshot."""
     head = raw[:4000].lstrip().lower()
     if not (head.startswith(b"<") or b"<article" in head or b"<aff" in head):
         return []
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
+    root = _xml_root(raw)
+    if root is None:
         return []
     found: list[str] = []
     seen: set[str] = set()
@@ -229,7 +238,7 @@ def affiliations_from_xml(raw: bytes) -> list[str]:
         tag = local(element.tag)
         if tag not in {"aff", "aff-alternatives", "institution"}:
             continue
-        text = _element_prose(element) or norm_ws("".join(element.itertext()))
+        text = repair_text(_element_prose(element) or norm_ws("".join(element.itertext())))
         if len(text) < 6 or _YEAR_OR_NUMBER.match(text):
             continue
         key = text.casefold()
@@ -245,9 +254,8 @@ def methods_excerpts_from_xml(raw: bytes) -> list[dict]:
     head = raw[:4000].lstrip().lower()
     if not (head.startswith(b"<") or b"<article" in head or b"<sec" in head):
         return []
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
+    root = _xml_root(raw)
+    if root is None:
         return []
     excerpts: list[dict] = []
     seen: set[str] = set()
@@ -261,10 +269,10 @@ def methods_excerpts_from_xml(raw: bytes) -> list[dict]:
         chunks: list[str] = []
         for child in list(element):
             if local(child.tag) == "title" and not title:
-                title = _element_prose(child)
+                title = repair_text(_element_prose(child))
                 continue
             if local(child.tag) in {"p", "sec", "section"}:
-                piece = _element_prose(child)
+                piece = repair_text(_element_prose(child))
                 if piece:
                     chunks.append(piece)
         heading = title or sec_type.replace("-", " ")
@@ -272,7 +280,7 @@ def methods_excerpts_from_xml(raw: bytes) -> list[dict]:
             continue
         if not (_METHODS_HEADING.search(heading) or sec_type in {"methods", "materials|methods", "materials-and-methods"}):
             continue
-        body = norm_ws(" ".join(chunks))
+        body = repair_text(norm_ws(" ".join(chunks)))
         if len(body) < 20:
             continue
         key = body.casefold()
@@ -347,8 +355,8 @@ def paper_context_for_lease(
     excerpts: list[dict] = []
     if raw:
         for excerpt in methods_excerpts_from_xml(raw):
-            heading = scrub_text(excerpt["heading"], needles)
-            text = scrub_text(excerpt["text"], needles)
+            heading = repair_text(scrub_text(excerpt["heading"], needles))
+            text = repair_text(scrub_text(excerpt["text"], needles))
             if not text:
                 continue
             text = _clip(text, MAX_EXCERPT_CHARS)

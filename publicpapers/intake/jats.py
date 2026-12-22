@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
@@ -138,6 +139,196 @@ def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: st
     return False
 
 
+_FOOTNOTE_XREF = {"fn", "table-fn"}
+_SUPERSCRIPT_XREF = {"fn", "table-fn", "bibr"}
+_LEADING_FOOTNOTE = re.compile(r"^\s*(\d{1,3})[.)]\s+")
+_FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
+_FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
+_FOOTNOTE_DIGITS = re.compile(r"^\d{1,3}$")
+_ORDINAL_SUFFIX = re.compile(r"^(st|nd|rd|th)$", re.I)
+_SIGNED_EXPONENT = re.compile(r"[-−+]")
+_TEN_BASE = re.compile(r"(?<!\d)10$")
+_UNIT_BASE = re.compile(
+    r"(?:^|[^A-Za-z])(?:mm|cm|dm|km|nm|µm|μm|um|kg|mg|µg|μg|ug|ml|µl|μl|ul|m|g|L|l|s)$"
+)
+_BARE_TABLE_LABEL = re.compile(r"^\d+[A-Za-z]?\.?$")
+_MATH_PREFIX = set("Δ∆δ∂∇")
+
+
+def _is_footnote_xref(element: ET.Element) -> bool:
+    if local(element.tag) != "xref":
+        return False
+    ref_type = str(element.attrib.get("ref-type") or "").casefold()
+    return ref_type in _FOOTNOTE_XREF
+
+
+def _inner_text(element: ET.Element) -> str:
+    return "".join(element.itertext())
+
+
+def _math_letter(char: str) -> bool:
+    """Latin, Greek, and Unicode math-italic letters can carry an exponent."""
+    if len(char) != 1:
+        return False
+    if ("A" <= char <= "Z") or ("a" <= char <= "z"):
+        return True
+    code = ord(char)
+    if 0x0370 <= code <= 0x03FF or 0x1F00 <= code <= 0x1FFF:
+        return True
+    if 0x1D400 <= code <= 0x1D7FF:
+        return True
+    return unicodedata.category(char).startswith("L") and not char.isascii()
+
+
+def _single_letter_base(preceding: str) -> bool:
+    text = preceding.rstrip()
+    if not text or not _math_letter(text[-1]):
+        return False
+    if len(text) == 1:
+        return True
+    previous = text[-2]
+    # ΔR, Pη, and ηp are math bases even when another letter sits in front.
+    if previous in _MATH_PREFIX:
+        return True
+    if not text[-1].isascii():
+        return True
+    if _math_letter(previous) and not previous.isascii():
+        return True
+    return not (previous.isalnum() or _math_letter(previous))
+
+
+def _math_superscript(preceding: str, inner: str) -> bool:
+    """True when a superscript is an exponent or a unit, not a footnote mark."""
+    mark = inner.strip()
+    if not mark:
+        return False
+    if _SIGNED_EXPONENT.search(mark):
+        return True
+    base = preceding.rstrip()
+    if not base:
+        return False
+    if _TEN_BASE.search(base) or _UNIT_BASE.search(base) or _single_letter_base(base):
+        return True
+    return False
+
+
+def _ordinal_superscript(preceding: str, inner: str) -> bool:
+    return bool(_ORDINAL_SUFFIX.match(inner.strip()) and re.search(r"\d$", preceding.rstrip()))
+
+
+def _footnote_superscript(preceding: str, inner: str, labels: set[str] | None = None) -> bool:
+    mark = inner.strip()
+    if not mark or _math_superscript(preceding, mark) or _ordinal_superscript(preceding, mark):
+        return False
+    if _FOOTNOTE_SYMBOLS.match(mark) or _FOOTNOTE_LETTERS.match(mark):
+        return True
+    if not _FOOTNOTE_DIGITS.match(mark):
+        return False
+    base = preceding.rstrip()
+    # Numeric superscripts after printed numbers are footnotes even without a foot.
+    if base and base[-1].isdigit():
+        return True
+    # On a word or label, strip only a number this table declared as a footnote.
+    return mark in (labels or set())
+
+
+def _is_superscript_xref(element: ET.Element) -> bool:
+    if local(element.tag) != "xref":
+        return False
+    ref_type = str(element.attrib.get("ref-type") or "").casefold()
+    return ref_type in _SUPERSCRIPT_XREF
+
+
+def _sup_wraps_marker(element: ET.Element) -> bool:
+    """A bibliographic xref is a citation marker only when it sits inside <sup>."""
+    return any(_is_superscript_xref(node) for node in element.iter() if node is not element)
+
+
+def _leading_footnote_sup(node: ET.Element) -> str | None:
+    """A numeric superscript counts only when it opens the footnote or paragraph."""
+    if (node.text or "").strip():
+        return None
+    children = list(node)
+    if not children or local(children[0].tag) != "sup":
+        return None
+    text = _inner_text(children[0]).strip()
+    if text.isdigit():
+        return text
+    return None
+
+
+def _table_footnote_labels(element: ET.Element) -> set[str]:
+    """Numeric footnote labels declared in this table's own wrap foot."""
+    labels: set[str] = set()
+    for foot in element.iter():
+        if local(foot.tag) != "table-wrap-foot":
+            continue
+        for node in foot.iter():
+            tag = local(node.tag)
+            if tag == "fn":
+                for child in list(node):
+                    if local(child.tag) != "label":
+                        continue
+                    text = _inner_text(child).strip().rstrip(".)")
+                    if text.isdigit():
+                        labels.add(text)
+            if tag not in {"fn", "p"}:
+                continue
+            leading = _leading_footnote_sup(node)
+            if leading:
+                labels.add(leading)
+            match = _LEADING_FOOTNOTE.match("".join(node.itertext()))
+            if match:
+                labels.add(match.group(1))
+    return labels
+
+
+def _preceding_in_parent(parent: ET.Element, index: int) -> str:
+    """Base text for a superscript, taken only from this parent element.
+
+    A subscript between the base and the exponent is skipped so
+    η<sub>p</sub><sup>2</sup> still sees η as the base.
+    """
+    children = list(parent)
+    cursor = index - 1
+    while cursor >= 0 and local(children[cursor].tag) == "sub":
+        tail = children[cursor].tail or ""
+        if tail.strip():
+            return tail
+        cursor -= 1
+    if cursor < 0:
+        return parent.text or ""
+    previous = children[cursor]
+    tail = previous.tail or ""
+    if tail.strip():
+        return tail
+    return _inner_text(previous)
+
+
+def _bibr_wraps_sup(element: ET.Element) -> bool:
+    """PMC also writes superscript citations as <xref ref-type="bibr"><sup>54</sup></xref>."""
+    if local(element.tag) != "xref":
+        return False
+    if str(element.attrib.get("ref-type") or "").casefold() != "bibr":
+        return False
+    return any(local(node.tag) == "sup" for node in element.iter() if node is not element)
+
+
+def _skip_table_footnote(
+    parent: ET.Element,
+    index: int,
+    child: ET.Element,
+    labels: set[str] | None = None,
+) -> bool:
+    if _is_footnote_xref(child) or _bibr_wraps_sup(child):
+        return True
+    if local(child.tag) != "sup":
+        return False
+    if _sup_wraps_marker(child):
+        return True
+    return _footnote_superscript(_preceding_in_parent(parent, index), _inner_text(child), labels)
+
+
 def _text(element: ET.Element) -> str:
     parts: list[str] = []
     for node in element.iter():
@@ -148,18 +339,74 @@ def _text(element: ET.Element) -> str:
     return norm_ws(" ".join(parts))
 
 
+def _table_caption_text(element: ET.Element, labels: set[str] | None = None) -> str:
+    """Caption or label text, with footnote markers removed and _text joining kept."""
+    parts: list[str] = []
+
+    def add(value: str | None) -> None:
+        if value and value.strip():
+            parts.append(value.strip())
+
+    def walk(node: ET.Element) -> None:
+        add(node.text)
+        for index, child in enumerate(list(node)):
+            if not _skip_table_footnote(node, index, child, labels):
+                walk(child)
+            add(child.tail)
+
+    walk(element)
+    add(element.tail)
+    return norm_ws(" ".join(parts))
+
+
+def _cell_text(element: ET.Element, labels: set[str] | None = None) -> str:
+    """Cell text in document order, without footnote markers glued onto values."""
+    chunks: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        if node.text:
+            chunks.append(node.text)
+        for index, child in enumerate(list(node)):
+            if not _skip_table_footnote(node, index, child, labels):
+                walk(child)
+            if child.tail:
+                chunks.append(child.tail)
+
+    walk(element)
+    return norm_ws("".join(chunks))
+
+
+def _table_label(value: str) -> str:
+    """A bare numeric <label> such as 5 is stored as Table 5."""
+    cleaned = norm_ws(value)
+    if _BARE_TABLE_LABEL.match(cleaned):
+        return f"Table {cleaned.rstrip('.')}"
+    return cleaned
+
+
 def _table_text(element: ET.Element) -> str:
     lines: list[str] = []
-    for child in element.iter():
-        if local(child.tag) in {"caption", "label"} and child is not element:
-            caption = _text(child)
+    labels = _table_footnote_labels(element)
+    # Only the table-wrap's own label is a table number. A list-item or
+    # footnote label inside a cell is ordinary printed text.
+    if local(element.tag) == "table-wrap":
+        for child in list(element):
+            if local(child.tag) != "label":
+                continue
+            caption = _table_label(_table_caption_text(child, labels))
             if caption and caption not in lines:
                 lines.append(caption)
+    for child in element.iter():
+        if local(child.tag) != "caption" or child is element:
+            continue
+        caption = _table_caption_text(child, labels)
+        if caption and caption not in lines:
+            lines.append(caption)
     for row in element.iter():
         if local(row.tag) not in {"tr", "row"}:
             continue
         cells = [
-            norm_ws("".join(cell.itertext()))
+            _cell_text(cell, labels)
             for cell in list(row)
             if local(cell.tag) in {"td", "th", "cell"}
         ]

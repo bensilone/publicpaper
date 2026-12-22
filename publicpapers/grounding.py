@@ -130,7 +130,7 @@ def _power_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[t
     else:
         wanted = Decimal(expanded)
     found: list[tuple[int, int]] = []
-    haystack = _dash_fold(fold_text(haystack))
+    haystack = _number_haystack(haystack)
     pattern = _POWER_IN_TEXT_SPACED if p_value else _POWER_IN_TEXT
     for match in pattern.finditer(haystack):
         printed = scientific_decimal(match.group(0), p_value=p_value)
@@ -148,7 +148,7 @@ def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     except (InvalidOperation, ValueError):
         return []
     found: list[tuple[int, int]] = []
-    haystack = _dash_fold(fold_text(haystack))
+    haystack = _number_haystack(haystack)
     for match in _PRINTED_NUMBER.finditer(haystack):
         try:
             printed = Decimal(match.group(0))
@@ -159,8 +159,34 @@ def _equal_value_spans(needle: str, haystack: str) -> list[tuple[int, int]]:
     return found
 
 
+def _number_haystack(haystack: str) -> str:
+    from publicpapers.checks.numbers import normalize_international_numbers
+
+    return normalize_international_numbers(_dash_fold(fold_text(haystack)))
+
+
+_TABLE_LOCATION = re.compile(r"^(?:table|tab\.?)\s+(\d+[a-z]?)$")
+_BARE_TABLE_LINE = re.compile(r"^(\d+[a-z]?)[.:]?$")
+
+
+def _bare_table_header(location: str, haystack: str) -> bool:
+    """Table 5 matches a stored header line that is only the bare number 5."""
+    match = _TABLE_LOCATION.match(fold_text(location.strip()))
+    if match is None:
+        return False
+    number = match.group(1)
+    text = fold_text(haystack)
+    for line in text.splitlines():
+        found = _BARE_TABLE_LINE.match(line.strip())
+        if found is not None and found.group(1) == number:
+            return True
+    first = text.strip().split(None, 1)[0] if text.strip() else ""
+    found = _BARE_TABLE_LINE.match(first)
+    return found is not None and found.group(1) == number
+
+
 def number_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
-    folded = _dash_fold(fold_text(haystack))
+    folded = _number_haystack(haystack)
     from publicpapers.checks.numbers import ascii_number
 
     powers = _power_spans(needle, haystack, p_value=p_value)
@@ -204,7 +230,9 @@ def appears(needle: str, haystack: str, *, p_value: bool = False) -> bool:
         return bool(number_spans(needle, haystack, p_value=p_value))
     if p_value and number_spans(needle, haystack, p_value=True):
         return True
-    return _folded(text) in _folded(haystack)
+    if _folded(text) in _folded(haystack):
+        return True
+    return _bare_table_header(needle, haystack)
 
 
 def _missing_from_quote(field: str, value: object) -> ExtractionError:

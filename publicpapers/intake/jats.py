@@ -138,28 +138,128 @@ def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: st
     return False
 
 
+_FOOTNOTE_XREF = {"fn", "table-fn"}
+_FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
+_FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
+_FOOTNOTE_DIGITS = re.compile(r"^\d{1,3}$")
+_SIGNED_EXPONENT = re.compile(r"[-−+]")
+_TEN_BASE = re.compile(r"(?<!\d)10$")
+_UNIT_BASE = re.compile(
+    r"(?:^|[^A-Za-z])(?:mm|cm|dm|km|nm|µm|μm|um|kg|mg|µg|μg|ug|ml|µl|μl|ul|m|g|L|l|s)$"
+)
+_LETTER_BASE = re.compile(r"(?:^|[^A-Za-z0-9])(?:[A-Za-z]|χ|Χ)$")
+_BARE_TABLE_LABEL = re.compile(r"^\d+[A-Za-z]?\.?$")
+
+
+def _is_footnote_xref(element: ET.Element) -> bool:
+    if local(element.tag) != "xref":
+        return False
+    ref_type = str(element.attrib.get("ref-type") or "").casefold()
+    return ref_type in _FOOTNOTE_XREF
+
+
+def _inner_text(element: ET.Element) -> str:
+    return "".join(element.itertext())
+
+
+def _math_superscript(preceding: str, inner: str) -> bool:
+    """True when a superscript is an exponent or a unit, not a footnote mark."""
+    mark = inner.strip()
+    if not mark:
+        return False
+    if _SIGNED_EXPONENT.search(mark):
+        return True
+    base = preceding.rstrip()
+    if not base:
+        return False
+    if _TEN_BASE.search(base) or _UNIT_BASE.search(base) or _LETTER_BASE.search(base):
+        return True
+    return False
+
+
+def _footnote_superscript(preceding: str, inner: str) -> bool:
+    mark = inner.strip()
+    if not mark or _math_superscript(preceding, mark):
+        return False
+    return bool(
+        _FOOTNOTE_SYMBOLS.match(mark)
+        or _FOOTNOTE_LETTERS.match(mark)
+        or _FOOTNOTE_DIGITS.match(mark)
+    )
+
+
+def _serialize(element: ET.Element, *, spaced: bool) -> str:
+    """Plain text. Footnote marks are dropped so they cannot glue onto a value."""
+    chunks: list[str] = []
+
+    def add(value: str | None) -> None:
+        if not value:
+            return
+        if spaced:
+            stripped = value.strip()
+            if stripped:
+                chunks.append(stripped)
+            return
+        chunks.append(value)
+
+    raw: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        add(node.text)
+        if node.text:
+            raw.append(node.text)
+        for child in list(node):
+            if _is_footnote_xref(child):
+                add(child.tail)
+                if child.tail:
+                    raw.append(child.tail)
+                continue
+            if local(child.tag) == "sup" and _footnote_superscript("".join(raw), _inner_text(child)):
+                add(child.tail)
+                if child.tail:
+                    raw.append(child.tail)
+                continue
+            walk(child)
+            add(child.tail)
+            if child.tail:
+                raw.append(child.tail)
+
+    walk(element)
+    joined = " ".join(chunks) if spaced else "".join(chunks)
+    return norm_ws(joined)
+
+
 def _text(element: ET.Element) -> str:
-    parts: list[str] = []
-    for node in element.iter():
-        if node.text and node.text.strip():
-            parts.append(node.text.strip())
-        if node.tail and node.tail.strip():
-            parts.append(node.tail.strip())
-    return norm_ws(" ".join(parts))
+    return _serialize(element, spaced=True)
+
+
+def _cell_text(element: ET.Element) -> str:
+    return _serialize(element, spaced=False)
+
+
+def _table_label(value: str) -> str:
+    """A bare numeric <label> such as 5 is stored as Table 5."""
+    cleaned = norm_ws(value)
+    if _BARE_TABLE_LABEL.match(cleaned):
+        return f"Table {cleaned.rstrip('.')}"
+    return cleaned
 
 
 def _table_text(element: ET.Element) -> str:
     lines: list[str] = []
     for child in element.iter():
-        if local(child.tag) in {"caption", "label"} and child is not element:
-            caption = _text(child)
-            if caption and caption not in lines:
-                lines.append(caption)
+        if local(child.tag) not in {"caption", "label"} or child is element:
+            continue
+        caption = _text(child)
+        if local(child.tag) == "label":
+            caption = _table_label(caption)
+        if caption and caption not in lines:
+            lines.append(caption)
     for row in element.iter():
         if local(row.tag) not in {"tr", "row"}:
             continue
         cells = [
-            norm_ws("".join(cell.itertext()))
+            _cell_text(cell)
             for cell in list(row)
             if local(cell.tag) in {"td", "th", "cell"}
         ]

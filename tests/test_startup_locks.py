@@ -9,6 +9,27 @@ from sqlalchemy import event, text
 from publicpapers.db import init_db
 
 
+def test_web_boot_does_not_index_corpus_openalex_id(client):
+    engine = client.app.state.engine
+    init_db(engine, corpus_indexes=False)
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        init_db(engine, corpus_indexes=False)
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    created = [
+        statement
+        for statement in seen
+        if "CREATE INDEX" in statement.upper() and "openalex_id" in statement.lower()
+    ]
+    assert created == []
+
+
 def test_second_boot_does_not_create_corpus_indexes(client):
     engine = client.app.state.engine
     init_db(engine)

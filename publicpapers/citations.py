@@ -54,6 +54,8 @@ HOP2_KEEP = 12
 HOP2_EXPAND = 20
 HOP2_TOTAL = 160
 QUEUE_PROBE = 40
+CORPUS_OPENALEX_INDEX = "ix_corpus_papers_openalex_id"
+CORPUS_PAPER_ID_INDEX = "ix_corpus_papers_paper_id"
 
 STATUS_CONFIRMED_INCONSISTENT = "confirmed_inconsistent"
 STATUS_PRELIMINARY = "preliminary_inconsistent"
@@ -305,36 +307,221 @@ def resolve_seed(
     return paper, corpus, openalex_id, seed_doi, seed_pmcid
 
 
+def _openalex_keys(value: str | None) -> list[str]:
+    """URL and short forms stored on papers, corpus rows, and OpenAlex payloads."""
+    if not value:
+        return []
+    keys: list[str] = []
+    for item in (value, short_openalex_id(value), openalex_url(value)):
+        if item and item not in keys:
+            keys.append(item)
+    return keys
+
+
+def _index_ready(session: Session, name: str) -> bool:
+    cached = session.info.get(f"index:{name}")
+    if cached is None:
+        from publicpapers.db import index_is_ready
+
+        cached = index_is_ready(session, name)
+        session.info[f"index:{name}"] = cached
+    return bool(cached)
+
+
+def _corpus_openalex_indexed(session: Session) -> bool:
+    """True when corpus_papers.openalex_id can be queried without a table scan."""
+    return _index_ready(session, CORPUS_OPENALEX_INDEX)
+
+
+def _corpus_paper_id_indexed(session: Session) -> bool:
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return _index_ready(session, CORPUS_PAPER_ID_INDEX)
+
+
+def _unique(values: list[str | None]) -> list[str]:
+    seen: list[str] = []
+    for value in values:
+        if value and value not in seen:
+            seen.append(value)
+    return seen
+
+
+def _match_corpus_many(
+    session: Session, metas: list[dict]
+) -> list[tuple[Paper | None, CorpusPaper | None]]:
+    """Match citing works to papers and corpus rows with indexed lookups.
+
+    corpus_papers.openalex_id is unindexed until the concurrent migration
+    finishes. An OR that includes that column sequential-scans the corpus
+    table, so PMCID, DOI, and PMID are queried first on their unique indexes.
+    OpenAlex id is used on corpus_papers only when that index is present.
+    """
+    if not metas:
+        return []
+    pmcids = _unique([meta.get("pmcid") for meta in metas])
+    dois = _unique([meta.get("doi") for meta in metas])
+    pmids = _unique([meta.get("pmid") for meta in metas])
+
+    papers_by_pmcid: dict[str, Paper] = {}
+    papers_by_doi: dict[str, Paper] = {}
+    corpus_by_pmcid: dict[str, CorpusPaper] = {}
+    corpus_by_doi: dict[str, CorpusPaper] = {}
+    corpus_by_pmid: dict[str, CorpusPaper] = {}
+    if pmcids:
+        for paper in session.scalars(select(Paper).where(Paper.pmcid.in_(pmcids))):
+            if paper.pmcid:
+                papers_by_pmcid[paper.pmcid] = paper
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.pmcid.in_(pmcids))):
+            if row.pmcid:
+                corpus_by_pmcid[row.pmcid] = row
+    if dois:
+        for paper in session.scalars(select(Paper).where(Paper.doi.in_(dois))):
+            if paper.doi:
+                papers_by_doi[paper.doi] = paper
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.doi.in_(dois))):
+            if row.doi:
+                corpus_by_doi[row.doi] = row
+    if pmids:
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.pmid.in_(pmids))):
+            if row.pmid:
+                corpus_by_pmid[row.pmid] = row
+
+    matched: list[list[Paper | None | CorpusPaper | None]] = []
+    missing_paper_keys: list[str] = []
+    missing_corpus_keys: list[str] = []
+    for meta in metas:
+        pmcid = meta.get("pmcid")
+        doi = meta.get("doi")
+        pmid = meta.get("pmid")
+        paper = (papers_by_pmcid.get(pmcid) if pmcid else None) or (
+            papers_by_doi.get(doi) if doi else None
+        )
+        corpus = (
+            (corpus_by_pmcid.get(pmcid) if pmcid else None)
+            or (corpus_by_doi.get(doi) if doi else None)
+            or (corpus_by_pmid.get(pmid) if pmid else None)
+        )
+        matched.append([paper, corpus])
+        keys = _openalex_keys(meta.get("openalex_id"))
+        if paper is None:
+            missing_paper_keys.extend(keys)
+        if corpus is None:
+            missing_corpus_keys.extend(keys)
+
+    papers_by_openalex: dict[str, Paper] = {}
+    paper_keys = _unique(missing_paper_keys)
+    if paper_keys:
+        for paper in session.scalars(select(Paper).where(Paper.openalex_id.in_(paper_keys))):
+            if paper.openalex_id:
+                papers_by_openalex[paper.openalex_id] = paper
+                short = short_openalex_id(paper.openalex_id)
+                url = openalex_url(paper.openalex_id)
+                if short:
+                    papers_by_openalex.setdefault(short, paper)
+                if url:
+                    papers_by_openalex.setdefault(url, paper)
+
+    corpus_by_openalex: dict[str, CorpusPaper] = {}
+    corpus_keys = _unique(missing_corpus_keys)
+    if corpus_keys and _corpus_openalex_indexed(session):
+        for row in session.scalars(
+            select(CorpusPaper).where(CorpusPaper.openalex_id.in_(corpus_keys))
+        ):
+            if row.openalex_id:
+                corpus_by_openalex[row.openalex_id] = row
+                short = short_openalex_id(row.openalex_id)
+                url = openalex_url(row.openalex_id)
+                if short:
+                    corpus_by_openalex.setdefault(short, row)
+                if url:
+                    corpus_by_openalex.setdefault(url, row)
+
+    for index, meta in enumerate(metas):
+        paper, corpus = matched[index]
+        keys = _openalex_keys(meta.get("openalex_id"))
+        if paper is None:
+            for key in keys:
+                paper = papers_by_openalex.get(key)
+                if paper is not None:
+                    break
+        if corpus is None:
+            for key in keys:
+                corpus = corpus_by_openalex.get(key)
+                if corpus is not None:
+                    break
+        matched[index] = [paper, corpus]
+
+    fill_pmcids = _unique(
+        [
+            (corpus.pmcid if paper is None and corpus is not None else None)
+            or (paper.pmcid if corpus is None and paper is not None else None)
+            for paper, corpus in matched
+        ]
+    )
+    fill_dois = _unique(
+        [
+            (corpus.doi if paper is None and corpus is not None else None)
+            or (paper.doi if corpus is None and paper is not None else None)
+            for paper, corpus in matched
+        ]
+    )
+    fill_paper_ids = _unique(
+        [corpus.paper_id for paper, corpus in matched if paper is None and corpus is not None]
+    )
+    fill_corpus_paper_ids = _unique(
+        [paper.id for paper, corpus in matched if corpus is None and paper is not None]
+    )
+    if fill_pmcids:
+        for paper in session.scalars(select(Paper).where(Paper.pmcid.in_(fill_pmcids))):
+            if paper.pmcid:
+                papers_by_pmcid[paper.pmcid] = paper
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.pmcid.in_(fill_pmcids))):
+            if row.pmcid:
+                corpus_by_pmcid[row.pmcid] = row
+    if fill_dois:
+        for paper in session.scalars(select(Paper).where(Paper.doi.in_(fill_dois))):
+            if paper.doi:
+                papers_by_doi[paper.doi] = paper
+        for row in session.scalars(select(CorpusPaper).where(CorpusPaper.doi.in_(fill_dois))):
+            if row.doi:
+                corpus_by_doi[row.doi] = row
+    papers_by_id: dict[str, Paper] = {}
+    if fill_paper_ids:
+        for paper in session.scalars(select(Paper).where(Paper.id.in_(fill_paper_ids))):
+            papers_by_id[paper.id] = paper
+    corpus_by_paper_id: dict[str, CorpusPaper] = {}
+    if fill_corpus_paper_ids and _corpus_paper_id_indexed(session):
+        for row in session.scalars(
+            select(CorpusPaper).where(CorpusPaper.paper_id.in_(fill_corpus_paper_ids))
+        ):
+            if row.paper_id:
+                corpus_by_paper_id[row.paper_id] = row
+
+    out: list[tuple[Paper | None, CorpusPaper | None]] = []
+    for paper, corpus in matched:
+        if paper is None and corpus is not None:
+            paper = (
+                (papers_by_id.get(corpus.paper_id) if corpus.paper_id else None)
+                or (papers_by_pmcid.get(corpus.pmcid) if corpus.pmcid else None)
+                or (papers_by_doi.get(corpus.doi) if corpus.doi else None)
+            )
+        if corpus is None and paper is not None:
+            corpus = (
+                (corpus_by_pmcid.get(paper.pmcid) if paper.pmcid else None)
+                or (corpus_by_doi.get(paper.doi) if paper.doi else None)
+                or corpus_by_paper_id.get(paper.id)
+            )
+        out.append((paper, corpus))
+    return out
+
+
 def _match_corpus(session: Session, meta: dict) -> tuple[Paper | None, CorpusPaper | None]:
-    paper = None
-    corpus = None
-    openalex_id = meta.get("openalex_id")
-    doi = meta.get("doi")
-    pmcid = meta.get("pmcid")
-    clauses_paper = []
-    clauses_corpus = []
-    if openalex_id:
-        short = short_openalex_id(openalex_id)
-        if short:
-            clauses_paper.append(Paper.openalex_id == openalex_id)
-            clauses_paper.append(Paper.openalex_id == short)
-            clauses_corpus.append(CorpusPaper.openalex_id == openalex_id)
-            clauses_corpus.append(CorpusPaper.openalex_id == short)
-    if doi:
-        clauses_paper.append(Paper.doi == doi)
-        clauses_corpus.append(CorpusPaper.doi == doi)
-    if pmcid:
-        clauses_paper.append(Paper.pmcid == pmcid)
-        clauses_corpus.append(CorpusPaper.pmcid == pmcid)
-    if clauses_paper:
-        paper = session.scalar(select(Paper).where(or_(*clauses_paper)).limit(1))
-    if clauses_corpus:
-        corpus = session.scalar(select(CorpusPaper).where(or_(*clauses_corpus)).limit(1))
-    if paper is None and corpus is not None and corpus.paper_id:
-        paper = session.get(Paper, corpus.paper_id)
-    if corpus is None and paper is not None:
-        corpus = session.scalar(select(CorpusPaper).where(CorpusPaper.paper_id == paper.id))
-    return paper, corpus
+    matched = _match_corpus_many(session, [meta])
+    if not matched:
+        return None, None
+    return matched[0]
 
 
 def upsert_work(session: Session, meta: dict, *, now: datetime | None = None) -> CitationWork:
@@ -429,13 +616,8 @@ def _rank_key(meta: dict, in_corpus: bool) -> tuple:
     )
 
 
-def _in_corpus(session: Session, meta: dict) -> bool:
-    paper, corpus = _match_corpus(session, meta)
-    return paper is not None or corpus is not None
-
-
 def _select_citing(session: Session, payloads: list[dict], keep: int) -> list[dict]:
-    ranked: list[tuple[tuple, dict]] = []
+    metas: list[dict] = []
     seen: set[str] = set()
     for payload in payloads:
         meta = work_from_openalex(payload)
@@ -443,7 +625,12 @@ def _select_citing(session: Session, payloads: list[dict], keep: int) -> list[di
         if not ident or ident in seen:
             continue
         seen.add(ident)
-        ranked.append((_rank_key(meta, _in_corpus(session, meta)), meta))
+        metas.append(meta)
+    matches = _match_corpus_many(session, metas)
+    ranked = [
+        (_rank_key(meta, paper is not None or corpus is not None), meta)
+        for meta, (paper, corpus) in zip(metas, matches)
+    ]
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [meta for _key, meta in ranked[:keep]]
 

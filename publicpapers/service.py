@@ -1324,6 +1324,13 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND)
     if meta is not None and random.random() < 0.5:
         return meta
+    citation_rate = _clamped_rate(getattr(settings, "citation_assignment_rate", 0.0))
+    if citation_rate > 0 and random.random() < citation_rate:
+        from publicpapers.citations import choose_citation_priority_item
+
+        citing_item = choose_citation_priority_item(session, contributor, settings, now)
+        if citing_item is not None:
+            return citing_item
     frontier_rate = _clamped_rate(settings.frontier_assignment_rate)
     if frontier_rate > 0 and random.random() < frontier_rate:
         frontier_item = _choose_frontier_item(session, contributor, settings, now)
@@ -3090,6 +3097,8 @@ def public_paper(session: Session, doi: str) -> dict:
     if paper.confirmed_at is None:
         return {
             "doi": paper.doi,
+            "paper_id": paper.id,
+            "pmcid": paper.pmcid,
             "status": "unconfirmed",
             "title": paper.title,
             "year": paper.year,
@@ -3122,6 +3131,8 @@ def public_paper(session: Session, doi: str) -> dict:
         )
     return {
         "doi": paper.doi,
+        "paper_id": paper.id,
+        "pmcid": paper.pmcid,
         "status": "confirmed",
         "title": paper.title,
         "authors": paper.authors,
@@ -4240,6 +4251,7 @@ def _public_finding(item: Item, paper: Paper) -> dict:
     confirmed = as_utc(item.confirmed_at)
     return {
         "doi": paper.doi,
+        "paper_id": paper.id,
         "title": paper.title or paper.doi,
         "journal": None,
         "year": paper.year,

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Citation web · Public Paper{% endblock %}
+{% block body %}
+<section class="page-intro citations-intro">
+  <h1>Citation web</h1>
+  {% if graph.missing or not graph.seed %}
+  <p>Two hops of papers that cite a seed study. Confirmed statistical inconsistencies are shown only after independent accounts agree. Preliminary checks stay labeled unconfirmed.</p>
+  {% endif %}
+</section>
+
+{% if graph.missing or not graph.seed %}
+<form class="search" action="/citations" method="get">
+  <label for="doi">DOI
+    <input id="doi" name="doi" type="text" value="{{ doi }}" placeholder="10.1000/example">
+  </label>
+  <label for="pmcid">PMCID
+    <input id="pmcid" name="pmcid" type="text" value="{{ pmcid }}" placeholder="PMC1234567">
+  </label>
+  <button type="submit">Open web</button>
+</form>
+{% else %}
+<p class="muted"><a href="/citations">Open another citation web</a></p>
+{% endif %}
+
+{% if graph.banner %}
+<p class="notice citation-banner" role="status">{{ graph.banner }}</p>
+{% endif %}
+
+{% if graph.missing or not graph.seed %}
+<div class="empty">
+  <p>No stored citation web matches that identifier yet. An operator expands a seed with <span class="mono">python -m publicpapers citations expand</span>.</p>
+</div>
+{% if graph.recent %}
+<section class="citation-recent">
+  <h2>Recent webs</h2>
+  <ul class="paper-list">
+    {% for row in graph.recent %}
+    <li class="paper-card">
+      <a href="{{ row.href }}{% if row.showcase %}?preliminary=1{% endif %}">{{ row.title or row.doi or row.pmcid }}</a>
+      <p class="muted">{{ row.hop1_count }} citing papers · {{ row.hop2_count }} second-hop papers{% if row.showcase %} · Preliminary showcase{% endif %}</p>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% else %}
+<section class="impact-strip" aria-label="Impact summary">
+  <article>
+    <p class="eyebrow">Seed</p>
+    <h2 class="impact-title">{{ graph.seed.title }}</h2>
+    <p class="muted">{% if graph.seed.year %}{{ graph.seed.year }}{% endif %}{% if graph.seed.venue %} · {{ graph.seed.venue }}{% endif %}</p>
+    <p class="chip {% if graph.seed.status == 'confirmed_inconsistent' %}chip-flagged{% elif graph.seed.status == 'preliminary_inconsistent' %}chip-preliminary{% elif graph.seed.status == 'consistent' %}chip-consistent{% else %}chip-open{% endif %}">{{ graph.seed.status_label }}</p>
+  </article>
+  <ul class="impact-stats">
+    <li><strong>{{ graph.summary.hop1_count }}</strong><span>1-hop citing papers</span></li>
+    <li><strong>{{ graph.summary.downstream_papers }}</strong><span>2-hop downstream reach</span></li>
+    <li><strong>{{ graph.summary.combined_citations }}</strong><span>Combined citations</span></li>
+    <li><strong>{{ graph.summary.checked_count }}</strong><span>Checked</span></li>
+    <li><strong>{{ graph.summary.unchecked_count }}</strong><span>Unchecked in corpus</span></li>
+    <li><strong>{{ graph.summary.inconsistent_citing }}</strong><span>Citing papers with inconsistencies</span></li>
+    <li><strong>{{ graph.summary.propagation_chains }}</strong><span>Propagation chains</span></li>
+    <li><strong>{{ graph.summary.meta_analyses }}</strong><span>Meta-analyses citing this web</span></li>
+  </ul>
+</section>
+
+<div class="citation-toolbar">
+  <label class="toggle-line">
+    <input type="checkbox" id="highlight-propagation" checked>
+    Highlight propagation paths
+  </label>
+  {% if graph.preliminary_toggle %}
+  <label class="toggle-line">
+    <input type="checkbox" id="include-preliminary" {% if graph.include_preliminary %}checked{% endif %}>
+    Include preliminary (unconfirmed) checks
+  </label>
+  {% endif %}
+</div>
+
+<div class="citation-layout">
+  <div class="citation-stage">
+    <canvas id="citation-web" width="960" height="640" role="img" aria-label="Citation web diagram"></canvas>
+    <ul class="citation-legend">
+      <li><span class="swatch seed"></span> Seed / confirmed inconsistent</li>
+      <li><span class="swatch preliminary"></span> Preliminary — unconfirmed</li>
+      <li><span class="swatch consistent"></span> Consistent</li>
+      <li><span class="swatch unchecked"></span> Unchecked in corpus</li>
+      <li><span class="swatch external"></span> External</li>
+      <li><span class="swatch meta"></span> Meta-analysis / systematic review</li>
+    </ul>
+  </div>
+  <aside class="citation-detail" id="citation-detail" aria-live="polite">
+    <p class="eyebrow">Selected paper</p>
+    <h2 id="detail-title">{{ graph.seed.title }}</h2>
+    <p id="detail-meta" class="muted"></p>
+    <p id="detail-status"></p>
+    <p id="detail-ids" class="mono"></p>
+    <p id="detail-links"></p>
+  </aside>
+</div>
+<script type="application/json" id="citation-graph-data">{{ graph | tojson }}</script>
+<script src="/static/citations.js" defer></script>
+{% endif %}
+{% endblock %}

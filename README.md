@@ -125,6 +125,17 @@ Full text is stored in the corpus bucket and parsed into items on first assignme
 PYTHONPATH=. python -m publicpapers corpus backfill --limit 50000
 ```
 
+Expand a 2-hop citation web from a seed paper (OpenAlex). Re-running is safe.
+`--queue` boosts corpus citing papers for later assignment. `--showcase` marks
+a preliminary web: unconfirmed checks stay labeled unconfirmed.
+
+```bash
+PYTHONPATH=. python -m publicpapers citations expand --pmcid PMC1234567 --queue --showcase
+```
+
+The public citation web is at `/citations`. Confirmed findings stay behind the
+same multi-account bar. Web startup does not crawl OpenAlex.
+
 Recompute consensus from stored submissions:
 
 ```bash
@@ -210,7 +221,7 @@ until you mean to spend project credit.
 
 ## What is left
 
-- The contamination web, research leads, a paid API, and executing authors' code.
+- Research leads, a paid API, and executing authors' code.
 - A Retraction Watch dump is not bundled; the loader is ready for a CSV the
   operator supplies.
 - The bulk index is `python -m publicpapers corpus`. It does not replace the

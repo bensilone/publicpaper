@@ -199,6 +199,36 @@ def run_consensus(
         time.perf_counter() - clock,
     )
     session.commit()
+    citation_limit = int(getattr(settings, "citation_expand_per_consensus", 0) or 0)
+    if citation_limit > 0:
+        log.info("consensus phase=citations")
+        try:
+            from publicpapers.citations import expand_confirmed_seeds
+            from publicpapers.corpus.http import PoliteClient
+
+            http = PoliteClient(settings.contact_email, pace=True)
+            try:
+                citation_result = expand_confirmed_seeds(
+                    session,
+                    http,
+                    contact=settings.contact_email,
+                    limit=citation_limit,
+                )
+            finally:
+                http.close()
+            log.info(
+                "consensus citations expanded=%s queued=%s errors=%s",
+                citation_result.get("expanded"),
+                citation_result.get("queued"),
+                citation_result.get("errors"),
+            )
+        except Exception as exc:
+            session.rollback()
+            log.warning("citation expand skipped: %s", type(exc).__name__)
+        log.info(
+            "consensus phase=citations done elapsed=%.2f",
+            time.perf_counter() - clock,
+        )
     elapsed = time.perf_counter() - clock
     log.info(
         "consensus phase=maintenance done resolved=%s elapsed=%.2f",

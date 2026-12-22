@@ -97,6 +97,11 @@ class Settings(BaseSettings):
     # Consensus promotes this many stored corpus rows per field per run.
     # It does not fetch a new URL. Boot does not promote.
     question_promote_per_field: int = 30
+    # Share of confirmation draws that prefer a queued citing paper from a
+    # 2-hop citation web. The bot still cannot name the paper.
+    citation_assignment_rate: float = 0.20
+    # Confirmed inconsistent seeds expanded during one consensus run.
+    citation_expand_per_consensus: int = 2
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

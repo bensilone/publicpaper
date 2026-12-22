@@ -12,6 +12,7 @@
   <p>This paper is in the corpus. It has no confirmed findings.</p>
   {% if result.year %}<p class="muted">{{ result.year }}</p>{% endif %}
   <p class="muted">Snapshot <span class="mono">{{ result.content_hash }}</span></p>
+  <p>{% if result.paper_id %}<a href="/papers/{{ result.paper_id }}/citations">Citation web</a>{% else %}<a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>{% endif %}</p>
   {% if result.notices %}
   <section class="notices">
     <h2>Publisher notices</h2>
@@ -26,7 +27,7 @@
   <p class="chip chip-consistent">Confirmed</p>
   {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
   <p class="muted">{{ result.year }} · <span class="chip field-tag field-{{ result.field }}">{{ result.field }}</span> · snapshot <span class="mono">{{ result.content_hash }}</span></p>
-  <p><a href="https://doi.org/{{ result.doi }}">doi.org</a></p>
+  <p><a href="https://doi.org/{{ result.doi }}">doi.org</a>{% if result.paper_id %} · <a href="/papers/{{ result.paper_id }}/citations">Citation web</a>{% else %} · <a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>{% endif %}</p>
   {% if result.notices %}
   <section class="notices">
     <h2>Publisher notices</h2>

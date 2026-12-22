@@ -249,6 +249,15 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_site_report_created_at ON site_report (created_at)",
     "CREATE INDEX IF NOT EXISTS ix_site_report_status_created ON site_report (status, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_site_report_reporter_created ON site_report (reporter_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_works_doi ON citation_works (doi)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_works_pmcid ON citation_works (pmcid)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_works_paper_id ON citation_works (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_works_corpus_id ON citation_works (corpus_id)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_edges_citing ON citation_edges (citing_work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_edges_cited ON citation_edges (cited_work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_queue_priority ON citation_queue (priority)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_queue_paper ON citation_queue (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_citation_expansions_paper ON citation_expansions (paper_id)",
 )
 
 

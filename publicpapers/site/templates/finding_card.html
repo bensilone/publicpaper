@@ -1,5 +1,10 @@
 <article class="paper-card finding-card">
   <a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title }}</a>
+  {% if finding.paper_id %}
+  <p class="paper-meta"><a href="/papers/{{ finding.paper_id }}/citations">Citation web</a></p>
+  {% elif finding.doi %}
+  <p class="paper-meta"><a href="/citations?doi={{ finding.doi | urlencode }}">Citation web</a></p>
+  {% endif %}
   {% if finding.journal or finding.year %}
   <p class="paper-meta venue">
     {% if finding.journal %}{{ finding.journal }}{% endif %}

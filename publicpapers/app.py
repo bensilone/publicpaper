@@ -157,6 +157,17 @@ class ReportStatusIn(BaseModel):
     status: str
 
 
+class CitationExpandIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paper_id: str | None = None
+    pmcid: str | None = None
+    doi: str | None = None
+    hops: int = 2
+    queue: bool = True
+    showcase: bool = False
+    preliminary: bool = False
+
+
 def _validation_message(path: str) -> str:
     """Each route names its own shape. The papers hint stays on /api/papers."""
     if path == "/api/papers" or path.startswith("/api/papers/"):
@@ -207,6 +218,11 @@ def _validation_message(path: str) -> str:
         )
     if path.startswith("/api/admin/reports/"):
         return "Send JSON with status. status is resolved or dismissed."
+    if path == "/api/admin/citations/expand":
+        return (
+            "Send paper_id, pmcid, or doi. hops is 1 or 2. "
+            "queue, showcase, and preliminary are optional booleans."
+        )
     return "The request was not understood. Send the JSON shape described in join.txt."
 
 
@@ -408,7 +424,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/sitemap.xml")
     def sitemap():
         base = settings.public_base_url.rstrip("/")
-        paths = ["/", "/how-it-works", "/discoveries", "/lookup", "/findings", "/leaderboard"]
+        paths = ["/", "/how-it-works", "/discoveries", "/lookup", "/findings", "/citations", "/leaderboard"]
         urls = "\n".join(f"  <url><loc>{base}{path}</loc></url>" for path in paths)
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -671,6 +687,215 @@ def create_app(settings: Settings) -> FastAPI:
                 status_code=exc.status,
             )
         return templates.TemplateResponse(request, "paper.html", {"result": result})
+
+    def _viewer_is_admin(request: Request, session: Session) -> bool:
+        from publicpapers.reports import is_admin
+
+        contributor = _session_contributor(request, session)
+        return bool(contributor is not None and is_admin(contributor))
+
+    def _citation_graph_payload(
+        request: Request,
+        session: Session,
+        *,
+        paper_id: str = "",
+        pmcid: str = "",
+        doi: str = "",
+        preliminary: str = "",
+    ):
+        from publicpapers.citations import citation_graph, find_expansion, list_expansions, preliminary_allowed
+
+        expansion = find_expansion(
+            session,
+            paper_id=paper_id or None,
+            pmcid=pmcid or None,
+            doi=doi or None,
+        )
+        requested = preliminary in {"1", "true", "yes"}
+        include = preliminary_allowed(
+            expansion,
+            requested=requested,
+            is_admin=_viewer_is_admin(request, session),
+        )
+        if expansion is None:
+            return {
+                "seed": None,
+                "nodes": [],
+                "edges": [],
+                "summary": None,
+                "propagation": {"chains": [], "edge_ids": [], "node_ids": [], "compounding_count": 0},
+                "expansion": None,
+                "include_preliminary": False,
+                "preliminary_available": False,
+                "banner": None,
+                "recent": list_expansions(session),
+                "missing": True,
+            }
+        payload = citation_graph(session, expansion, include_preliminary=include)
+        payload["recent"] = list_expansions(session)
+        payload["missing"] = False
+        payload["preliminary_toggle"] = bool(expansion.showcase) or _viewer_is_admin(request, session)
+        return payload
+
+    @app.get("/citations", response_class=HTMLResponse)
+    def citations_index(
+        request: Request,
+        doi: str = "",
+        pmcid: str = "",
+        paper_id: str = "",
+        preliminary: str = "",
+        session: Session = Depends(db_session),
+    ):
+        if not preliminary:
+            from publicpapers.citations import find_expansion
+
+            expansion = find_expansion(
+                session,
+                paper_id=paper_id or None,
+                pmcid=pmcid or None,
+                doi=doi or None,
+            )
+            if expansion is not None and expansion.showcase:
+                preliminary = "1"
+        payload = _citation_graph_payload(
+            request,
+            session,
+            paper_id=paper_id,
+            pmcid=pmcid,
+            doi=doi,
+            preliminary=preliminary,
+        )
+        return templates.TemplateResponse(
+            request,
+            "citations.html",
+            {
+                "graph": payload,
+                "doi": doi,
+                "pmcid": pmcid,
+                "paper_id": paper_id,
+            },
+        )
+
+    @app.get("/citations/{pmcid}", response_class=HTMLResponse)
+    def citations_pmcid(
+        request: Request,
+        pmcid: str,
+        preliminary: str = "",
+        session: Session = Depends(db_session),
+    ):
+        if not preliminary:
+            from publicpapers.citations import find_expansion
+
+            expansion = find_expansion(session, pmcid=pmcid)
+            if expansion is not None and expansion.showcase:
+                preliminary = "1"
+        payload = _citation_graph_payload(
+            request, session, pmcid=pmcid, preliminary=preliminary
+        )
+        return templates.TemplateResponse(
+            request,
+            "citations.html",
+            {"graph": payload, "doi": "", "pmcid": pmcid, "paper_id": ""},
+        )
+
+    @app.get("/papers/{paper_id}/citations", response_class=HTMLResponse)
+    def citations_paper(
+        request: Request,
+        paper_id: str,
+        preliminary: str = "",
+        session: Session = Depends(db_session),
+    ):
+        if not preliminary:
+            from publicpapers.citations import find_expansion
+
+            expansion = find_expansion(session, paper_id=paper_id)
+            if expansion is not None and expansion.showcase:
+                preliminary = "1"
+        payload = _citation_graph_payload(
+            request, session, paper_id=paper_id, preliminary=preliminary
+        )
+        return templates.TemplateResponse(
+            request,
+            "citations.html",
+            {"graph": payload, "doi": "", "pmcid": "", "paper_id": paper_id},
+        )
+
+    @app.get("/api/citations")
+    def api_citations(
+        request: Request,
+        doi: str = "",
+        pmcid: str = "",
+        paper_id: str = "",
+        preliminary: str = "",
+        session: Session = Depends(db_session),
+    ):
+        if not (doi or pmcid or paper_id):
+            from publicpapers.citations import list_expansions
+
+            return {"expansions": list_expansions(session)}
+        payload = _citation_graph_payload(
+            request,
+            session,
+            paper_id=paper_id,
+            pmcid=pmcid,
+            doi=doi,
+            preliminary=preliminary,
+        )
+        if payload.get("missing"):
+            raise ApiError(404, "citation_web_missing", "That citation web has not been expanded yet.")
+        return payload
+
+    @app.get("/api/papers/{paper_id}/citations")
+    def api_paper_citations(
+        paper_id: str,
+        request: Request,
+        preliminary: str = "",
+        session: Session = Depends(db_session),
+    ):
+        payload = _citation_graph_payload(
+            request, session, paper_id=paper_id, preliminary=preliminary
+        )
+        if payload.get("missing"):
+            raise ApiError(404, "citation_web_missing", "That citation web has not been expanded yet.")
+        return payload
+
+    @app.post("/api/admin/citations/expand")
+    def api_admin_citation_expand(
+        body: CitationExpandIn,
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.citations import expand_citation_web
+        from publicpapers.corpus.http import PoliteClient, RateLimited
+        from publicpapers.intake.fetch import UpstreamError
+
+        if not (body.paper_id or body.pmcid or body.doi):
+            raise ApiError(422, "seed_required", "Pass paper_id, pmcid, or doi.")
+        http = PoliteClient(settings.contact_email, client=app.state.http, pace=False)
+        try:
+            result = expand_citation_web(
+                session,
+                http,
+                contact=settings.contact_email,
+                paper_id=body.paper_id,
+                pmcid=body.pmcid,
+                doi=body.doi,
+                hops=body.hops,
+                queue=body.queue,
+                showcase=body.showcase,
+                preliminary=body.preliminary or body.showcase,
+            )
+        except RateLimited as exc:
+            raise ApiError(429, "openalex_rate_limited", "OpenAlex asked us to slow down. Retry later.") from exc
+        except UpstreamError as exc:
+            raise ApiError(502, "openalex_failed", "OpenAlex did not return the citing works.") from exc
+        return {
+            "queued": result.get("queued", 0),
+            "request_count": result.get("request_count", 0),
+            "summary": result.get("summary"),
+            "expansion": result.get("expansion"),
+            "seed": result.get("seed"),
+        }
 
     @app.get("/auth/github", response_class=HTMLResponse)
     def github_start(request: Request):

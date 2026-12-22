@@ -60,6 +60,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.metadata import main as metadata_main
 
         raise SystemExit(metadata_main(args[1:]))
+    if command == "citations":
+        from publicpapers.jobs.citations import main as citations_main
+
+        raise SystemExit(citations_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

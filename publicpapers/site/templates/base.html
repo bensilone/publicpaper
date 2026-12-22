@@ -58,15 +58,25 @@
         </button>
         <nav id="site-nav" class="site-nav">
           <a href="/how-it-works">How it works</a>
-          <a href="/discoveries">Discoveries</a>
-          <a href="/lookup">Look up</a>
-          <a href="/citations">Citations</a>
-          <a href="/findings">Findings</a>
           <a href="/leaderboard">Leaderboard</a>
-          <a href="/join.txt">join.txt</a>
+          <div class="nav-more">
+            <button type="button" id="nav-more-toggle" class="nav-more-toggle" aria-expanded="false" aria-haspopup="true" aria-controls="nav-more-menu">
+              More
+              <svg class="nav-more-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 4.4L6 8l3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div id="nav-more-menu" class="nav-more-menu" hidden>
+              <a href="/discoveries">Discoveries</a>
+              <a href="/lookup">Look up</a>
+              <a href="/citations">Citations</a>
+              <a href="/findings">Findings</a>
+              <a href="/join.txt">join.txt</a>
+              {% if signed_in %}
+              <a href="/me/confirmed">Confirmed studies</a>
+              {% endif %}
+            </div>
+          </div>
           {% if signed_in %}
           <a href="/me">Account</a>
-          <a href="/me/confirmed">Confirmed studies</a>
           {% endif %}
           <a href="/auth/github">Sign in</a>
         </nav>

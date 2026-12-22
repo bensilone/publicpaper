@@ -274,6 +274,23 @@ def test_inline_bibliographic_xrefs_in_table_cells_are_preserved():
     assert "Cole et al." in text
     assert "(, p. 3)" not in text
 
+    nested = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 12</label>
+      <caption><p>Cited counts from Cole et al.<xref ref-type="bibr" rid="b54"><sup>54</sup></xref></p></caption>
+      <table>
+        <tr><th>Source</th><th>n</th></tr>
+        <tr><td><xref ref-type="bibr" rid="k1">Kline (2016)</xref></td><td>20</td></tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    nested_text = next(item.text for item in parse_jats(nested).items if item.kind == "table")
+    assert "Cole et al.54" not in nested_text
+    assert "Cole et al." in nested_text
+    assert "Kline (2016)" in nested_text
+
 
 def test_footnote_prose_and_fn_ids_do_not_declare_squared_terms():
     prose = _paper_xml(
@@ -367,6 +384,36 @@ def test_bare_numeric_table_label_is_stored_as_table_n():
     text = next(item.text for item in parse_jats(xml).items if item.kind == "table")
     assert text.splitlines()[0] == "Table 5"
     assert "Outcomes by arm" in text
+
+
+def test_list_item_labels_inside_a_cell_are_not_rewritten_as_table_numbers():
+    xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>6</label>
+      <caption><p>Numbered steps inside one cell</p></caption>
+      <table>
+        <tr><th>Step</th><th>n</th></tr>
+        <tr>
+          <td>
+            <list>
+              <list-item><label>1.</label><p>First</p></list-item>
+              <list-item><label>2.</label><p>Second</p></list-item>
+            </list>
+          </td>
+          <td>12</td>
+        </tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    text = next(item.text for item in parse_jats(xml).items if item.kind == "table")
+    lines = text.splitlines()
+    assert lines[0] == "Table 6"
+    assert "Table 1" not in lines
+    assert "Table 2" not in lines
+    assert "First" in text
+    assert "Second" in text
 
 
 BARE_TABLE = (

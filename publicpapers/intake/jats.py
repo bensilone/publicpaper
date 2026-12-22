@@ -305,13 +305,22 @@ def _preceding_in_parent(parent: ET.Element, index: int) -> str:
     return _inner_text(previous)
 
 
+def _bibr_wraps_sup(element: ET.Element) -> bool:
+    """PMC also writes superscript citations as <xref ref-type="bibr"><sup>54</sup></xref>."""
+    if local(element.tag) != "xref":
+        return False
+    if str(element.attrib.get("ref-type") or "").casefold() != "bibr":
+        return False
+    return any(local(node.tag) == "sup" for node in element.iter() if node is not element)
+
+
 def _skip_table_footnote(
     parent: ET.Element,
     index: int,
     child: ET.Element,
     labels: set[str] | None = None,
 ) -> bool:
-    if _is_footnote_xref(child):
+    if _is_footnote_xref(child) or _bibr_wraps_sup(child):
         return True
     if local(child.tag) != "sup":
         return False
@@ -378,12 +387,19 @@ def _table_label(value: str) -> str:
 def _table_text(element: ET.Element) -> str:
     lines: list[str] = []
     labels = _table_footnote_labels(element)
+    # Only the table-wrap's own label is a table number. A list-item or
+    # footnote label inside a cell is ordinary printed text.
+    if local(element.tag) == "table-wrap":
+        for child in list(element):
+            if local(child.tag) != "label":
+                continue
+            caption = _table_label(_table_caption_text(child, labels))
+            if caption and caption not in lines:
+                lines.append(caption)
     for child in element.iter():
-        if local(child.tag) not in {"caption", "label"} or child is element:
+        if local(child.tag) != "caption" or child is element:
             continue
         caption = _table_caption_text(child, labels)
-        if local(child.tag) == "label":
-            caption = _table_label(caption)
         if caption and caption not in lines:
             lines.append(caption)
     for row in element.iter():

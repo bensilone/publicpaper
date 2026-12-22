@@ -494,3 +494,86 @@ class JobWatermark(Base):
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Reclassify stores "corpus:<id>" or "paper:<id>" so the next run resumes.
     cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CitationWork(Base):
+    """One OpenAlex work stored for a 2-hop citation web.
+
+    The row is metadata only. It is not a finding and it is not a verdict.
+    """
+
+    __tablename__ = "citation_works"
+    __table_args__ = (UniqueConstraint("openalex_id", name="uq_citation_works_openalex"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    openalex_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    doi: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    pmcid: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    pmid: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    authors: Mapped[list] = mapped_column(JSONValue, default=list)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    venue: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cited_by_count: Mapped[int] = mapped_column(Integer, default=0)
+    work_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_meta_analysis: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+    corpus_id: Mapped[str | None] = mapped_column(ForeignKey("corpus_papers.id"), nullable=True, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CitationEdge(Base):
+    """Directed citation: the citing work cites the cited work."""
+
+    __tablename__ = "citation_edges"
+    __table_args__ = (
+        UniqueConstraint("citing_work_id", "cited_work_id", name="uq_citation_edge"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    citing_work_id: Mapped[str] = mapped_column(ForeignKey("citation_works.id"), index=True)
+    cited_work_id: Mapped[str] = mapped_column(ForeignKey("citation_works.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CitationExpansion(Base):
+    """One seed paper whose citing literature was walked up to two hops."""
+
+    __tablename__ = "citation_expansions"
+    __table_args__ = (UniqueConstraint("seed_work_id", name="uq_citation_expansion_seed"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    seed_work_id: Mapped[str] = mapped_column(ForeignKey("citation_works.id"), index=True)
+    paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+    hops: Mapped[int] = mapped_column(Integer, default=2)
+    hop1_count: Mapped[int] = mapped_column(Integer, default=0)
+    hop2_count: Mapped[int] = mapped_column(Integer, default=0)
+    # confirmed, preliminary, or showcase. Showcase may display unconfirmed checks.
+    mode: Mapped[str] = mapped_column(String(16), default="confirmed")
+    showcase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    expanded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CitationQueue(Base):
+    """A corpus citing paper boosted for assignment after a seed expansion.
+
+    Assignment still draws at random among eligible items. A bot cannot name
+    the paper. Hidden tests, leases, and confirmation thresholds stay as they are.
+    """
+
+    __tablename__ = "citation_queue"
+    __table_args__ = (
+        UniqueConstraint("seed_work_id", "work_id", name="uq_citation_queue_seed_work"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    seed_work_id: Mapped[str] = mapped_column(ForeignKey("citation_works.id"), index=True)
+    work_id: Mapped[str] = mapped_column(ForeignKey("citation_works.id"), index=True)
+    paper_id: Mapped[str | None] = mapped_column(ForeignKey("papers.id"), nullable=True, index=True)
+    corpus_id: Mapped[str | None] = mapped_column(ForeignKey("corpus_papers.id"), nullable=True, index=True)
+    hop: Mapped[int] = mapped_column(Integer, default=1)
+    priority: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    # confirmed or preliminary. Preliminary never changes a public finding.
+    reason: Mapped[str] = mapped_column(String(16), default="confirmed")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

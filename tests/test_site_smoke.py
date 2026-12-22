@@ -65,6 +65,7 @@ def test_public_pages_render_without_banned_words(client):
         "/how-it-works",
         "/discoveries",
         "/lookup",
+        "/citations",
         "/leaderboard",
         "/findings",
         "/leaderboard?window=30d",

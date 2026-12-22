@@ -139,7 +139,8 @@ def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: st
     return False
 
 
-_FOOTNOTE_XREF = {"fn", "table-fn", "bibr"}
+_FOOTNOTE_XREF = {"fn", "table-fn"}
+_SUPERSCRIPT_XREF = {"fn", "table-fn", "bibr"}
 _LEADING_FOOTNOTE = re.compile(r"^\s*(\d{1,3})[.)]\s+")
 _FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
 _FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
@@ -231,8 +232,16 @@ def _footnote_superscript(preceding: str, inner: str, labels: set[str] | None = 
     return mark in (labels or set())
 
 
+def _is_superscript_xref(element: ET.Element) -> bool:
+    if local(element.tag) != "xref":
+        return False
+    ref_type = str(element.attrib.get("ref-type") or "").casefold()
+    return ref_type in _SUPERSCRIPT_XREF
+
+
 def _sup_wraps_marker(element: ET.Element) -> bool:
-    return any(_is_footnote_xref(node) for node in element.iter() if node is not element)
+    """A bibliographic xref is a citation marker only when it sits inside <sup>."""
+    return any(_is_superscript_xref(node) for node in element.iter() if node is not element)
 
 
 def _leading_footnote_sup(node: ET.Element) -> str | None:

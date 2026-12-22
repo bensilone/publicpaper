@@ -251,6 +251,30 @@ def test_superscript_citations_and_declared_word_footnotes_are_stripped():
     assert "Unipolar depressive episode" in text
 
 
+def test_inline_bibliographic_xrefs_in_table_cells_are_preserved():
+    xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 11</label>
+      <caption><p>Cited sources from Cole et al.<sup><xref ref-type="bibr" rid="b54">54</xref></sup></p></caption>
+      <table>
+        <tr><th>Source</th><th>n</th></tr>
+        <tr><td><xref ref-type="bibr" rid="k1">Kline (2016)</xref></td><td>20</td></tr>
+        <tr><td>(<xref ref-type="bibr" rid="l1">Li, 2005</xref>, p. 3)</td><td>18</td></tr>
+        <tr><td><xref ref-type="bibr" rid="h1">Hu and Bentler (1999)</xref></td><td>12</td></tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    text = next(item.text for item in parse_jats(xml).items if item.kind == "table")
+    assert "Kline (2016)" in text
+    assert "(Li, 2005, p. 3)" in text
+    assert "Hu and Bentler (1999)" in text
+    assert "Cole et al.54" not in text
+    assert "Cole et al." in text
+    assert "(, p. 3)" not in text
+
+
 def test_footnote_prose_and_fn_ids_do_not_declare_squared_terms():
     prose = _paper_xml(
         """

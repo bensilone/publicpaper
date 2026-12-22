@@ -141,7 +141,6 @@ def _inside(element: ET.Element, parents: dict[ET.Element, ET.Element], name: st
 
 _FOOTNOTE_XREF = {"fn", "table-fn", "bibr"}
 _LEADING_FOOTNOTE = re.compile(r"^\s*(\d{1,3})[.)]\s+")
-_FOOTNOTE_ID = re.compile(r"(\d{1,3})$")
 _FOOTNOTE_SYMBOLS = re.compile(r"^[*†‡§¶#∗⋆]+$")
 _FOOTNOTE_LETTERS = re.compile(r"^[A-Za-z]{1,3}$")
 _FOOTNOTE_DIGITS = re.compile(r"^\d{1,3}$")
@@ -236,6 +235,19 @@ def _sup_wraps_marker(element: ET.Element) -> bool:
     return any(_is_footnote_xref(node) for node in element.iter() if node is not element)
 
 
+def _leading_footnote_sup(node: ET.Element) -> str | None:
+    """A numeric superscript counts only when it opens the footnote or paragraph."""
+    if (node.text or "").strip():
+        return None
+    children = list(node)
+    if not children or local(children[0].tag) != "sup":
+        return None
+    text = _inner_text(children[0]).strip()
+    if text.isdigit():
+        return text
+    return None
+
+
 def _table_footnote_labels(element: ET.Element) -> set[str]:
     """Numeric footnote labels declared in this table's own wrap foot."""
     labels: set[str] = set()
@@ -244,22 +256,21 @@ def _table_footnote_labels(element: ET.Element) -> set[str]:
             continue
         for node in foot.iter():
             tag = local(node.tag)
-            if tag == "label":
-                text = _inner_text(node).strip().rstrip(".)")
-                if text.isdigit():
-                    labels.add(text)
-            elif tag == "fn":
-                match = _FOOTNOTE_ID.search(str(node.attrib.get("id") or ""))
-                if match:
-                    labels.add(match.group(1))
-            elif tag == "sup":
-                text = _inner_text(node).strip()
-                if text.isdigit():
-                    labels.add(text)
-            if tag in {"fn", "p"}:
-                match = _LEADING_FOOTNOTE.match("".join(node.itertext()))
-                if match:
-                    labels.add(match.group(1))
+            if tag == "fn":
+                for child in list(node):
+                    if local(child.tag) != "label":
+                        continue
+                    text = _inner_text(child).strip().rstrip(".)")
+                    if text.isdigit():
+                        labels.add(text)
+            if tag not in {"fn", "p"}:
+                continue
+            leading = _leading_footnote_sup(node)
+            if leading:
+                labels.add(leading)
+            match = _LEADING_FOOTNOTE.match("".join(node.itertext()))
+            if match:
+                labels.add(match.group(1))
     return labels
 
 

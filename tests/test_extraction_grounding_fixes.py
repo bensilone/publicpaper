@@ -251,6 +251,48 @@ def test_superscript_citations_and_declared_word_footnotes_are_stripped():
     assert "Unipolar depressive episode" in text
 
 
+def test_footnote_prose_and_fn_ids_do_not_declare_squared_terms():
+    prose = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 9</label>
+      <caption><p>Regression model</p></caption>
+      <table>
+        <tr><th>Term</th><th>Value</th></tr>
+        <tr><td>Age<sup>2</sup></td><td>1.20</td></tr>
+        <tr><td>Age<sup>2</sup></td><td>1.10</td></tr>
+        <tr><td>Age<sup>2</sup></td><td>0.90</td></tr>
+      </table>
+      <table-wrap-foot>
+        <fn><p>Model includes Age<sup>2</sup> as a squared predictor.</p></fn>
+      </table-wrap-foot>
+    </table-wrap>
+        """
+    )
+    prose_text = next(item.text for item in parse_jats(prose).items if item.kind == "table")
+    assert prose_text.count("Age2") == 3
+
+    unlabeled = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 10</label>
+      <caption><p>Age and fit</p></caption>
+      <table>
+        <tr><th>Term</th><th>Value</th></tr>
+        <tr><td>age<sup>2</sup></td><td>0.44</td></tr>
+        <tr><td>R<sup>2</sup></td><td>0.31</td></tr>
+      </table>
+      <table-wrap-foot>
+        <fn id="tfn2"><p>Note text without numeric label</p></fn>
+      </table-wrap-foot>
+    </table-wrap>
+        """
+    )
+    unlabeled_text = next(item.text for item in parse_jats(unlabeled).items if item.kind == "table")
+    assert "age2" in unlabeled_text
+    assert "R2" in unlabeled_text
+
+
 def test_math_superscripts_and_units_stay_readable():
     xml = _paper_xml(
         """

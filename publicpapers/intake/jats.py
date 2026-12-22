@@ -150,6 +150,7 @@ _UNIT_BASE = re.compile(
     r"(?:^|[^A-Za-z])(?:mm|cm|dm|km|nm|µm|μm|um|kg|mg|µg|μg|ug|ml|µl|μl|ul|m|g|L|l|s)$"
 )
 _BARE_TABLE_LABEL = re.compile(r"^\d+[A-Za-z]?\.?$")
+_MATH_PREFIX = set("Δ∆δ∂∇")
 
 
 def _is_footnote_xref(element: ET.Element) -> bool:
@@ -184,6 +185,13 @@ def _single_letter_base(preceding: str) -> bool:
     if len(text) == 1:
         return True
     previous = text[-2]
+    # ΔR, Pη, and ηp are math bases even when another letter sits in front.
+    if previous in _MATH_PREFIX:
+        return True
+    if not text[-1].isascii():
+        return True
+    if _math_letter(previous) and not previous.isascii():
+        return True
     return not (previous.isalnum() or _math_letter(previous))
 
 
@@ -210,18 +218,32 @@ def _footnote_superscript(preceding: str, inner: str) -> bool:
     mark = inner.strip()
     if not mark or _math_superscript(preceding, mark) or _ordinal_superscript(preceding, mark):
         return False
-    return bool(
-        _FOOTNOTE_SYMBOLS.match(mark)
-        or _FOOTNOTE_LETTERS.match(mark)
-        or _FOOTNOTE_DIGITS.match(mark)
-    )
+    if _FOOTNOTE_SYMBOLS.match(mark) or _FOOTNOTE_LETTERS.match(mark):
+        return True
+    # A bare numeric superscript is a footnote only after a printed number.
+    # Age<sup>2</sup>, BMI-SDS<sup>2</sup>, and ηp<sup>2</sup> stay exponents.
+    if _FOOTNOTE_DIGITS.match(mark):
+        base = preceding.rstrip()
+        return bool(base) and base[-1].isdigit()
+    return False
 
 
 def _preceding_in_parent(parent: ET.Element, index: int) -> str:
-    """Base text for a superscript, taken only from this parent element."""
-    if index == 0:
+    """Base text for a superscript, taken only from this parent element.
+
+    A subscript between the base and the exponent is skipped so
+    η<sub>p</sub><sup>2</sup> still sees η as the base.
+    """
+    children = list(parent)
+    cursor = index - 1
+    while cursor >= 0 and local(children[cursor].tag) == "sub":
+        tail = children[cursor].tail or ""
+        if tail.strip():
+            return tail
+        cursor -= 1
+    if cursor < 0:
         return parent.text or ""
-    previous = list(parent)[index - 1]
+    previous = children[cursor]
     tail = previous.tail or ""
     if tail.strip():
         return tail

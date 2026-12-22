@@ -61,13 +61,12 @@ def test_table_footnote_superscripts_do_not_glue_onto_counts_or_labels():
     assert "N = 4361" not in text
     assert "N = 4111" not in text
     assert "N = 8471" not in text
-    assert "BMI-SDS2" not in text
-    assert "MVPA3" not in text
     assert "N = 436" in text
     assert "N = 411" in text
     assert "N = 847" in text
     assert "BMI-SDS" in text
     assert "MVPA" in text
+    assert "Groupa" not in text
     assert "Group" in text
 
 
@@ -178,6 +177,41 @@ def test_reference_text_keeps_main_joining_when_markup_is_present():
     assert references
     assert "Sleep and serotonin in healthy adults" in references[0]
     assert "10.5555/sleep" in references[0]
+
+
+def test_squared_regression_terms_keep_their_exponents():
+    xml = _paper_xml(
+        """
+    <table-wrap>
+      <label>Table 7</label>
+      <caption><p>Squared predictors</p></caption>
+      <table>
+        <tr><th>Term</th><th>Value</th></tr>
+        <tr><td>ΔR<sup>2</sup></td><td>0.12</td></tr>
+        <tr><td>Δχ<sup>2</sup></td><td>4.10</td></tr>
+        <tr><td>η<sub>p</sub><sup>2</sup></td><td>0.34</td></tr>
+        <tr><td>ηp<sup>2</sup></td><td>0.31</td></tr>
+        <tr><td>Pη<sup>2</sup></td><td>0.08</td></tr>
+        <tr><td>Age<sup>2</sup></td><td>1.20</td></tr>
+        <tr><td>N = 436<sup>1</sup></td><td>1.000<sup>1</sup></td></tr>
+        <tr><td>BMI-SDS<sup>2</sup></td><td>MVPA<sup>3</sup></td></tr>
+      </table>
+    </table-wrap>
+        """
+    )
+    text = next(item.text for item in parse_jats(xml).items if item.kind == "table")
+    assert "ΔR2" in text
+    assert "Δχ2" in text
+    assert "ηp2" in text
+    assert "Pη2" in text
+    assert "Age2" in text
+    assert "N = 4361" not in text
+    assert "N = 436" in text
+    assert "1.0001" not in text
+    assert "1.000" in text
+    assert "BMI-SDS" in text
+    assert "MVPA" in text
+    assert "4361" not in text
 
 
 def test_math_superscripts_and_units_stay_readable():

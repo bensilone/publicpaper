@@ -41,7 +41,11 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert ".chip-na" in css
     assert ".chip-inconsistent" in css
     assert "radial-gradient" not in css
-    assert ".stat-grid li:nth-child(1) { background: var(--bg-elev); border-color: var(--hue-green); }" in css
+    assert ".stat-grid li:nth-child(1) { border-top-color: var(--stat-green); }" in css
+    assert "--stat-amber: #d97706;" in css
+    assert "--stat-blue: #1a73e8;" in css
+    assert "--pie-medicine: #4ea8de;" in css
+    assert "stroke: var(--bg-elev);" in css
     assert "--hue-amber: #7a4e00;" in css
     assert "--hue-amber: #e2b657;" in css
     assert "#fdd663" not in css

@@ -16,6 +16,11 @@
   --hue-violet-soft: #f3e8ff;
   --hue-teal: #0f766e;
   --hue-teal-soft: #e6f4f1;
+  --stat-blue: #1a73e8;
+  --stat-green: #1e8e3e;
+  --stat-amber: #d97706;
+  --stat-violet: #7c3aed;
+  --stat-teal: #0d9488;
   --accent: var(--hue-blue);
   --accent-soft: var(--hue-blue-soft);
   --on-accent: #ffffff;
@@ -28,16 +33,16 @@
   --progress-bg: var(--hue-blue-soft);
   --open: #5f6368;
   --open-bg: #f1f3f4;
-  --pie-biology: #3d6b4f;
-  --pie-medicine: #3f6f78;
-  --pie-chemistry: #8a6240;
-  --pie-physics: #3d5a80;
-  --pie-math: #6b5380;
-  --pie-engineering: #4f6b62;
-  --pie-computer_science: #4a6670;
-  --pie-psychology: #7a5a6a;
-  --pie-social_science: #6e6848;
-  --pie-other: #8a8d92;
+  --pie-biology: #52b788;
+  --pie-medicine: #4ea8de;
+  --pie-chemistry: #f4a261;
+  --pie-physics: #9b72cf;
+  --pie-math: #e76f51;
+  --pie-engineering: #74c69d;
+  --pie-computer_science: #6c8ebf;
+  --pie-psychology: #c98ca7;
+  --pie-social_science: #e9c46a;
+  --pie-other: #cbd5e1;
   --shadow: none;
   --header: #ffffff;
   --radius: 4px;
@@ -60,6 +65,11 @@
   --hue-violet-soft: #2a2144;
   --hue-teal: #5eead4;
   --hue-teal-soft: #132e2a;
+  --stat-blue: var(--hue-blue);
+  --stat-green: var(--hue-green);
+  --stat-amber: var(--hue-amber);
+  --stat-violet: var(--hue-violet);
+  --stat-teal: var(--hue-teal);
   --accent: var(--hue-blue);
   --accent-soft: var(--hue-blue-soft);
   --on-accent: #121212;
@@ -72,16 +82,16 @@
   --progress-bg: var(--hue-blue-soft);
   --open: #9aa0a6;
   --open-bg: #2a2a2a;
-  --pie-biology: #8fbfa3;
-  --pie-medicine: #8ec4c4;
-  --pie-chemistry: #d4b48a;
-  --pie-physics: #9bb4d4;
-  --pie-math: #c4b0d4;
-  --pie-engineering: #a3c4b8;
-  --pie-computer_science: #9ec4c8;
-  --pie-psychology: #d4b0c0;
-  --pie-social_science: #cfc6a0;
-  --pie-other: #b0b4b8;
+  --pie-biology: #6fcf97;
+  --pie-medicine: #7ec8f0;
+  --pie-chemistry: #f6b57d;
+  --pie-physics: #b794e0;
+  --pie-math: #f08a70;
+  --pie-engineering: #8fd4b0;
+  --pie-computer_science: #8eadd4;
+  --pie-psychology: #d9a8be;
+  --pie-social_science: #edd089;
+  --pie-other: #c5ced6;
   --shadow: none;
   --header: #121212;
   --radius: 4px;
@@ -461,8 +471,9 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   flex: 1 1 auto;
   min-width: min(100%, max-content);
   max-width: 100%;
-  background: transparent;
+  background: var(--bg-elev);
   border: 1px solid var(--line);
+  border-top-width: 3px;
   border-radius: var(--radius);
   padding: 0.85rem 0.9rem;
 }
@@ -482,24 +493,24 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   overflow-wrap: anywhere;
 }
 
-.stat-grid li:nth-child(1) { background: var(--bg-elev); border-color: var(--hue-green); }
-.stat-grid li:nth-child(1) strong { color: var(--hue-green); }
-.stat-grid li:nth-child(2) { background: var(--bg-elev); border-color: var(--hue-amber); }
-.stat-grid li:nth-child(2) strong { color: var(--hue-amber); }
-.stat-grid li:nth-child(3) { background: var(--bg-elev); border-color: var(--hue-blue); }
-.stat-grid li:nth-child(3) strong { color: var(--hue-blue); }
-.stat-grid li:nth-child(4) { background: var(--bg-elev); border-color: var(--hue-violet); }
-.stat-grid li:nth-child(4) strong { color: var(--hue-violet); }
-.stat-grid li:nth-child(5) { background: var(--bg-elev); border-color: var(--hue-teal); }
-.stat-grid li:nth-child(5) strong { color: var(--hue-teal); }
-.stat-grid li:nth-child(6) { background: var(--bg-elev); border-color: var(--hue-amber); }
-.stat-grid li:nth-child(6) strong { color: var(--hue-amber); }
-.stat-grid li:nth-child(7) { background: var(--bg-elev); border-color: var(--hue-violet); }
-.stat-grid li:nth-child(7) strong { color: var(--hue-violet); }
-.stat-grid li:nth-child(8) { background: var(--bg-elev); border-color: var(--hue-green); }
-.stat-grid li:nth-child(8) strong { color: var(--hue-green); }
-.stat-grid li:nth-child(9) { background: var(--bg-elev); border-color: var(--hue-amber); }
-.stat-grid li:nth-child(9) strong { color: var(--hue-amber); }
+.stat-grid li:nth-child(1) { border-top-color: var(--stat-green); }
+.stat-grid li:nth-child(1) strong { color: var(--stat-green); }
+.stat-grid li:nth-child(2) { border-top-color: var(--stat-amber); }
+.stat-grid li:nth-child(2) strong { color: var(--stat-amber); }
+.stat-grid li:nth-child(3) { border-top-color: var(--stat-blue); }
+.stat-grid li:nth-child(3) strong { color: var(--stat-blue); }
+.stat-grid li:nth-child(4) { border-top-color: var(--stat-violet); }
+.stat-grid li:nth-child(4) strong { color: var(--stat-violet); }
+.stat-grid li:nth-child(5) { border-top-color: var(--stat-teal); }
+.stat-grid li:nth-child(5) strong { color: var(--stat-teal); }
+.stat-grid li:nth-child(6) { border-top-color: var(--stat-amber); }
+.stat-grid li:nth-child(6) strong { color: var(--stat-amber); }
+.stat-grid li:nth-child(7) { border-top-color: var(--stat-violet); }
+.stat-grid li:nth-child(7) strong { color: var(--stat-violet); }
+.stat-grid li:nth-child(8) { border-top-color: var(--stat-green); }
+.stat-grid li:nth-child(8) strong { color: var(--stat-green); }
+.stat-grid li:nth-child(9) { border-top-color: var(--stat-amber); }
+.stat-grid li:nth-child(9) strong { color: var(--stat-amber); }
 
 .chart-row {
   display: grid;
@@ -566,8 +577,9 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .pie { width: 100%; height: auto; display: block; }
 
 .pie-slice {
-  stroke: var(--bg);
-  stroke-width: 1.25;
+  stroke: var(--bg-elev);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
   cursor: default;
 }
 

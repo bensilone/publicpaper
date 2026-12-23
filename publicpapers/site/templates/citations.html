@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Citation web · Public Paper{% endblock %}
 {% block body %}
+<div class="citations-page">
 <section class="page-intro citations-intro">
   <h1>Citation web</h1>
   {% if graph.missing or not graph.seed %}
@@ -98,9 +99,11 @@
     <li><span class="swatch unchecked"></span> Unchecked in corpus</li>
     <li><span class="swatch external"></span> External</li>
     <li><span class="swatch meta"></span> Meta-analysis / systematic review</li>
+    <li><span class="swatch propagate"></span> Propagation path</li>
   </ul>
 </div>
 <script type="application/json" id="citation-graph-data">{{ graph | tojson }}</script>
 <script src="/static/citations.js" defer></script>
 {% endif %}
+</div>
 {% endblock %}

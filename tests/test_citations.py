@@ -383,6 +383,77 @@ def test_citation_web_selected_paper_bar_sits_above_canvas(client):
     assert "position: sticky" not in selected_css
 
 
+def test_citation_web_highlights_by_line_color_without_animation(client):
+    add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.20 (N = 10).")])
+    session = client.app.state.Session()
+    try:
+        seed = session.scalar(select(Paper).where(Paper.doi == "10.9/seed"))
+        seed.pmcid = "PMC100"
+        session.commit()
+        expand_citation_web(
+            session,
+            FakeOpenAlex(),
+            contact="test@example.org",
+            doi="10.9/seed",
+            hops=2,
+            queue=False,
+            showcase=True,
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    page = client.get("/citations/PMC100", params={"preliminary": "1"})
+    assert page.status_code == 200
+    html = page.text
+    assert 'class="citations-page"' in html
+    assert "Highlight propagation paths" in html
+    assert "Include preliminary (unconfirmed) checks" in html
+    assert "Propagation path" in html
+    assert 'id="citation-selected"' in html
+    assert html.index('id="citation-selected"') < html.index('id="citation-web"')
+    folded = html.casefold()
+    assert "fraud" not in folded
+    assert "prize" not in folded
+
+    js = client.get("/static/citations.js").text
+    assert "requestAnimationFrame" not in js
+    assert "lineDashOffset" not in js
+    assert "pulse" not in js
+    assert "Math.sin(pulse" not in js
+    assert "colors.propagate" in js
+    assert "propagating ? colors.propagate : colors.line" in js
+    assert "--cite-propagate" in js
+    assert "--cite-consistent" in js
+    assert "--cite-confirmed" in js
+    assert "--cite-preliminary" in js
+    assert "--pie-biology" not in js
+    assert "clearSelection" in js
+    assert "ArrowRight" in js
+    assert "highlight-propagation" in js
+    assert "include-preliminary" in js
+    assert "fraud" not in js.casefold()
+    assert "prize" not in js.casefold()
+
+    css = client.get("/static/style.css").text
+    assert "--cite-consistent: var(--pie-biology);" in css
+    assert "--cite-confirmed: var(--pie-math);" in css
+    assert "--cite-preliminary: var(--pie-chemistry);" in css
+    assert "--cite-meta: var(--pie-medicine);" in css
+    assert "--cite-select: var(--pie-physics);" in css
+    assert "--cite-propagate: var(--pie-math);" in css
+    assert "--pie-biology: #52b788;" in css
+    assert "--pie-math: #e76f51;" in css
+    assert "--pie-biology: #6fcf97;" in css
+    assert ".swatch.seed { background: var(--cite-confirmed-fill); border-color: var(--cite-confirmed); }" in css
+    assert ".swatch.consistent { background: var(--cite-consistent-fill); border-color: var(--cite-consistent); }" in css
+    assert ".citations-page .chip-flagged" in css
+    assert ".citation-selected.is-selected" in css
+    assert "border-top-color: var(--pie-medicine);" in css
+    assert "fraud" not in css.casefold()
+    assert "prize" not in css.casefold()
+
+
 def test_admin_expand_requires_admin_and_assignment_stays_anonymous(client):
     make_user(client, "ordinary")
     make_user(client, "bensilone")

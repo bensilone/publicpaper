@@ -43,6 +43,24 @@
   --pie-psychology: #c98ca7;
   --pie-social_science: #e9c46a;
   --pie-other: #cbd5e1;
+  --cite-consistent: var(--pie-biology);
+  --cite-consistent-fill: color-mix(in srgb, var(--pie-biology) 28%, var(--bg));
+  --cite-consistent-ink: color-mix(in srgb, var(--pie-biology) 42%, #1c1c1c);
+  --cite-confirmed: var(--pie-math);
+  --cite-confirmed-fill: color-mix(in srgb, var(--pie-math) 26%, var(--bg));
+  --cite-confirmed-ink: color-mix(in srgb, var(--pie-math) 48%, #1c1c1c);
+  --cite-preliminary: var(--pie-chemistry);
+  --cite-preliminary-fill: color-mix(in srgb, var(--pie-chemistry) 28%, var(--bg));
+  --cite-preliminary-ink: color-mix(in srgb, var(--pie-chemistry) 38%, #1c1c1c);
+  --cite-unchecked: #94a3b8;
+  --cite-unchecked-fill: color-mix(in srgb, var(--pie-other) 55%, var(--bg));
+  --cite-external: var(--pie-computer_science);
+  --cite-external-fill: color-mix(in srgb, var(--pie-computer_science) 18%, var(--bg));
+  --cite-meta: var(--pie-medicine);
+  --cite-meta-fill: color-mix(in srgb, var(--pie-medicine) 24%, var(--bg));
+  --cite-meta-ink: color-mix(in srgb, var(--pie-medicine) 42%, #1c1c1c);
+  --cite-select: var(--pie-physics);
+  --cite-propagate: var(--pie-math);
   --shadow: none;
   --header: #ffffff;
   --radius: 4px;
@@ -92,6 +110,24 @@
   --pie-psychology: #d9a8be;
   --pie-social_science: #edd089;
   --pie-other: #c5ced6;
+  --cite-consistent: var(--pie-biology);
+  --cite-consistent-fill: color-mix(in srgb, var(--pie-biology) 28%, var(--bg));
+  --cite-consistent-ink: var(--pie-biology);
+  --cite-confirmed: var(--pie-math);
+  --cite-confirmed-fill: color-mix(in srgb, var(--pie-math) 28%, var(--bg));
+  --cite-confirmed-ink: var(--pie-math);
+  --cite-preliminary: var(--pie-chemistry);
+  --cite-preliminary-fill: color-mix(in srgb, var(--pie-chemistry) 28%, var(--bg));
+  --cite-preliminary-ink: var(--pie-chemistry);
+  --cite-unchecked: var(--pie-other);
+  --cite-unchecked-fill: color-mix(in srgb, var(--pie-other) 22%, var(--bg));
+  --cite-external: var(--pie-computer_science);
+  --cite-external-fill: color-mix(in srgb, var(--pie-computer_science) 18%, var(--bg));
+  --cite-meta: var(--pie-medicine);
+  --cite-meta-fill: color-mix(in srgb, var(--pie-medicine) 24%, var(--bg));
+  --cite-meta-ink: var(--pie-medicine);
+  --cite-select: var(--pie-physics);
+  --cite-propagate: var(--pie-math);
   --shadow: none;
   --header: #121212;
   --radius: 4px;
@@ -780,8 +816,8 @@ select { min-width: 11rem; }
 .citations-intro p { max-width: 62ch; }
 
 .citation-banner {
-  border-color: var(--hue-amber);
-  background: var(--hue-amber-soft);
+  border-color: var(--cite-preliminary);
+  background: var(--cite-preliminary-fill);
   color: var(--ink);
 }
 
@@ -809,9 +845,19 @@ select { min-width: 11rem; }
 
 .impact-stats li {
   border: 1px solid var(--line);
+  border-top-width: 3px;
   border-radius: var(--radius);
   padding: 0.55rem 0.65rem;
 }
+
+.impact-stats li:nth-child(1) { border-top-color: var(--pie-medicine); }
+.impact-stats li:nth-child(2) { border-top-color: var(--pie-computer_science); }
+.impact-stats li:nth-child(3) { border-top-color: var(--pie-physics); }
+.impact-stats li:nth-child(4) { border-top-color: var(--pie-biology); }
+.impact-stats li:nth-child(5) { border-top-color: var(--pie-other); }
+.impact-stats li:nth-child(6) { border-top-color: var(--pie-math); }
+.impact-stats li:nth-child(7) { border-top-color: var(--pie-chemistry); }
+.impact-stats li:nth-child(8) { border-top-color: var(--pie-social_science); }
 
 .impact-stats strong { display: block; font-size: 1.25rem; }
 .impact-stats span { color: var(--muted); font-size: 0.82rem; }
@@ -835,6 +881,11 @@ select { min-width: 11rem; }
   background: var(--bg-elev);
 }
 
+.citation-selected.is-selected {
+  border-color: var(--cite-select);
+  box-shadow: inset 3px 0 0 var(--cite-select);
+}
+
 .citation-selected-head {
   display: flex;
   align-items: center;
@@ -842,7 +893,10 @@ select { min-width: 11rem; }
   gap: 0.75rem;
 }
 
-.citation-selected .eyebrow { margin: 0; }
+.citation-selected .eyebrow {
+  margin: 0;
+  color: var(--cite-select);
+}
 
 .citation-selected-title {
   margin: 0;
@@ -905,17 +959,49 @@ select { min-width: 11rem; }
   border: 2px solid var(--muted);
   vertical-align: -0.1rem;
 }
-.swatch.seed { background: var(--flagged-bg); border-color: var(--flagged); }
-.swatch.preliminary { background: var(--flagged-bg); border-color: var(--flagged); border-style: dashed; }
-.swatch.consistent { background: var(--hue-teal-soft); border-color: var(--hue-teal); }
-.swatch.unchecked { background: var(--open-bg); }
-.swatch.external { background: var(--bg); }
-.swatch.meta { box-shadow: 0 0 0 2px var(--accent); }
+.swatch.seed { background: var(--cite-confirmed-fill); border-color: var(--cite-confirmed); }
+.swatch.preliminary { background: var(--cite-preliminary-fill); border-color: var(--cite-preliminary); border-style: dashed; }
+.swatch.consistent { background: var(--cite-consistent-fill); border-color: var(--cite-consistent); }
+.swatch.unchecked { background: var(--cite-unchecked-fill); border-color: var(--cite-unchecked); }
+.swatch.external { background: var(--cite-external-fill); border-color: var(--cite-external); }
+.swatch.meta { background: var(--bg); box-shadow: 0 0 0 2px var(--cite-meta); }
+.swatch.propagate {
+  width: 1.05rem;
+  height: 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(var(--cite-propagate), var(--cite-propagate)) center / 100% 2.4px no-repeat;
+  vertical-align: middle;
+}
 
 .chip-preliminary {
   background: var(--flagged-bg);
   color: var(--flagged);
   border: 1px dashed var(--flagged);
+}
+
+.citations-page .chip-consistent {
+  background: var(--cite-consistent-fill);
+  color: var(--cite-consistent-ink);
+}
+.citations-page .chip-flagged,
+.citations-page .chip-inconsistent {
+  background: var(--cite-confirmed-fill);
+  color: var(--cite-confirmed-ink);
+}
+.citations-page .chip-preliminary {
+  background: var(--cite-preliminary-fill);
+  color: var(--cite-preliminary-ink);
+  border: 1px dashed var(--cite-preliminary);
+}
+.citations-page .chip-progress {
+  background: var(--cite-meta-fill);
+  color: var(--cite-meta-ink);
+}
+.citations-page .chip-open,
+.citations-page .chip-na {
+  background: var(--cite-unchecked-fill);
+  color: var(--muted);
 }
 
 @media (max-width: 800px) {

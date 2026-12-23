@@ -825,20 +825,65 @@ select { min-width: 11rem; }
 
 .toggle-line { display: flex; gap: 0.45rem; align-items: center; }
 
-.citation-layout {
+.citation-selected {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(16rem, 0.8fr);
-  gap: 1rem;
+  gap: 0.35rem;
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
 }
 
-.citation-stage, .citation-detail {
+.citation-selected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.citation-selected .eyebrow { margin: 0; }
+
+.citation-selected-title {
+  margin: 0;
+  max-width: none;
+  font-size: 1.15rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.citation-selected p { margin: 0; }
+
+.citation-selected-clear {
+  flex: none;
+  padding: 0.28rem 0.65rem;
+  font-size: 0.88rem;
+}
+
+.citation-selected-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.15rem;
+}
+
+.citation-selected-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.2rem;
+}
+
+.citation-stage {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elev);
   padding: 0.8rem;
 }
 
-#citation-web { width: 100%; display: block; }
+#citation-web { width: 100%; display: block; touch-action: manipulation; }
+#citation-web:focus-visible { outline-offset: 4px; }
 
 .citation-legend {
   display: flex;
@@ -873,11 +918,14 @@ select { min-width: 11rem; }
   border: 1px dashed var(--flagged);
 }
 
-.citation-detail h2 { font-size: 1.15rem; max-width: none; }
-
 @media (max-width: 800px) {
-  .impact-strip, .citation-layout { grid-template-columns: 1fr; }
+  .impact-strip { grid-template-columns: 1fr; }
   .impact-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .citation-selected {
+    padding: 0.75rem 0.8rem 0.85rem;
+  }
+  .citation-selected-title { font-size: 1.05rem; }
+  .citation-selected-head { align-items: flex-start; }
   #citation-web { min-height: 280px; }
 }
 

@@ -63,6 +63,19 @@
   </ul>
 </section>
 
+<section class="citation-selected" id="citation-selected" aria-live="polite">
+  <div class="citation-selected-head">
+    <p class="eyebrow">Selected paper</p>
+    <button type="button" class="ghost citation-selected-clear" id="citation-selected-clear" hidden>Clear selection</button>
+  </div>
+  <h2 class="citation-selected-title" id="detail-title">Select a paper</h2>
+  <p id="detail-prompt" class="muted">Select a paper to view its title and details. Tap, click, or use the arrow keys on the citation web.</p>
+  <p id="detail-meta" class="muted" hidden></p>
+  <div id="detail-tags" class="citation-selected-tags" hidden></div>
+  <p id="detail-ids" class="mono" hidden></p>
+  <p id="detail-links" class="citation-selected-links" hidden></p>
+</section>
+
 <div class="citation-toolbar">
   <label class="toggle-line">
     <input type="checkbox" id="highlight-propagation" checked>
@@ -76,26 +89,16 @@
   {% endif %}
 </div>
 
-<div class="citation-layout">
-  <div class="citation-stage">
-    <canvas id="citation-web" width="960" height="640" role="img" aria-label="Citation web diagram"></canvas>
-    <ul class="citation-legend">
-      <li><span class="swatch seed"></span> Seed / confirmed inconsistent</li>
-      <li><span class="swatch preliminary"></span> Preliminary — unconfirmed</li>
-      <li><span class="swatch consistent"></span> Consistent</li>
-      <li><span class="swatch unchecked"></span> Unchecked in corpus</li>
-      <li><span class="swatch external"></span> External</li>
-      <li><span class="swatch meta"></span> Meta-analysis / systematic review</li>
-    </ul>
-  </div>
-  <aside class="citation-detail" id="citation-detail" aria-live="polite">
-    <p class="eyebrow">Selected paper</p>
-    <h2 id="detail-title">{{ graph.seed.title }}</h2>
-    <p id="detail-meta" class="muted"></p>
-    <p id="detail-status"></p>
-    <p id="detail-ids" class="mono"></p>
-    <p id="detail-links"></p>
-  </aside>
+<div class="citation-stage">
+  <canvas id="citation-web" width="960" height="640" tabindex="0" role="application" aria-label="Citation web diagram. Use arrow keys to move between papers, Enter or Space to select, and Escape to clear."></canvas>
+  <ul class="citation-legend">
+    <li><span class="swatch seed"></span> Seed / confirmed inconsistent</li>
+    <li><span class="swatch preliminary"></span> Preliminary — unconfirmed</li>
+    <li><span class="swatch consistent"></span> Consistent</li>
+    <li><span class="swatch unchecked"></span> Unchecked in corpus</li>
+    <li><span class="swatch external"></span> External</li>
+    <li><span class="swatch meta"></span> Meta-analysis / systematic review</li>
+  </ul>
 </div>
 <script type="application/json" id="citation-graph-data">{{ graph | tojson }}</script>
 <script src="/static/citations.js" defer></script>

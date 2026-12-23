@@ -7,12 +7,22 @@
   var ctx = canvas.getContext("2d");
   var highlightToggle = document.getElementById("highlight-propagation");
   var preliminaryToggle = document.getElementById("include-preliminary");
-  var selectedId = graph.seed ? graph.seed.id : null;
+  var selectedPanel = document.getElementById("citation-selected");
+  var titleEl = document.getElementById("detail-title");
+  var promptEl = document.getElementById("detail-prompt");
+  var metaEl = document.getElementById("detail-meta");
+  var tagsEl = document.getElementById("detail-tags");
+  var idsEl = document.getElementById("detail-ids");
+  var linksEl = document.getElementById("detail-links");
+  var clearBtn = document.getElementById("citation-selected-clear");
+  var selectedId = null;
   var hoverId = null;
+  var focusId = null;
   var nodes = [];
   var edges = graph.edges || [];
   var pulse = 0;
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var coarsePointer = window.matchMedia("(pointer: coarse)").matches;
 
   function theme() {
     var dark = document.documentElement.getAttribute("data-theme") === "dark";
@@ -140,14 +150,18 @@
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
-      if (node.id === selectedId || node.id === hoverId) {
-        ctx.fillStyle = colors.ink;
-        ctx.font = "12px Inter, sans-serif";
-        ctx.textAlign = "center";
-        var label = (node.title || "").slice(0, 34);
-        var labelY = item.y + item.r + 16;
-        if (labelY > height - 8) labelY = item.y - item.r - 8;
-        ctx.fillText(label, item.x, labelY);
+      if (node.id === selectedId) {
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, item.r + 5.5, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.accent;
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+      } else if (node.id === hoverId || node.id === focusId) {
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, item.r + 5, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.ink;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
       }
     });
   }
@@ -162,34 +176,91 @@
     return null;
   }
 
+  function chipClass(status) {
+    if (status === "confirmed_inconsistent") return "chip chip-flagged";
+    if (status === "preliminary_inconsistent") return "chip chip-preliminary";
+    if (status === "consistent") return "chip chip-consistent";
+    return "chip chip-open";
+  }
+
+  function setHidden(el, hidden) {
+    if (!el) return;
+    el.hidden = hidden;
+  }
+
+  function addChip(text, className) {
+    var chip = document.createElement("span");
+    chip.className = className;
+    chip.textContent = text;
+    tagsEl.appendChild(chip);
+  }
+
+  function addLink(href, label) {
+    if (linksEl.childNodes.length) linksEl.appendChild(document.createTextNode(" · "));
+    var link = document.createElement("a");
+    link.href = href;
+    link.textContent = label;
+    linksEl.appendChild(link);
+  }
+
+  function pmcHref(pmcid) {
+    if (!pmcid) return "";
+    var id = String(pmcid).replace(/^PMC/i, "");
+    return "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC" + id + "/";
+  }
+
   function showDetail(node) {
     if (!node) return;
     selectedId = node.id;
-    document.getElementById("detail-title").textContent = node.title || "Untitled";
+    focusId = node.id;
+    titleEl.textContent = node.title || "Untitled";
+    setHidden(promptEl, true);
     var meta = [];
     if (node.authors && node.authors.length) meta.push(node.authors.slice(0, 4).join(", "));
     if (node.year) meta.push(String(node.year));
     if (node.venue) meta.push(node.venue);
-    document.getElementById("detail-meta").textContent = meta.join(" · ");
-    var status = node.status_label || node.status;
-    if (node.is_meta_analysis) status += " · Meta-analysis / systematic review";
-    status += " · hop " + node.hop;
-    if (node.cited_by_count) status += " · cited by " + node.cited_by_count;
-    document.getElementById("detail-status").textContent = status;
+    metaEl.textContent = meta.join(" · ");
+    setHidden(metaEl, !meta.length);
+    tagsEl.replaceChildren();
+    addChip(node.status_label || node.status || "Unchecked", chipClass(node.status));
+    if (node.is_meta_analysis) addChip("Meta-analysis / systematic review", "chip chip-progress");
+    else if (node.work_type) addChip(String(node.work_type).replace(/_/g, " "), "chip chip-open");
+    if (node.hop === 0 || node.seed) addChip("Seed", "chip chip-open");
+    else if (node.hop) addChip("Hop " + node.hop, "chip chip-open");
+    if (node.cited_by_count) addChip("Cited by " + node.cited_by_count, "chip chip-open");
+    setHidden(tagsEl, false);
     var ids = [];
     if (node.pmcid) ids.push(node.pmcid);
     if (node.doi) ids.push(node.doi);
-    document.getElementById("detail-ids").textContent = ids.join(" · ");
-    var links = [];
-    if (node.paper_href) links.push('<a href="' + node.paper_href + '">Public Paper record</a>');
-    if (node.citations_href) links.push('<a href="' + node.citations_href + '">Citation web</a>');
-    if (node.doi) links.push('<a href="https://doi.org/' + node.doi + '">doi.org</a>');
-    document.getElementById("detail-links").innerHTML = links.join(" · ");
+    idsEl.textContent = ids.join(" · ");
+    setHidden(idsEl, !ids.length);
+    linksEl.replaceChildren();
+    if (node.paper_href) addLink(node.paper_href, "Public Paper");
+    if (node.pmcid) addLink(pmcHref(node.pmcid), "PMC");
+    if (node.citations_href) addLink(node.citations_href, "Citation web");
+    if (node.doi) addLink("https://doi.org/" + node.doi, "doi.org");
+    setHidden(linksEl, !linksEl.childNodes.length);
+    if (clearBtn) clearBtn.hidden = false;
+    if (selectedPanel) selectedPanel.classList.add("is-selected");
     draw();
-    if (window.matchMedia("(max-width: 800px)").matches) {
-      var panel = document.getElementById("citation-detail");
-      if (panel && selectedId) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
+  }
+
+  function clearSelection() {
+    selectedId = null;
+    focusId = null;
+    titleEl.textContent = "Select a paper";
+    setHidden(promptEl, false);
+    metaEl.textContent = "";
+    setHidden(metaEl, true);
+    tagsEl.replaceChildren();
+    setHidden(tagsEl, true);
+    idsEl.textContent = "";
+    setHidden(idsEl, true);
+    linksEl.replaceChildren();
+    setHidden(linksEl, true);
+    if (clearBtn) clearBtn.hidden = true;
+    if (selectedPanel) selectedPanel.classList.remove("is-selected");
+    draw();
   }
 
   function pointer(event) {
@@ -197,26 +268,58 @@
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
+  function nodeIndex(id) {
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].node.id === id) return i;
+    }
+    return -1;
+  }
+
+  function moveFocus(step) {
+    if (!nodes.length) return;
+    var current = nodeIndex(focusId || selectedId);
+    var next = current < 0 ? (step > 0 ? 0 : nodes.length - 1) : (current + step + nodes.length) % nodes.length;
+    showDetail(nodes[next].node);
+  }
+
   canvas.addEventListener("mousemove", function (event) {
+    if (coarsePointer) return;
     var point = pointer(event);
     var node = hit(point.x, point.y);
     hoverId = node ? node.id : null;
     canvas.style.cursor = node ? "pointer" : "default";
-    if (node) showDetail(node);
-    else draw();
+    draw();
+  });
+  canvas.addEventListener("mouseleave", function () {
+    hoverId = null;
+    canvas.style.cursor = "default";
+    draw();
   });
   canvas.addEventListener("click", function (event) {
     var point = pointer(event);
     var node = hit(point.x, point.y);
     if (node) showDetail(node);
+    else clearSelection();
   });
-  canvas.addEventListener("touchstart", function (event) {
-    if (!event.touches.length) return;
-    var rect = canvas.getBoundingClientRect();
-    var node = hit(event.touches[0].clientX - rect.left, event.touches[0].clientY - rect.top);
-    if (node) showDetail(node);
-  }, { passive: true });
+  canvas.addEventListener("keydown", function (event) {
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveFocus(1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveFocus(-1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      var current = nodeIndex(focusId || selectedId);
+      if (current >= 0) showDetail(nodes[current].node);
+      else if (nodes.length) showDetail(nodes[0].node);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      clearSelection();
+    }
+  });
 
+  if (clearBtn) clearBtn.addEventListener("click", clearSelection);
   if (highlightToggle) highlightToggle.addEventListener("change", draw);
   if (preliminaryToggle) {
     preliminaryToggle.addEventListener("change", function () {
@@ -239,7 +342,6 @@
   }
 
   layout();
-  if (graph.seed) showDetail(graph.seed);
-  else draw();
+  clearSelection();
   if (!reduceMotion) window.requestAnimationFrame(tick);
 })();

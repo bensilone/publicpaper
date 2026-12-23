@@ -317,11 +317,70 @@ def test_public_graph_hides_preliminary_until_showcase_toggle(client):
     assert page.status_code == 200
     assert "Citation web" in page.text
     assert "Highlight propagation paths" in page.text
+    assert "Select a paper" in page.text
+    assert page.text.index('id="citation-selected"') < page.text.index('id="citation-web"')
     explorer = client.get("/citations")
     assert explorer.status_code == 200
     pmc = client.get("/citations/PMC100", params={"preliminary": "1"})
     assert pmc.status_code == 200
     assert "Preliminary" in pmc.text
+
+
+def test_citation_web_selected_paper_bar_sits_above_canvas(client):
+    add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.20 (N = 10).")])
+    session = client.app.state.Session()
+    try:
+        seed = session.scalar(select(Paper).where(Paper.doi == "10.9/seed"))
+        seed.pmcid = "PMC100"
+        session.commit()
+        expand_citation_web(
+            session,
+            FakeOpenAlex(),
+            contact="test@example.org",
+            doi="10.9/seed",
+            hops=2,
+            queue=False,
+            showcase=True,
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    page = client.get("/citations/PMC100")
+    assert page.status_code == 200
+    html = page.text
+    assert 'id="citation-selected"' in html
+    assert "Select a paper" in html
+    assert "Select a paper to view its title and details" in html
+    assert 'id="citation-selected-clear"' in html
+    assert "Clear selection" in html
+    assert html.index('id="citation-selected"') < html.index('id="citation-web"')
+    assert 'id="citation-detail"' not in html
+    assert "citation-layout" not in html
+    assert 'id="detail-title"' in html
+    assert "tabindex=\"0\"" in html
+    folded = html.casefold()
+    assert "fraud" not in folded
+    assert "prize" not in folded
+
+    js = client.get("/static/citations.js").text
+    assert "Select a paper" in js
+    assert "clearSelection" in js
+    assert "slice(0, 34)" not in js
+    assert "fillText" not in js
+    assert "Public Paper" in js
+    assert "ncbi.nlm.nih.gov/pmc/articles" in js
+    assert "showDetail(graph.seed)" not in js
+    assert "fraud" not in js.casefold()
+    assert "prize" not in js.casefold()
+
+    css = client.get("/static/style.css").text
+    assert ".citation-selected-title" in css
+    assert "overflow-wrap: anywhere" in css
+    assert ".citation-layout" not in css
+    assert ".citation-detail" not in css
+    selected_css = css.split(".citation-selected {", 1)[1].split("}", 1)[0]
+    assert "position: sticky" not in selected_css
 
 
 def test_admin_expand_requires_admin_and_assignment_stays_anonymous(client):

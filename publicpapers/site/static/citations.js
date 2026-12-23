@@ -20,27 +20,32 @@
   var focusId = null;
   var nodes = [];
   var edges = graph.edges || [];
-  var pulse = 0;
-  var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var coarsePointer = window.matchMedia("(pointer: coarse)").matches;
 
+  function cssVar(name, fallback) {
+    var value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+
   function theme() {
-    var dark = document.documentElement.getAttribute("data-theme") === "dark";
     return {
-      ink: dark ? "#e8eaed" : "#1c1c1c",
-      muted: dark ? "#9aa0a6" : "#5f6368",
-      line: dark ? "#3c4043" : "#e4e4e4",
-      bg: dark ? "#121212" : "#ffffff",
-      confirmed: dark ? "#e2b657" : "#7a4e00",
-      confirmedFill: dark ? "#3c3010" : "#fef7e0",
-      preliminary: dark ? "#e2b657" : "#7a4e00",
-      consistent: dark ? "#5eead4" : "#0f766e",
-      consistentFill: dark ? "#132e2a" : "#e6f4f1",
-      unchecked: dark ? "#9aa0a6" : "#5f6368",
-      uncheckedFill: dark ? "#2a2a2a" : "#f1f3f4",
-      external: dark ? "#5f6368" : "#8a8d92",
-      accent: dark ? "#8ab4f8" : "#0b57d0",
-      propagate: dark ? "#f0c36a" : "#9a3412",
+      ink: cssVar("--ink", "#1c1c1c"),
+      muted: cssVar("--muted", "#5f6368"),
+      line: cssVar("--line", "#e4e4e4"),
+      bg: cssVar("--bg", "#ffffff"),
+      confirmed: cssVar("--cite-confirmed", "#e76f51"),
+      confirmedFill: cssVar("--cite-confirmed-fill", "#fde8e2"),
+      preliminary: cssVar("--cite-preliminary", "#f4a261"),
+      preliminaryFill: cssVar("--cite-preliminary-fill", "#fdecd9"),
+      consistent: cssVar("--cite-consistent", "#52b788"),
+      consistentFill: cssVar("--cite-consistent-fill", "#ddf3e8"),
+      unchecked: cssVar("--cite-unchecked", "#94a3b8"),
+      uncheckedFill: cssVar("--cite-unchecked-fill", "#eef2f6"),
+      external: cssVar("--cite-external", "#6c8ebf"),
+      externalFill: cssVar("--cite-external-fill", "#e8eef6"),
+      accent: cssVar("--cite-select", "#4ea8de"),
+      meta: cssVar("--cite-meta", "#4ea8de"),
+      propagate: cssVar("--cite-propagate", "#e76f51"),
     };
   }
 
@@ -81,10 +86,10 @@
 
   function nodeColor(node, colors) {
     if (node.status === "confirmed_inconsistent") return { fill: colors.confirmedFill, stroke: colors.confirmed };
-    if (node.status === "preliminary_inconsistent") return { fill: colors.confirmedFill, stroke: colors.preliminary };
+    if (node.status === "preliminary_inconsistent") return { fill: colors.preliminaryFill, stroke: colors.preliminary };
     if (node.status === "consistent") return { fill: colors.consistentFill, stroke: colors.consistent };
     if (node.status === "unchecked") return { fill: colors.uncheckedFill, stroke: colors.unchecked };
-    return { fill: colors.bg, stroke: colors.external };
+    return { fill: colors.externalFill, stroke: colors.external };
   }
 
   function draw() {
@@ -113,15 +118,9 @@
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
       ctx.strokeStyle = propagating ? colors.propagate : colors.line;
-      ctx.lineWidth = propagating ? 2.6 : 1;
-      if (propagating && !reduceMotion) {
-        ctx.setLineDash([7, 5]);
-        ctx.lineDashOffset = -pulse;
-      } else {
-        ctx.setLineDash([]);
-      }
-      ctx.stroke();
+      ctx.lineWidth = propagating ? 2.4 : 1;
       ctx.setLineDash([]);
+      ctx.stroke();
     });
 
     nodes.forEach(function (item) {
@@ -129,7 +128,7 @@
       var paint = nodeColor(node, colors);
       if (compoundNodes[node.id] && highlight) {
         ctx.beginPath();
-        ctx.arc(item.x, item.y, item.r + 7 + (reduceMotion ? 0 : Math.sin(pulse / 8) * 1.4), 0, Math.PI * 2);
+        ctx.arc(item.x, item.y, item.r + 7, 0, Math.PI * 2);
         ctx.strokeStyle = colors.propagate;
         ctx.lineWidth = 2;
         ctx.stroke();
@@ -146,7 +145,7 @@
       if (node.is_meta_analysis) {
         ctx.beginPath();
         ctx.arc(item.x, item.y, item.r + 3.5, 0, Math.PI * 2);
-        ctx.strokeStyle = colors.accent;
+        ctx.strokeStyle = colors.meta;
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
@@ -335,13 +334,13 @@
     draw();
   });
 
-  function tick() {
-    pulse += 0.6;
-    if (!reduceMotion) draw();
-    window.requestAnimationFrame(tick);
+  if (window.MutationObserver) {
+    new MutationObserver(function () { draw(); }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
   }
 
   layout();
   clearSelection();
-  if (!reduceMotion) window.requestAnimationFrame(tick);
 })();

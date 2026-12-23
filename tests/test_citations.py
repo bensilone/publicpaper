@@ -7,13 +7,25 @@ from publicpapers.citations import (
     STATUS_CONSISTENT,
     STATUS_PRELIMINARY,
     STATUS_UNCHECKED,
+    choose_citation_priority_item,
+    citation_graph,
     expand_citation_web,
+    find_expansion,
     looks_like_meta_analysis,
     paper_status_map,
     propagation_chains,
     queue_citing_papers,
 )
-from publicpapers.models import CitationEdge, CitationQueue, CitationWork, Item, Lease, Paper, Submission
+from publicpapers.models import (
+    CitationEdge,
+    CitationQueue,
+    CitationWork,
+    CorpusPaper,
+    Item,
+    Lease,
+    Paper,
+    Submission,
+)
 from publicpapers.service import new_id, utcnow
 from tests.test_api import add_paper, auth, make_user
 
@@ -736,4 +748,387 @@ def test_postgres_corpus_match_avoids_seq_scan(client):
         openalex_plan = "\n".join(row[0] for row in conn.execute(text("EXPLAIN " + openalex_sql)))
     assert "Seq Scan on corpus_papers" not in openalex_plan, openalex_plan
     assert "ix_corpus_papers_openalex_id" in openalex_plan, openalex_plan
+
+
+def _opened_paper(session, *, doi, pmcid, texts):
+    paper = Paper(
+        id=new_id(),
+        pmcid=pmcid,
+        doi=doi,
+        title=f"Paper {doi}",
+        authors=["Ada Smith"],
+        year=2020,
+        field="biology",
+        source="pmc_oa",
+        public=True,
+        content_hash="sha256:test",
+        storage_key="",
+        byte_size=1,
+        created_at=utcnow(),
+    )
+    session.add(paper)
+    session.flush()
+    for position, (kind, text) in enumerate(texts):
+        session.add(
+            Item(
+                id=new_id(),
+                paper_id=paper.id,
+                kind=kind,
+                position=position,
+                text=text,
+                is_hidden_test=False,
+            )
+        )
+    session.flush()
+    return paper
+
+
+def test_citation_graph_resolves_materialized_corpus_paper(client):
+    """A citing paper opened after expand still shows checked status on the web."""
+    make_user(client, "cite-materialize")
+    add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.23 (N = 10).")])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "cite-materialize"))
+        seed = session.scalar(select(Paper).where(Paper.doi == "10.9/seed"))
+        seed.pmcid = "PMC100"
+        _confirm_flag(session, seed)
+        corpus = _corpus_row(pmcid="PMC200", doi="10.9/cite-a", title="Corpus citing paper")
+        session.add(corpus)
+        session.commit()
+        expand_citation_web(
+            session,
+            FakeOpenAlex(),
+            contact="test@example.org",
+            doi="10.9/seed",
+            hops=2,
+            queue=True,
+            showcase=True,
+        )
+        session.commit()
+        citing = session.scalar(select(CitationWork).where(CitationWork.doi == "10.9/cite-a"))
+        queued = session.scalar(select(CitationQueue).where(CitationQueue.work_id == citing.id))
+        assert citing is not None
+        assert citing.paper_id is None
+        assert citing.corpus_id == corpus.id
+        assert queued is not None and queued.paper_id is None
+
+        paper = _opened_paper(
+            session,
+            doi="10.9/cite-a",
+            pmcid="PMC200",
+            texts=[("statistic", "Mean 5.23 (N = 10).")],
+        )
+        corpus = session.get(CorpusPaper, corpus.id)
+        corpus.status = "parsed"
+        corpus.paper_id = paper.id
+        _live_flag(session, paper, person.id)
+        session.commit()
+
+        expansion = find_expansion(session, doi="10.9/seed")
+        graph = citation_graph(session, expansion, include_preliminary=True)
+        citing_node = next(node for node in graph["nodes"] if node["doi"] == "10.9/cite-a")
+        assert citing_node["paper_id"] == paper.id
+        assert citing_node["pmcid"] == "PMC200"
+        assert citing_node["status"] == STATUS_PRELIMINARY
+        assert citing_node["citations_href"] == f"/papers/{paper.id}/citations"
+        assert graph["summary"]["checked_count"] >= 2
+        assert graph["summary"]["propagation_chains"] >= 1
+        citing_id = citing.id
+        paper_id = paper.id
+        session.refresh(citing)
+        assert citing.paper_id is None
+    finally:
+        session.close()
+
+    shown = client.get("/api/citations", params={"doi": "10.9/seed", "preliminary": "1"})
+    assert shown.status_code == 200
+    body = shown.json()
+    node = next(item for item in body["nodes"] if item.get("doi") == "10.9/cite-a")
+    assert node["paper_id"] == paper_id
+    assert node["status"] == "preliminary_inconsistent"
+    session = client.app.state.Session()
+    try:
+        stored = session.get(CitationWork, citing_id)
+        assert stored is not None and stored.paper_id is None
+    finally:
+        session.close()
+
+
+def test_choose_citation_priority_syncs_paper_id_after_materialize(client, monkeypatch):
+    make_user(client, "cite-sync")
+    add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.20 (N = 10).")])
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "cite-sync"))
+        seed = session.scalar(select(Paper).where(Paper.doi == "10.9/seed"))
+        seed.pmcid = "PMC100"
+        corpus = _corpus_row(pmcid="PMC200", doi="10.9/cite-a")
+        session.add(corpus)
+        session.commit()
+        expand_citation_web(
+            session,
+            FakeOpenAlex(),
+            contact="test@example.org",
+            doi="10.9/seed",
+            hops=1,
+            queue=True,
+        )
+        session.commit()
+        corpus_id = corpus.id
+        citing = session.scalar(select(CitationWork).where(CitationWork.doi == "10.9/cite-a"))
+        assert citing.paper_id is None
+        citing_id = citing.id
+        contributor_id = person.id
+    finally:
+        session.close()
+
+    def fake_materialize(session, row, settings, fetch_timeout=5.0):
+        paper = _opened_paper(
+            session,
+            doi=row.doi,
+            pmcid=row.pmcid,
+            texts=[("statistic", "Citing paper mean 4.10 (N = 12).")],
+        )
+        row.status = "parsed"
+        row.paper_id = paper.id
+        row.updated_at = utcnow()
+        session.flush()
+        return paper
+
+    monkeypatch.setattr("publicpapers.corpus.materialize.materialize_row", fake_materialize)
+
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.get(Contributor, contributor_id)
+        item = choose_citation_priority_item(
+            session,
+            person,
+            client.app.state.settings,
+            utcnow(),
+        )
+        session.commit()
+        assert item is not None
+        queued = session.scalar(select(CitationQueue).where(CitationQueue.corpus_id == corpus_id))
+        work = session.get(CitationWork, citing_id)
+        corpus = session.get(CorpusPaper, corpus_id)
+        assert corpus.paper_id
+        assert queued.paper_id == corpus.paper_id
+        assert work.paper_id == corpus.paper_id
+        paper = session.get(Paper, corpus.paper_id)
+        _live_flag(session, paper, contributor_id)
+        session.commit()
+        expansion = find_expansion(session, doi="10.9/seed")
+        graph = citation_graph(session, expansion, include_preliminary=True)
+        node = next(entry for entry in graph["nodes"] if entry["doi"] == "10.9/cite-a")
+        assert node["paper_id"] == paper.id
+        assert node["status"] == STATUS_PRELIMINARY
+    finally:
+        session.close()
+
+
+def test_choose_citation_priority_skips_empty_materialized_papers(client, monkeypatch):
+    make_user(client, "cite-empty")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "cite-empty"))
+        now = utcnow()
+        works = []
+        corpora = []
+        for index in range(4):
+            corpus = _corpus_row(
+                pmcid=f"PMC90{index}",
+                doi=f"10.9/empty-{index}",
+                title=f"Queued citing {index}",
+            )
+            session.add(corpus)
+            session.flush()
+            work = CitationWork(
+                id=new_id(),
+                openalex_id=f"https://openalex.org/W90{index}",
+                doi=corpus.doi,
+                pmcid=corpus.pmcid,
+                title=corpus.title,
+                authors=[],
+                cited_by_count=1,
+                paper_id=None,
+                corpus_id=corpus.id,
+                updated_at=now,
+            )
+            session.add(work)
+            session.flush()
+            session.add(
+                CitationQueue(
+                    id=new_id(),
+                    seed_work_id=work.id,
+                    work_id=work.id,
+                    paper_id=None,
+                    corpus_id=corpus.id,
+                    hop=1,
+                    priority=100 - index,
+                    reason="confirmed",
+                    created_at=now,
+                )
+            )
+            works.append(work)
+            corpora.append(corpus)
+        session.commit()
+        contributor_id = person.id
+        corpus_ids = [row.id for row in corpora]
+        work_ids = [row.id for row in works]
+    finally:
+        session.close()
+
+    opened = {"count": 0}
+
+    def fake_materialize(session, row, settings, fetch_timeout=5.0):
+        opened["count"] += 1
+        texts = []
+        if row.doi == "10.9/empty-3":
+            texts = [("statistic", "Later citing mean 4.10 (N = 12).")]
+        paper = _opened_paper(session, doi=row.doi, pmcid=row.pmcid, texts=texts)
+        row.status = "parsed"
+        row.paper_id = paper.id
+        row.updated_at = utcnow()
+        session.flush()
+        return paper
+
+    monkeypatch.setattr("publicpapers.corpus.materialize.materialize_row", fake_materialize)
+
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.get(Contributor, contributor_id)
+        first = choose_citation_priority_item(
+            session, person, client.app.state.settings, utcnow()
+        )
+        session.commit()
+        assert first is None
+        assert opened["count"] == 3
+        for corpus_id, work_id in zip(corpus_ids[:3], work_ids[:3]):
+            corpus = session.get(CorpusPaper, corpus_id)
+            work = session.get(CitationWork, work_id)
+            queued = session.scalar(select(CitationQueue).where(CitationQueue.work_id == work_id))
+            assert corpus.paper_id
+            assert work.paper_id == corpus.paper_id
+            assert queued.paper_id == corpus.paper_id
+        second = choose_citation_priority_item(
+            session, person, client.app.state.settings, utcnow()
+        )
+        session.commit()
+        assert second is not None
+        last = session.get(CorpusPaper, corpus_ids[3])
+        assert last.paper_id
+        assert second.paper_id == last.paper_id
+        work = session.get(CitationWork, work_ids[3])
+        assert work.paper_id == last.paper_id
+    finally:
+        session.close()
+
+
+def test_choose_citation_priority_retries_indexed_fetch_miss(client, monkeypatch):
+    make_user(client, "cite-fetch-miss")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "cite-fetch-miss"))
+        now = utcnow()
+        corpus_ids = []
+        for index in range(4):
+            corpus = _corpus_row(
+                pmcid=f"PMC80{index}",
+                doi=f"10.9/miss-{index}",
+                title=f"Fetch miss {index}",
+            )
+            session.add(corpus)
+            session.flush()
+            work = CitationWork(
+                id=new_id(),
+                openalex_id=f"https://openalex.org/W80{index}",
+                doi=corpus.doi,
+                pmcid=corpus.pmcid,
+                title=corpus.title,
+                authors=[],
+                cited_by_count=1,
+                corpus_id=corpus.id,
+                updated_at=now,
+            )
+            session.add(work)
+            session.flush()
+            session.add(
+                CitationQueue(
+                    id=new_id(),
+                    seed_work_id=work.id,
+                    work_id=work.id,
+                    corpus_id=corpus.id,
+                    hop=1,
+                    priority=100 - index,
+                    reason="confirmed",
+                    created_at=now,
+                )
+            )
+            corpus_ids.append(corpus.id)
+        session.commit()
+        contributor_id = person.id
+    finally:
+        session.close()
+
+    attempts = []
+
+    def fake_materialize(session, row, settings, fetch_timeout=5.0):
+        attempts.append(row.doi)
+        if row.doi != "10.9/miss-3":
+            return None
+        paper = _opened_paper(
+            session,
+            doi=row.doi,
+            pmcid=row.pmcid,
+            texts=[("statistic", "Recovered citing mean 4.10 (N = 12).")],
+        )
+        row.status = "parsed"
+        row.paper_id = paper.id
+        session.flush()
+        return paper
+
+    monkeypatch.setattr("publicpapers.corpus.materialize.materialize_row", fake_materialize)
+
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.get(Contributor, contributor_id)
+        item = choose_citation_priority_item(
+            session, person, client.app.state.settings, utcnow()
+        )
+        session.commit()
+        # Fetch misses leave corpus.status == "indexed". The probe still stops
+        # after three materialize attempts, so a later queued row waits.
+        assert item is None
+        assert attempts == ["10.9/miss-0", "10.9/miss-1", "10.9/miss-2"]
+        for corpus_id in corpus_ids[:3]:
+            corpus = session.get(CorpusPaper, corpus_id)
+            assert corpus.status == "indexed"
+            assert corpus.paper_id is None
+            assert corpus.error == "fetch_miss"
+        later = choose_citation_priority_item(
+            session, person, client.app.state.settings, utcnow()
+        )
+        session.commit()
+        assert later is not None
+        recovered = session.get(CorpusPaper, corpus_ids[3])
+        assert recovered.paper_id
+        assert later.paper_id == recovered.paper_id
+        assert attempts[-1] == "10.9/miss-3"
+    finally:
+        session.close()
 

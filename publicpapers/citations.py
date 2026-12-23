@@ -696,9 +696,49 @@ def paper_status_map(
     return status
 
 
-def _node_status(work: CitationWork, statuses: dict[str, str]) -> str:
-    if work.paper_id:
-        return statuses.get(work.paper_id, STATUS_UNCHECKED)
+def _corpus_links_for_works(
+    session: Session, works: list[CitationWork]
+) -> dict[str, tuple[str | None, str | None]]:
+    """Primary-key lookup of materialized corpus rows. Read-only."""
+    missing_corpus_ids = _unique(
+        [
+            work.corpus_id
+            for work in works
+            if work.corpus_id and (work.paper_id is None or not work.pmcid)
+        ]
+    )
+    if not missing_corpus_ids:
+        return {}
+    links: dict[str, tuple[str | None, str | None]] = {}
+    for corpus_id, paper_id, pmcid in session.execute(
+        select(CorpusPaper.id, CorpusPaper.paper_id, CorpusPaper.pmcid).where(
+            CorpusPaper.id.in_(missing_corpus_ids),
+            CorpusPaper.paper_id.is_not(None),
+        )
+    ):
+        links[corpus_id] = (paper_id, pmcid)
+    return links
+
+
+def _resolved_work_ids(
+    work: CitationWork, links: dict[str, tuple[str | None, str | None]]
+) -> tuple[str | None, str | None]:
+    paper_id = work.paper_id
+    pmcid = work.pmcid
+    if work.corpus_id and (paper_id is None or not pmcid):
+        linked = links.get(work.corpus_id)
+        if linked is not None:
+            paper_id = paper_id or linked[0]
+            pmcid = pmcid or linked[1]
+    return paper_id, pmcid
+
+
+def _node_status(
+    work: CitationWork, statuses: dict[str, str], *, paper_id: str | None = None
+) -> str:
+    resolved = paper_id or work.paper_id
+    if resolved:
+        return statuses.get(resolved, STATUS_UNCHECKED)
     if work.corpus_id:
         return STATUS_UNCHECKED
     return STATUS_EXTERNAL
@@ -795,22 +835,32 @@ def propagation_chains(
     }
 
 
-def _work_public(work: CitationWork, *, hop: int, status: str, seed: bool) -> dict:
+def _work_public(
+    work: CitationWork,
+    *,
+    hop: int,
+    status: str,
+    seed: bool,
+    paper_id: str | None = None,
+    pmcid: str | None = None,
+) -> dict:
+    resolved_paper_id = paper_id or work.paper_id
+    resolved_pmcid = pmcid or work.pmcid
     paper_href = None
     citations_href = None
     if work.doi:
         paper_href = f"/lookup?doi={work.doi}"
-    if work.paper_id:
-        citations_href = f"/papers/{work.paper_id}/citations"
-    elif work.pmcid:
-        citations_href = f"/citations/{work.pmcid}"
+    if resolved_paper_id:
+        citations_href = f"/papers/{resolved_paper_id}/citations"
+    elif resolved_pmcid:
+        citations_href = f"/citations/{resolved_pmcid}"
     elif work.doi:
         citations_href = f"/citations?doi={work.doi}"
     return {
         "id": work.id,
         "openalex_id": work.openalex_id,
         "doi": work.doi,
-        "pmcid": work.pmcid,
+        "pmcid": resolved_pmcid,
         "title": work.title,
         "authors": list(work.authors or []),
         "year": work.year,
@@ -818,9 +868,9 @@ def _work_public(work: CitationWork, *, hop: int, status: str, seed: bool) -> di
         "cited_by_count": work.cited_by_count,
         "work_type": work.work_type,
         "is_meta_analysis": bool(work.is_meta_analysis),
-        "paper_id": work.paper_id,
+        "paper_id": resolved_paper_id,
         "corpus_id": work.corpus_id,
-        "in_corpus": bool(work.paper_id or work.corpus_id),
+        "in_corpus": bool(resolved_paper_id or work.corpus_id),
         "hop": hop,
         "seed": seed,
         "status": status,
@@ -927,7 +977,11 @@ def citation_graph(
         work.id: work
         for work in session.scalars(select(CitationWork).where(CitationWork.id.in_(work_ids)))
     }
-    paper_ids = [work.paper_id for work in works.values() if work.paper_id]
+    corpus_links = _corpus_links_for_works(session, list(works.values()))
+    resolved_ids = {
+        work.id: _resolved_work_ids(work, corpus_links) for work in works.values()
+    }
+    paper_ids = _unique([paper_id for paper_id, _pmcid in resolved_ids.values()])
     statuses = paper_status_map(session, paper_ids, include_preliminary=include_preliminary)
     hop_of = {seed.id: 0}
     for work_id in hop1_ids:
@@ -939,12 +993,15 @@ def citation_graph(
         work = works.get(work_id)
         if work is None:
             continue
+        paper_id, pmcid = resolved_ids.get(work_id, (work.paper_id, work.pmcid))
         nodes.append(
             _work_public(
                 work,
                 hop=hop,
-                status=_node_status(work, statuses),
+                status=_node_status(work, statuses, paper_id=paper_id),
                 seed=work_id == seed.id,
+                paper_id=paper_id,
+                pmcid=pmcid,
             )
         )
     edges = []
@@ -1019,24 +1076,32 @@ def list_expansions(session: Session, *, limit: int = 20) -> list[dict]:
             select(CitationExpansion).order_by(CitationExpansion.expanded_at.desc()).limit(limit)
         )
     )
+    seeds = [
+        seed
+        for seed in (session.get(CitationWork, row.seed_work_id) for row in rows)
+        if seed is not None
+    ]
+    corpus_links = _corpus_links_for_works(session, seeds)
+    seed_by_id = {seed.id: seed for seed in seeds}
     out = []
     for row in rows:
-        seed = session.get(CitationWork, row.seed_work_id)
+        seed = seed_by_id.get(row.seed_work_id)
         if seed is None:
             continue
+        paper_id, pmcid = _resolved_work_ids(seed, corpus_links)
         href = "/citations"
-        if seed.paper_id:
-            href = f"/papers/{seed.paper_id}/citations"
-        elif seed.pmcid:
-            href = f"/citations/{seed.pmcid}"
+        if paper_id:
+            href = f"/papers/{paper_id}/citations"
+        elif pmcid:
+            href = f"/citations/{pmcid}"
         elif seed.doi:
             href = f"/citations?doi={seed.doi}"
         out.append(
             {
                 "title": seed.title,
                 "doi": seed.doi,
-                "pmcid": seed.pmcid,
-                "paper_id": seed.paper_id,
+                "pmcid": pmcid,
+                "paper_id": paper_id,
                 "year": seed.year,
                 "hop1_count": row.hop1_count,
                 "hop2_count": row.hop2_count,
@@ -1276,10 +1341,15 @@ def expand_citation_web(
 
 
 def _seed_confirmed_inconsistent(session: Session, seed: CitationWork) -> bool:
-    if not seed.paper_id:
+    paper_id = seed.paper_id
+    if paper_id is None and seed.corpus_id:
+        corpus = session.get(CorpusPaper, seed.corpus_id)
+        if corpus is not None:
+            paper_id = corpus.paper_id
+    if not paper_id:
         return False
-    statuses = paper_status_map(session, [seed.paper_id], include_preliminary=False)
-    return statuses.get(seed.paper_id) == STATUS_CONFIRMED_INCONSISTENT
+    statuses = paper_status_map(session, [paper_id], include_preliminary=False)
+    return statuses.get(paper_id) == STATUS_CONFIRMED_INCONSISTENT
 
 
 def confirmed_inconsistent_paper_ids(session: Session, *, limit: int = 20) -> list[str]:
@@ -1342,6 +1412,33 @@ def expand_confirmed_seeds(
     return {"expanded": expanded, "queued": queued, "errors": errors, "candidates": len(paper_ids)}
 
 
+def _sync_citation_paper_id(
+    session: Session,
+    paper_id: str,
+    *,
+    corpus_id: str | None = None,
+    work_id: str | None = None,
+) -> None:
+    """Copy a materialized paper id onto matching queue rows and works."""
+    if not paper_id:
+        return
+    if corpus_id:
+        for queued in session.scalars(select(CitationQueue).where(CitationQueue.corpus_id == corpus_id)):
+            if queued.paper_id is None:
+                queued.paper_id = paper_id
+        for work in session.scalars(select(CitationWork).where(CitationWork.corpus_id == corpus_id)):
+            if work.paper_id is None:
+                work.paper_id = paper_id
+    if work_id:
+        work = session.get(CitationWork, work_id)
+        if work is not None and work.paper_id is None:
+            work.paper_id = paper_id
+        for queued in session.scalars(select(CitationQueue).where(CitationQueue.work_id == work_id)):
+            if queued.paper_id is None:
+                queued.paper_id = paper_id
+    session.flush()
+
+
 def choose_citation_priority_item(session: Session, contributor, settings, now) -> Any:
     """Prefer an open item on a queued citing paper. The bot still cannot name it."""
     from publicpapers.service import (
@@ -1359,17 +1456,34 @@ def choose_citation_priority_item(session: Session, contributor, settings, now) 
     paper_ids: list[str] = []
     seen: set[str] = set()
     corpus_ids: list[str] = []
+    retry_corpus_ids: list[str] = []
+    seen_corpus: set[str] = set()
     for row in rows:
         paper_id = row.paper_id
         if paper_id is None and row.corpus_id:
             corpus = session.get(CorpusPaper, row.corpus_id)
             if corpus is not None:
                 paper_id = corpus.paper_id
-                if paper_id is None and corpus.status == "indexed":
-                    corpus_ids.append(corpus.id)
+                if paper_id:
+                    row.paper_id = paper_id
+                    _sync_citation_paper_id(
+                        session,
+                        paper_id,
+                        corpus_id=row.corpus_id,
+                        work_id=row.work_id,
+                    )
+                elif corpus.status == "indexed" and corpus.id not in seen_corpus:
+                    seen_corpus.add(corpus.id)
+                    # A previous fetch miss stays indexed. Probe untouched rows
+                    # first so three failing XML loads cannot pin the queue.
+                    if corpus.error:
+                        retry_corpus_ids.append(corpus.id)
+                    else:
+                        corpus_ids.append(corpus.id)
         if paper_id and paper_id not in seen:
             seen.add(paper_id)
             paper_ids.append(paper_id)
+    corpus_ids.extend(retry_corpus_ids)
     papers = []
     if paper_ids:
         papers = list(
@@ -1393,13 +1507,39 @@ def choose_citation_priority_item(session: Session, contributor, settings, now) 
         return None
     from publicpapers.corpus.materialize import materialize_row
 
-    for corpus_id in corpus_ids[:3]:
+    # materialize_row leaves a fetch miss as status "indexed" and a parse miss
+    # as "error". A parsed paper with no assignable items keeps paper_id set,
+    # so the next probe skips it and later queued corpus rows can open.
+    attempts = 0
+    for corpus_id in corpus_ids:
+        if attempts >= 3:
+            break
         corpus = session.get(CorpusPaper, corpus_id)
-        if corpus is None or corpus.status != "indexed":
+        if corpus is None:
             continue
+        if corpus.paper_id:
+            _sync_citation_paper_id(session, corpus.paper_id, corpus_id=corpus.id)
+            paper = session.get(Paper, corpus.paper_id)
+            if paper is None or not _paper_matches_preferences(paper, contributor, settings):
+                continue
+            item = _choose_item_on_paper(session, paper, contributor, settings, now)
+            if item is not None:
+                return item
+            continue
+        if corpus.status != "indexed":
+            continue
+        attempts += 1
         paper = materialize_row(session, corpus, settings, fetch_timeout=5.0)
         if paper is None:
+            session.refresh(corpus)
+            # XML fetch misses leave status "indexed" and error unset. Record
+            # the miss so the next probe can open later queued corpus rows.
+            if corpus.status == "indexed" and not corpus.paper_id and not corpus.error:
+                corpus.error = "fetch_miss"
+                corpus.updated_at = now
+                session.flush()
             continue
+        _sync_citation_paper_id(session, paper.id, corpus_id=corpus.id)
         if not _paper_matches_preferences(paper, contributor, settings):
             continue
         item = _choose_item_on_paper(session, paper, contributor, settings, now)

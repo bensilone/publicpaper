@@ -884,6 +884,9 @@ def _choose_item_on_paper(
 
 _FRONTIER_ITEM_CAP = 500
 _BACKLOG_CORPUS_OPEN_RATE = 0.05
+_COHORT_SIZE_DEFAULT = 100
+_COHORT_SIZE_MAX = 500
+_IN_CHUNK = 400
 
 
 def _clamped_rate(value: float) -> float:
@@ -891,11 +894,12 @@ def _clamped_rate(value: float) -> float:
 
 
 def _frontier_size(settings: Settings) -> int:
-    return max(1, min(200, int(settings.active_frontier_size or 75)))
+    return max(1, min(_COHORT_SIZE_MAX, int(settings.active_frontier_size or _COHORT_SIZE_DEFAULT)))
 
 
-def _frontier_probe_limit(settings: Settings) -> int:
-    return min(512, max(128, _frontier_size(settings) * 4))
+def _id_chunks(values: list[str], size: int = _IN_CHUNK):
+    for index in range(0, len(values), size):
+        yield values[index : index + size]
 
 
 def _unconfirmed_backlog_exists(session: Session) -> bool:
@@ -938,78 +942,66 @@ def _paper_matches_preferences(
     return True
 
 
-def _recent_touched_paper_ids(session: Session, settings: Settings) -> list[str]:
-    """Paper ids from a bounded window of recent live submissions."""
-    limit = _frontier_probe_limit(settings)
-    item_ids = list(
-        session.scalars(
-            select(Submission.item_id)
-            .where(Submission.voided_at.is_(None))
-            .order_by(Submission.touched_at.desc().nulls_last(), Submission.created_at.desc())
-            .limit(limit)
-        )
-    )
-    if not item_ids:
-        return []
-    paper_ids: list[str] = []
-    seen: set[str] = set()
-    for paper_id in session.scalars(
-        select(Item.paper_id)
-        .where(
-            Item.id.in_(item_ids),
-            Item.is_hidden_test.is_(False),
-        )
-        .limit(limit)
-    ):
-        if paper_id in seen:
-            continue
-        seen.add(paper_id)
-        paper_ids.append(paper_id)
-    return paper_ids
+def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int]]:
+    """Confirmed share, live touches, confirmed count, and open count.
 
-
-def _frontier_progress(
-    session: Session,
-    paper_ids: list[str],
-) -> dict[str, tuple[float, int, int]]:
-    """Confirmed share, live touches, and confirmed count for a bounded paper set."""
-    if not paper_ids:
-        return {}
+    Both aggregates join the opened `papers` table. They do not read
+    `corpus_papers`. Hidden tests and retired items stay out of the counts.
+    """
     item_rows = session.execute(
         select(
             Item.paper_id,
             func.count(),
             func.sum(case((Item.confirmed_at.is_not(None), 1), else_=0)),
         )
+        .join(Paper, Paper.id == Item.paper_id)
         .where(
-            Item.paper_id.in_(paper_ids),
+            Paper.public.is_(True),
+            Paper.confirmed_at.is_(None),
+            Paper.source != "calibration",
             Item.is_hidden_test.is_(False),
             Item.retired_at.is_(None),
         )
         .group_by(Item.paper_id)
-        .limit(len(paper_ids))
     ).all()
     touch_rows = session.execute(
         select(Item.paper_id, func.count())
         .join(Submission, Submission.item_id == Item.id)
+        .join(Paper, Paper.id == Item.paper_id)
         .where(
-            Item.paper_id.in_(paper_ids),
+            Paper.public.is_(True),
+            Paper.confirmed_at.is_(None),
+            Paper.source != "calibration",
             Item.is_hidden_test.is_(False),
             Submission.voided_at.is_(None),
         )
         .group_by(Item.paper_id)
-        .limit(len(paper_ids))
     ).all()
     touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
-    progress: dict[str, tuple[float, int, int]] = {}
+    progress: dict[str, tuple[float, int, int, int]] = {}
     for paper_id, total, confirmed in item_rows:
         total_n = int(total or 0)
         confirmed_n = int(confirmed or 0)
+        open_n = max(0, total_n - confirmed_n)
         share = (confirmed_n / total_n) if total_n else 0.0
-        progress[paper_id] = (share, touches.get(paper_id, 0), confirmed_n)
-    for paper_id in paper_ids:
-        progress.setdefault(paper_id, (0.0, touches.get(paper_id, 0), 0))
+        progress[paper_id] = (share, touches.get(paper_id, 0), confirmed_n, open_n)
     return progress
+
+
+def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """The server-selected working cohort of open, partially checked papers.
+
+    Rank by confirmed share, then live touches, then confirmed count. Keep
+    the top `active_frontier_size` papers that still have an open item.
+    """
+    progress = _open_paper_progress(session)
+    ranked = [
+        paper_id
+        for paper_id, (_share, touches, _confirmed, open_n) in progress.items()
+        if touches > 0 and open_n > 0
+    ]
+    ranked.sort(key=lambda paper_id: progress[paper_id][:3], reverse=True)
+    return ranked[: _frontier_size(settings)]
 
 
 def _active_frontier_papers(
@@ -1017,38 +1009,27 @@ def _active_frontier_papers(
     contributor: Contributor,
     settings: Settings,
 ) -> list[Paper]:
-    """Up to active_frontier_size unconfirmed papers that already have a submission.
-
-    Candidates come from a bounded recent-submission probe. Papers closer to
-    finishing rank first, then the kept set is shuffled so no contributor can
-    name the paper they will receive.
-    """
-    paper_ids = _recent_touched_paper_ids(session, settings)
+    """Cohort papers this account's field and recency preferences can still use."""
+    paper_ids = _active_cohort_paper_ids(session, settings)
     if not paper_ids:
         return []
-    papers = list(
-        session.scalars(
-            select(Paper)
-            .where(
-                Paper.id.in_(paper_ids),
-                Paper.public.is_(True),
-                Paper.confirmed_at.is_(None),
-                Paper.source != "calibration",
+    papers: list[Paper] = []
+    for chunk in _id_chunks(paper_ids):
+        papers.extend(
+            session.scalars(
+                select(Paper)
+                .where(
+                    Paper.id.in_(chunk),
+                    Paper.public.is_(True),
+                    Paper.confirmed_at.is_(None),
+                    Paper.source != "calibration",
+                )
+                .limit(len(chunk))
             )
-            .limit(len(paper_ids))
         )
-    )
     eligible = [paper for paper in papers if _paper_matches_preferences(paper, contributor, settings)]
-    if not eligible:
-        return []
-    progress = _frontier_progress(session, [paper.id for paper in eligible])
-    eligible.sort(
-        key=lambda paper: progress.get(paper.id, (0.0, 0, 0)),
-        reverse=True,
-    )
-    frontier = eligible[: _frontier_size(settings)]
-    random.shuffle(frontier)
-    return frontier
+    random.shuffle(eligible)
+    return eligible
 
 
 def _other_touch_counts(
@@ -1058,50 +1039,111 @@ def _other_touch_counts(
 ) -> dict[str, int]:
     if not item_ids:
         return {}
-    rows = session.execute(
-        select(Submission.item_id, func.count())
-        .where(
-            Submission.item_id.in_(item_ids),
-            Submission.voided_at.is_(None),
-            Submission.contributor_id != contributor_id,
-        )
-        .group_by(Submission.item_id)
-        .limit(len(item_ids))
-    ).all()
-    return {item_id: int(count or 0) for item_id, count in rows}
+    counts: dict[str, int] = {}
+    for chunk in _id_chunks(item_ids):
+        rows = session.execute(
+            select(Submission.item_id, func.count())
+            .where(
+                Submission.item_id.in_(chunk),
+                Submission.voided_at.is_(None),
+                Submission.contributor_id != contributor_id,
+            )
+            .group_by(Submission.item_id)
+            .limit(len(chunk))
+        ).all()
+        for item_id, count in rows:
+            counts[item_id] = int(count or 0)
+    return counts
 
 
-def _choose_item_on_frontier_paper(
+def _assignable_items(
     session: Session,
-    paper: Paper,
+    items: list[Item],
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> list[Item]:
+    """Filter a bounded item list without one query per row."""
+    if not items:
+        return []
+    item_ids = [item.id for item in items]
+    submitted: set[str] = set()
+    released: set[str] = set()
+    lease_counts: dict[str, int] = {}
+    for chunk in _id_chunks(item_ids):
+        submitted.update(
+            session.scalars(
+                select(Submission.item_id).where(
+                    Submission.contributor_id == contributor.id,
+                    Submission.item_id.in_(chunk),
+                )
+            )
+        )
+        released.update(
+            session.scalars(
+                select(Lease.item_id).where(
+                    Lease.contributor_id == contributor.id,
+                    Lease.item_id.in_(chunk),
+                    Lease.released_at.is_not(None),
+                    Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+                )
+            )
+        )
+        for item_id, count in session.execute(
+            select(Lease.item_id, func.count())
+            .where(
+                Lease.item_id.in_(chunk),
+                Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
+                Lease.expires_at > now,
+            )
+            .group_by(Lease.item_id)
+        ):
+            lease_counts[item_id] = int(count or 0)
+    blocked = suggester_blocked_item_ids(session, contributor.id)
+    voted = voted_check_item_ids(session, contributor.id)
+    assignable: list[Item] = []
+    for item in items:
+        if item.id in submitted or item.id in released or item.id in blocked:
+            continue
+        if item.kind == METADATA_CHECK_KIND and item.id in voted:
+            continue
+        if lease_counts.get(item.id, 0) >= settings.max_leases_per_item:
+            continue
+        assignable.append(item)
+    return assignable
+
+
+def _choose_frontier_item(
+    session: Session,
     contributor: Contributor,
     settings: Settings,
     now: datetime,
 ) -> Item | None:
-    """Prefer items with 1–2 touches from other accounts, then unchecked items."""
+    """Pick at random among eligible items in the active working cohort."""
     from publicpapers.discovery import DISCOVERY_KINDS
 
-    filters = [
-        *_eligible_filters(contributor, settings, now),
-        Item.paper_id == paper.id,
-        Item.kind.not_in(DISCOVERY_KINDS),
-        Item.kind != METADATA_CHECK_KIND,
-    ]
-    items = list(
-        session.scalars(
-            select(Item)
-            .join(Paper, Paper.id == Item.paper_id)
-            .where(*filters)
-            .limit(_FRONTIER_ITEM_CAP)
-        )
-    )
-    if not items:
+    papers = _active_frontier_papers(session, contributor, settings)
+    if not papers:
         return None
-    assignable = [
-        item
-        for item in items
-        if _item_is_assignable(session, item, contributor, settings, now)
-    ]
+    paper_ids = [paper.id for paper in papers]
+    items: list[Item] = []
+    for chunk in _id_chunks(paper_ids):
+        filters = [
+            *_eligible_filters(contributor, settings, now),
+            Item.paper_id.in_(chunk),
+            Item.kind.not_in(DISCOVERY_KINDS),
+            Item.kind != METADATA_CHECK_KIND,
+        ]
+        items.extend(
+            session.scalars(
+                select(Item)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(*filters)
+                .limit(_FRONTIER_ITEM_CAP * len(chunk))
+            )
+        )
+    assignable = _assignable_items(session, items, contributor, settings, now)
     if not assignable:
         return None
     counts = _other_touch_counts(session, [item.id for item in assignable], contributor.id)
@@ -1114,26 +1156,13 @@ def _choose_item_on_frontier_paper(
     return None
 
 
-def _choose_frontier_item(
-    session: Session,
-    contributor: Contributor,
-    settings: Settings,
-    now: datetime,
-) -> Item | None:
-    for paper in _active_frontier_papers(session, contributor, settings):
-        item = _choose_item_on_frontier_paper(session, paper, contributor, settings, now)
-        if item is not None:
-            return item
-    return None
-
-
 def _assign_public_item(
     session: Session,
     contributor: Contributor,
     settings: Settings,
     now: datetime,
 ) -> Item:
-    """Serve an open item, sometimes after parsing a new corpus paper.
+    """Serve an open item, or parse a corpus paper when none is eligible.
 
     The corpus probe is an index range on sample_key. Parsing happens only
     for the paper this assignment opens.
@@ -1149,12 +1178,9 @@ def _assign_public_item(
             if exc.code != "no_items":
                 raise
             pool_item = None
-    open_rate = _effective_corpus_open_rate(session, settings)
-    should_open = pool_item is None or (
-        pool_item.kind != METADATA_CHECK_KIND
-        and open_rate > 0
-        and random.random() < open_rate
-    )
+    # Open a corpus paper only when this account has no eligible open item.
+    # A remaining cohort or pool item stays ahead of a fresh parse.
+    should_open = pool_item is None
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
 

@@ -1,4 +1,4 @@
-"""Active-frontier assignment weighting and the lower corpus open rate."""
+"""Active working cohort assignment and the lower corpus open rate."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -7,11 +7,13 @@ from sqlalchemy import event, select, text
 from publicpapers.config import CLEAN_PASS_WEIGHT, FLAG_WEIGHT, Settings
 from publicpapers.db import init_db
 from publicpapers.discovery import AGREE_TO_QUEUE
-from publicpapers.models import Contributor, Item, Lease, Paper
+from publicpapers.models import Contributor, Item, Lease, Paper, Submission
 from publicpapers.scoring import touch_weight
 from publicpapers.service import (
+    _active_cohort_paper_ids,
     _choose_frontier_item,
     _effective_corpus_open_rate,
+    new_id,
     utcnow,
 )
 from tests.test_api import MEAN_OK, add_paper, auth, lease_and_submit, make_user
@@ -71,8 +73,8 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     monkeypatch.delenv("PUBLICPAPERS_TEST_ITEM_RATE", raising=False)
     settings = Settings()
     assert settings.corpus_open_rate == 0.05
-    assert settings.frontier_assignment_rate == 0.75
-    assert settings.active_frontier_size == 75
+    assert settings.frontier_assignment_rate == 1.0
+    assert settings.active_frontier_size == 100
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 5
     assert settings.test_item_rate == 0.1
@@ -113,7 +115,7 @@ def test_frontier_prefers_touched_papers_and_overlapping_items(client):
     settings = client.app.state.settings
     settings.corpus_open_rate = 0
     settings.frontier_assignment_rate = 1.0
-    settings.active_frontier_size = 75
+    settings.active_frontier_size = 100
     touched = add_paper(
         client,
         doi="10.9/frontier-touched",
@@ -289,7 +291,7 @@ def test_frontier_choice_is_random_across_papers(client):
     assert seen <= set(papers)
 
 
-def test_quarter_of_draws_stay_on_the_general_pool(client):
+def test_ordinary_draws_stay_on_the_cohort_until_the_rate_is_lowered(client):
     settings = client.app.state.settings
     settings.corpus_open_rate = 0
     touched = add_paper(
@@ -364,7 +366,7 @@ def test_empty_pool_still_opens_a_corpus_paper(client):
 
     settings = client.app.state.settings
     settings.corpus_open_rate = 0.05
-    settings.frontier_assignment_rate = 0.75
+    settings.frontier_assignment_rate = 1.0
     storage = corpus_storage(settings)
     storage.put_bytes("corpus/xml/PMC4242.xml", ARTICLE, "application/xml")
     now = utcnow()
@@ -438,15 +440,16 @@ def test_frontier_queries_stay_bounded(client):
     finally:
         event.remove(engine, "before_cursor_execute", before)
     assert drawn["id"] == item_id
-    frontier_sql = [
+    assert all("corpus_papers" not in statement.lower() for statement in seen)
+    cohort_sql = [
         statement
         for statement in seen
-        if "FROM submissions" in statement and "touched_at" in statement.lower()
+        if "FROM submissions" in statement or "FROM items" in statement
     ]
-    assert frontier_sql
-    assert all("LIMIT" in statement.upper() for statement in frontier_sql)
+    assert cohort_sql
+    assert any("GROUP BY" in statement.upper() for statement in cohort_sql)
     # SQLAlchemy may emit OFFSET 0 with LIMIT. A pool walk would use a large offset.
-    for statement in frontier_sql:
+    for statement in seen:
         upper = statement.upper()
         if "OFFSET" in upper:
             assert "OFFSET ?" in upper or "OFFSET 0" in upper
@@ -552,6 +555,284 @@ def test_frontier_indexes_build_concurrently_without_blocking_writers(client):
                 {"name": name},
             ).scalar()
             assert valid is True
+
+
+def _seed_touch(client, login: str, item_id: str) -> None:
+    session = client.app.state.Session()
+    try:
+        person = _contributor(session, login)
+        now = utcnow()
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=item_id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=30),
+            submitted_at=now,
+        )
+        session.add(lease)
+        session.flush()
+        session.add(
+            Submission(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=item_id,
+                lease_id=lease.id,
+                model="cohort-seed",
+                quote=MEAN_OK,
+                extraction={"check": "grim", "mean": "5.20", "n": 10},
+                bot_label="consistent",
+                server_label="consistent",
+                server_evidence={},
+                fingerprint=new_id(),
+                in_confirmed_result=False,
+                created_at=now,
+                touched_at=now,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _close_paper(client, item_id: str) -> None:
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, item_id)
+        paper = session.get(Paper, item.paper_id)
+        now = utcnow()
+        paper.confirmed_at = now
+        for row in session.scalars(select(Item).where(Item.paper_id == paper.id)):
+            row.confirmed_at = now
+        session.commit()
+    finally:
+        session.close()
+
+
+def _confirm_item(client, item_id: str) -> None:
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, item_id)
+        item.confirmed_at = utcnow()
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_cohort_size_reads_the_environment(monkeypatch):
+    monkeypatch.setenv("PUBLICPAPERS_ACTIVE_FRONTIER_SIZE", "140")
+    monkeypatch.setenv("PUBLICPAPERS_FRONTIER_ASSIGNMENT_RATE", "1.0")
+    settings = Settings()
+    assert settings.active_frontier_size == 140
+    assert settings.frontier_assignment_rate == 1.0
+
+
+def test_ordinary_draws_stay_inside_the_hundred_paper_cohort(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 100
+    make_user(client, "cohort-seed")
+    cohort_items: list[str] = []
+    for index in range(100):
+        items = add_paper(
+            client,
+            doi=f"10.9/cohort-keep-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Follow-up.")],
+        )
+        _seed_touch(client, "cohort-seed", items[0])
+        _confirm_item(client, items[0])
+        cohort_items.extend(items)
+    outside_items: list[str] = []
+    for index in range(8):
+        items = add_paper(
+            client,
+            doi=f"10.9/cohort-wait-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK)],
+        )
+        _seed_touch(client, "cohort-seed", items[0])
+        outside_items.extend(items)
+    make_user(client, "cohort-reader")
+    session = client.app.state.Session()
+    try:
+        cohort_ids = set(_active_cohort_paper_ids(session, settings))
+        assert len(cohort_ids) == 100
+        outside_papers = {_paper_id(client, item_id) for item_id in outside_items}
+        assert cohort_ids.isdisjoint(outside_papers)
+    finally:
+        session.close()
+    drawn = [_draw(client, "cohort-reader") for _ in range(20)]
+    drawn_ids = {item["id"] for item in drawn}
+    assert drawn_ids <= set(cohort_items)
+    assert drawn_ids.isdisjoint(set(outside_items))
+
+
+def test_cohort_choice_is_random_across_eligible_papers(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 100
+    make_user(client, "cohort-rand-seed")
+    papers = []
+    for index in range(6):
+        item_id = add_paper(
+            client,
+            doi=f"10.9/cohort-rand-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK)],
+        )[0]
+        _seed_touch(client, "cohort-rand-seed", item_id)
+        papers.append(item_id)
+    make_user(client, "cohort-rand-reader")
+    seen = {_draw(client, "cohort-rand-reader")["id"] for _ in range(24)}
+    assert len(seen) >= 2
+    assert seen <= set(papers)
+
+
+def test_exhausted_cohort_falls_back_instead_of_returning_no_items(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 1
+    cohort = add_paper(
+        client,
+        doi="10.9/cohort-exhausted",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    outside = add_paper(
+        client,
+        doi="10.9/cohort-fallback-open",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "exhaust-seed")
+    _seed_touch(client, "exhaust-seed", cohort)
+    make_user(client, "exhaust-reader")
+    first = _draw(client, "exhaust-reader")
+    assert first["id"] == cohort
+    _submit(client, "exhaust-reader", cohort)
+    nxt = _draw(client, "exhaust-reader")
+    assert nxt["id"] == outside
+
+
+def test_cohort_falls_back_when_field_or_kind_preferences_miss(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 1
+    bio = add_paper(
+        client,
+        doi="10.9/cohort-bio-only",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    math_ids = add_paper(
+        client,
+        doi="10.9/cohort-math-fallback",
+        field="math",
+        texts=[("statistic", MEAN_OK)],
+    )
+    ref_ids = add_paper(
+        client,
+        doi="10.9/cohort-ref-fallback",
+        field="biology",
+        texts=[("reference", "Jane Doe. Sleep study. 2014.")],
+    )
+    make_user(client, "pref-seed")
+    _seed_touch(client, "pref-seed", bio)
+    make_user(client, "math-cohort")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("math-cohort"),
+        json={"fields": ["math"], "recency": "any", "kinds": ["statistic"]},
+    )
+    drawn = _draw(client, "math-cohort")
+    assert drawn["id"] == math_ids[0]
+
+    make_user(client, "ref-cohort")
+    client.put(
+        "/api/me/preferences",
+        headers=auth("ref-cohort"),
+        json={"fields": ["biology"], "recency": "any", "kinds": ["reference"]},
+    )
+    refs = _draw(client, "ref-cohort")
+    assert refs["id"] == ref_ids[0]
+
+
+def test_leased_cohort_items_fall_back_for_this_account(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 1
+    settings.max_leases_per_item = 1
+    cohort = add_paper(
+        client,
+        doi="10.9/cohort-leased",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    outside = add_paper(
+        client,
+        doi="10.9/cohort-lease-fallback",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "lease-seed")
+    _seed_touch(client, "lease-seed", cohort)
+    make_user(client, "lease-holder")
+    held = client.post("/api/assignments", headers=auth("lease-holder"), json={})
+    assert held.status_code == 200, held.text
+    assert held.json()["item"]["id"] == cohort
+    make_user(client, "lease-waiter")
+    drawn = _draw(client, "lease-waiter")
+    assert drawn["id"] == outside
+
+
+def test_finished_cohort_paper_is_replaced_by_the_next_progressed_paper(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 2
+    make_user(client, "replenish-seed")
+    make_user(client, "replenish-seed-b")
+    papers = []
+    for index in range(3):
+        items = add_paper(
+            client,
+            doi=f"10.9/cohort-replenish-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Next.")],
+        )
+        _seed_touch(client, "replenish-seed", items[0])
+        papers.append(items)
+    _confirm_item(client, papers[0][0])
+    _seed_touch(client, "replenish-seed-b", papers[1][0])
+    session = client.app.state.Session()
+    try:
+        before = _active_cohort_paper_ids(session, settings)
+        assert _paper_id(client, papers[0][0]) in before
+        assert len(before) == 2
+        waiting = _paper_id(client, papers[2][0])
+        assert waiting not in before
+    finally:
+        session.close()
+    _close_paper(client, papers[0][0])
+    session = client.app.state.Session()
+    try:
+        after = _active_cohort_paper_ids(session, settings)
+        assert _paper_id(client, papers[0][0]) not in after
+        assert _paper_id(client, papers[1][0]) in after
+        assert _paper_id(client, papers[2][0]) in after
+        assert len(after) == 2
+    finally:
+        session.close()
+    make_user(client, "replenish-reader")
+    drawn = {_draw(client, "replenish-reader")["id"] for _ in range(12)}
+    assert drawn <= set(papers[1] + papers[2])
+    assert drawn.isdisjoint(set(papers[0]))
 
 
 def test_second_boot_does_not_rebuild_frontier_indexes(client):

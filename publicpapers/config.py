@@ -38,15 +38,17 @@ class Settings(BaseSettings):
     # Separate private bucket for the bulk corpus. Empty uses gcs_bucket, or
     # storage_dir/corpus when the backend is local.
     corpus_bucket: str = ""
-    # Share of assignments that open a not-yet-parsed corpus paper.
-    # Kept low while unconfirmed papers remain, so existing papers can finish.
-    # An empty eligible pool still opens a corpus paper immediately.
+    # Corpus papers open when this account has no eligible open item left.
+    # While open papers remain, ordinary draws stay on those papers first.
     corpus_open_rate: float = 0.05
-    # Share of public-pool draws that prefer already-touched unconfirmed papers.
-    # The rest stay a pure random draw across the open pool.
-    frontier_assignment_rate: float = 0.75
-    # Upper bound on the randomized set of in-progress papers used by that draw.
-    active_frontier_size: int = 75
+    # Share of ordinary confirmation draws that stay inside the active working
+    # cohort. 1.0 keeps those draws on the cohort whenever it still has an
+    # eligible item for this account. A miss falls back to the open pool.
+    frontier_assignment_rate: float = 1.0
+    # Active working cohort: open papers with the most progress. Ordinary
+    # checks concentrate here so papers can finish. Raise
+    # PUBLICPAPERS_ACTIVE_FRONTIER_SIZE later without a code change.
+    active_frontier_size: int = 100
     # Share of assignments that are discovery work. The rest stay confirmation.
     # Reproduction is preferred inside the discovery share.
     discovery_rate: float = 0.30

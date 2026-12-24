@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     # checks concentrate here so papers can finish. Raise
     # PUBLICPAPERS_ACTIVE_FRONTIER_SIZE later without a code change.
     active_frontier_size: int = 100
+    # A topic or citation-tier filter is used only when at least this many
+    # matching papers exist in the open pool and unopened corpus. A smaller
+    # bucket is widened so the draw cannot land on a targetable handful.
+    min_filter_pool_size: int = 200
     # Share of assignments that are discovery work. The rest stay confirmation.
     # Reproduction is preferred inside the discovery share.
     discovery_rate: float = 0.30

@@ -690,6 +690,11 @@ def _store_topic(row, work: dict) -> None:
     payload = topics_payload(work)
     if payload:
         row.topics_json = payload
+    if work.get("cited_by_count") is not None and getattr(row, "cited_by_count", None) is None:
+        try:
+            row.cited_by_count = int(work.get("cited_by_count") or 0)
+        except (TypeError, ValueError):
+            pass
 
 
 def _has_identifier(row, paper=None) -> bool:

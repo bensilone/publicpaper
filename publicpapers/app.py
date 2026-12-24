@@ -197,7 +197,10 @@ def _validation_message(path: str) -> str:
     if path == "/api/auth/device/token":
         return "Send JSON with device_code from POST /api/auth/device."
     if path == "/api/assignments":
-        return "An assignment body, when you send one, must be an empty JSON object."
+        return (
+            "An assignment body, when you send one, must be an empty JSON object. "
+            "Optional query values are topic and citation_tier."
+        )
     if path.endswith("/release"):
         return "Send JSON with an optional reason of skip or cannot_process."
     if path.endswith("/metadata-suggestions"):
@@ -506,6 +509,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/stats")
     def api_stats(session: Session = Depends(db_session)):
         return public_stats(session, cache_seconds=settings.stats_cache_seconds)
+
+    @app.get("/api/topics")
+    def api_topics():
+        from publicpapers.topics import topics_discovery_payload
+
+        return topics_discovery_payload()
 
     @app.get("/api/discovery/status")
     def api_discovery_status(session: Session = Depends(db_session)):
@@ -1334,6 +1343,8 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/api/assignments")
     async def api_assign(
         request: Request,
+        topic: str | None = None,
+        citation_tier: str | None = None,
         contributor=Depends(require_contributor),
         session: Session = Depends(db_session),
     ):
@@ -1349,7 +1360,25 @@ def create_app(settings: Settings) -> FastAPI:
                     "assignment_is_not_selectable",
                     "An assignment body must be an empty JSON object. Preferences choose the work.",
                 ) from exc
-        lease, item = assign_item(session, contributor, settings)
+        from publicpapers.assignment_filters import parse_assignment_filter
+
+        try:
+            assignment_filter = parse_assignment_filter(topic, citation_tier)
+        except ValueError as exc:
+            code = str(exc)
+            if code == "bad_citation_tier":
+                raise ApiError(
+                    422,
+                    "bad_citation_tier",
+                    "citation_tier must be any, cited, highly_cited, or landmark.",
+                ) from exc
+            raise ApiError(
+                422,
+                "bad_topic",
+                "topic must be a broad field or a sub-category from GET /api/topics.",
+            ) from exc
+        lease, item = assign_item(session, contributor, settings, assignment_filter)
+        assignment_filter = session.info.get("effective_assignment_filter") or assignment_filter
         paper = session.get(Paper, item.paper_id)
         if settings.lookup_notices and paper is not None:
             from publicpapers.notices import ensure_paper_notices
@@ -1364,7 +1393,11 @@ def create_app(settings: Settings) -> FastAPI:
         metadata = assignment_metadata(session, item)
         if metadata is not None:
             payload["metadata"] = metadata
-        return payload
+        response = JSONResponse(payload)
+        if assignment_filter.widened and assignment_filter.note:
+            response.headers["X-Assignment-Pool"] = "widened"
+            response.headers["X-Assignment-Pool-Note"] = assignment_filter.note
+        return response
 
     @app.post("/api/assignments/{lease_id}/release")
     async def api_release(

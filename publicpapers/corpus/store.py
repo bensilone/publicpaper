@@ -109,6 +109,7 @@ def accept_draft(
         topic_subfield_id=draft.topic_subfield_id,
         topic_field=draft.topic_field,
         topic_subfield=draft.topic_subfield,
+        cited_by_count=draft.cited_by_count,
         retracted=draft.retracted,
         abstract_text=cap_abstract(draft.abstract),
         enrichment_pending=bool(draft.enrichment_pending),
@@ -172,6 +173,9 @@ def merge_ids(session: Session, row: CorpusPaper, draft: CorpusDraft) -> None:
                 if incoming and not getattr(row, attr):
                     setattr(row, attr, incoming)
                     changed = True
+            if draft.cited_by_count is not None and row.cited_by_count is None:
+                row.cited_by_count = int(draft.cited_by_count)
+                changed = True
             if draft.retracted and not row.retracted:
                 row.retracted = True
                 row.status = "retracted"

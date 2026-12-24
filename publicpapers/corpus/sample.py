@@ -24,6 +24,7 @@ def sample_statement(
     band: str,
     probe: int,
     wrap: bool,
+    assignment_filter=None,
 ) -> Select:
     """One indexed probe.
 
@@ -38,6 +39,12 @@ def sample_statement(
     )
     if fields:
         statement = statement.where(CorpusPaper.field.in_(fields))
+    if assignment_filter is not None and getattr(assignment_filter, "active", False):
+        from publicpapers.assignment_filters import paper_filter_clauses
+
+        statement = statement.where(CorpusPaper.paper_id.is_(None))
+        for clause in paper_filter_clauses(CorpusPaper, assignment_filter):
+            statement = statement.where(clause)
     if band == "rich":
         statement = statement.where(CorpusPaper.rich == True)  # noqa: E712
     elif band == "checkable":
@@ -63,13 +70,21 @@ def sample_indexed(
     *,
     fields: list[str] | None,
     eras: list[str] | None,
+    assignment_filter=None,
 ) -> CorpusPaper | None:
     """Prefer papers with tables or statistics, then other checkable papers."""
     probe = secrets.randbelow(SAMPLE_SPACE - 1) + 1
     for band in ("rich", "checkable", "other"):
         for wrap in (False, True):
             row = session.scalars(
-                sample_statement(fields=fields, eras=eras, band=band, probe=probe, wrap=wrap)
+                sample_statement(
+                    fields=fields,
+                    eras=eras,
+                    band=band,
+                    probe=probe,
+                    wrap=wrap,
+                    assignment_filter=assignment_filter,
+                )
             ).first()
             if row is not None:
                 return row

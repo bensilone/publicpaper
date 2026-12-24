@@ -811,6 +811,34 @@ select { min-width: 11rem; }
 
 .page-intro h1 { max-width: 16ch; }
 
+.submissions-intro h1 { max-width: none; }
+
+.submission-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 1rem 0 0.4rem;
+}
+
+.submission-summary li { min-width: 0; }
+
+.submission-summary li span {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.submission-card .submission-title {
+  margin: 0;
+  max-width: none;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.submission-snippet { overflow-wrap: anywhere; }
+
+.submission-verdict { margin: 0.55rem 0 0.2rem; }
+
 .citations-intro h1 { max-width: 18ch; }
 
 .citations-intro p { max-width: 62ch; }
@@ -1328,6 +1356,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .chart-grid { grid-template-columns: 1fr; }
   .header-bar { position: relative; }
   h1 { max-width: none; }
+  .submission-card .paper-meta { flex-wrap: wrap; }
+  .submission-summary { grid-template-columns: 1fr; }
 }
 
 .prose { max-width: 42rem; }

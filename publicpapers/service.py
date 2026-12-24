@@ -46,6 +46,7 @@ from publicpapers.labels import (
     FLAG_LABELS,
     INCONSISTENT,
     NOT_APPLICABLE,
+    LABEL_DETAIL,
     label_list_for_kind,
     label_text,
     labels_for_kind,
@@ -3099,6 +3100,185 @@ def contributor_confirmed_papers(
         "total": total,
         "recorded_submissions": recorded_submission_count(session, contributor_id),
         "papers": papers,
+    }
+
+
+_OWN_SUBMISSION_STATUSES = frozenset({"pending", "confirmed"})
+_ITEM_KIND_CHECK_LABELS = {
+    "statistic": "Statistic check",
+    "table": "Table check",
+    "reference": "Reference check",
+    "code_consistency": "Code check",
+    "question_extraction": "Question check",
+    "discovery": "Discovery check",
+    "reproduction": "Reproduction check",
+    "metadata_check": "Metadata check",
+}
+_SNIPPET_LIMIT = 240
+
+
+def _plain_snippet(text: str) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= _SNIPPET_LIMIT:
+        return cleaned
+    return cleaned[: _SNIPPET_LIMIT - 1].rstrip() + "…"
+
+
+def _item_kind_check_label(kind: str) -> str:
+    return _ITEM_KIND_CHECK_LABELS.get(kind, "Check")
+
+
+def _pmc_article_url(pmcid: str | None) -> str | None:
+    token = (pmcid or "").strip()
+    if not token:
+        return None
+    if not token.upper().startswith("PMC"):
+        token = f"PMC{token}"
+    return f"https://www.ncbi.nlm.nih.gov/pmc/articles/{token}/"
+
+
+def _own_submission_bar(contributor_id: str):
+    """Public recorded work for one account. Hidden tests never enter this bar."""
+    return (
+        Submission.contributor_id == contributor_id,
+        Submission.voided_at.is_(None),
+        Item.is_hidden_test.is_(False),
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+    )
+
+
+def _consensus_status(item: Item) -> tuple[str, str]:
+    """Coarse status only. Vote counts and other accounts' labels stay off."""
+    if item.confirmed_at is None or not item.confirmed_label:
+        return "pending", "Pending — waiting on independent checks"
+    if item.confirmed_label in FLAG_LABELS:
+        return "confirmed_inconsistent", "Confirmed inconsistent"
+    return "confirmed_consistent", "Confirmed consistent"
+
+
+def contributor_own_submissions(
+    session: Session,
+    contributor_id: str,
+    *,
+    page: int = 1,
+    limit: int = 20,
+    status: str | None = None,
+) -> dict:
+    """This account's recorded submissions, newest first.
+
+    The query is keyed only by ``contributor_id``. Hidden tests, calibration
+    papers, non-public papers, and voided rows are omitted, and the payload
+    never names those exclusions. Consensus is a coarse pending or confirmed
+    label. Other accounts' verdicts, supporter counts, and weights are not
+    included.
+    """
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    wanted = (status or "").strip().lower()
+    if wanted and wanted not in _OWN_SUBMISSION_STATUSES:
+        raise ApiError(422, "bad_status", "status is pending, confirmed, or omitted.")
+    bar = _own_submission_bar(contributor_id)
+    counted = (
+        select(
+            func.count().label("total"),
+            func.coalesce(
+                func.sum(case((Item.confirmed_at.is_(None), 1), else_=0)),
+                0,
+            ).label("pending"),
+            func.coalesce(
+                func.sum(case((Item.confirmed_at.is_not(None), 1), else_=0)),
+                0,
+            ).label("confirmed"),
+        )
+        .select_from(Submission)
+        .join(Item, Item.id == Submission.item_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*bar)
+    )
+    totals = session.execute(counted).one()
+    summary_total = int(totals.total or 0)
+    pending_count = int(totals.pending or 0)
+    confirmed_count = int(totals.confirmed or 0)
+    filters = list(bar)
+    if wanted == "pending":
+        filters.append(Item.confirmed_at.is_(None))
+    elif wanted == "confirmed":
+        filters.append(Item.confirmed_at.is_not(None))
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*filters)
+        )
+        or 0
+    )
+    rows = session.execute(
+        select(Submission, Item, Paper)
+        .join(Item, Item.id == Submission.item_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*filters)
+        .order_by(Submission.created_at.desc(), Submission.id.desc())
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    paper_ids = [paper.id for _submission, _item, paper in rows]
+    journals: dict[str, str] = {}
+    if paper_ids:
+        for paper_id, journal in session.execute(
+            select(CorpusPaper.paper_id, CorpusPaper.journal).where(
+                CorpusPaper.paper_id.in_(paper_ids),
+                CorpusPaper.journal.is_not(None),
+            )
+        ):
+            if paper_id and journal and paper_id not in journals:
+                journals[paper_id] = journal
+    submissions = []
+    for submission, item, paper in rows:
+        submitted = as_utc(submission.created_at)
+        consensus, consensus_label = _consensus_status(item)
+        verdict = submission.server_label or ""
+        snippet = _plain_snippet(submission.quote or item.text)
+        paper_path = None
+        if (
+            item.confirmed_at is not None
+            and paper.confirmed_at is not None
+            and paper.doi
+        ):
+            paper_path = f"/lookup?doi={paper.doi}"
+        submissions.append(
+            {
+                "submission_id": submission.id,
+                "paper_title": paper.title or paper.doi or "Untitled study",
+                "year": paper.year,
+                "journal": journals.get(paper.id),
+                "doi": paper.doi,
+                "doi_url": f"https://doi.org/{paper.doi}" if paper.doi else None,
+                "pmcid": paper.pmcid,
+                "pmc_url": _pmc_article_url(paper.pmcid),
+                "paper_path": paper_path,
+                "check_kind": item.kind,
+                "check_kind_label": _item_kind_check_label(item.kind),
+                "snippet": snippet,
+                "verdict_label": label_text(verdict) if verdict else "Recorded",
+                "verdict_detail": LABEL_DETAIL.get(verdict, ""),
+                "consensus_status": consensus,
+                "consensus_label": consensus_label,
+                "submitted_at": submitted.isoformat(),
+                "submitted_on": submitted.strftime("%d %b %Y, %H:%M UTC").lstrip("0"),
+            }
+        )
+    return {
+        "page": page,
+        "limit": limit,
+        "status": wanted,
+        "total": total,
+        "summary_total": summary_total,
+        "pending_count": pending_count,
+        "confirmed_count": confirmed_count,
+        "submissions": submissions,
     }
 
 

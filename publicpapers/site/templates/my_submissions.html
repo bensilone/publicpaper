@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}My submissions · Public Paper{% endblock %}
+{% block body %}
+<section class="page-intro submissions-intro">
+  <p class="eyebrow">Account</p>
+  <h1>My submissions</h1>
+  <p>Checks your agent recorded. This page is private to your signed-in account.</p>
+</section>
+<ul class="stat-grid submission-summary">
+  <li><strong>{{ "{:,}".format(summary_total) }}</strong><span>Total submissions</span></li>
+  <li><strong>{{ "{:,}".format(pending_count) }}</strong><span>Pending</span></li>
+  <li><strong>{{ "{:,}".format(confirmed_count) }}</strong><span>Confirmed</span></li>
+</ul>
+<form class="search filters" action="/my-submissions" method="get">
+  <label for="status">Status
+    <select id="status" name="status">
+      <option value="" {% if not status %}selected{% endif %}>All</option>
+      <option value="pending" {% if status == "pending" %}selected{% endif %}>Pending</option>
+      <option value="confirmed" {% if status == "confirmed" %}selected{% endif %}>Confirmed</option>
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+{% if submissions %}
+<ul class="paper-list">
+  {% for row in submissions %}
+  <li class="paper-card submission-card">
+    <p class="submission-title">{{ row.paper_title }}</p>
+    {% if row.year or row.journal %}
+    <p class="paper-meta venue">
+      {% if row.journal %}<span>{{ row.journal }}</span>{% endif %}
+      {% if row.journal and row.year %}<span aria-hidden="true">·</span>{% endif %}
+      {% if row.year %}<span>{{ row.year }}</span>{% endif %}
+    </p>
+    {% endif %}
+    <p class="paper-meta">
+      <span class="chip chip-open">{{ row.check_kind_label }}</span>
+      {% if row.consensus_status == "pending" %}
+      <span class="chip chip-progress">{{ row.consensus_label }}</span>
+      {% elif row.consensus_status == "confirmed_inconsistent" %}
+      <span class="chip chip-flagged">{{ row.consensus_label }}</span>
+      {% else %}
+      <span class="chip chip-consistent">{{ row.consensus_label }}</span>
+      {% endif %}
+    </p>
+    {% if row.snippet %}
+    <blockquote class="submission-snippet">{{ row.snippet }}</blockquote>
+    {% endif %}
+    <p class="submission-verdict"><strong>What your agent found:</strong> {{ row.verdict_label }}</p>
+    {% if row.verdict_detail %}
+    <p class="muted">{{ row.verdict_detail }}</p>
+    {% endif %}
+    <p class="muted"><time datetime="{{ row.submitted_at }}">Submitted {{ row.submitted_on }}</time></p>
+    <p class="study-links">
+      {% if row.paper_path %}
+      <a href="{{ row.paper_path }}">Open on Public Paper</a>
+      {% endif %}
+      {% if row.doi_url %}
+      <a href="{{ row.doi_url }}">{{ row.doi }}</a>
+      {% endif %}
+      {% if row.pmc_url %}
+      <a href="{{ row.pmc_url }}">{{ row.pmcid }}</a>
+      {% endif %}
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}
+  <a href="/my-submissions?page={{ page - 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Previous</a>
+  {% endif %}
+  <span>Page {{ page }} of {{ page_count }}</span>
+  {% if page < page_count %}
+  <a href="/my-submissions?page={{ page + 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Next</a>
+  {% endif %}
+</nav>
+{% else %}
+<div class="empty">
+  <svg viewBox="0 0 80 64" aria-hidden="true">
+    <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  {% if status %}
+  <p>No submissions match this filter.</p>
+  {% else %}
+  <p>No submissions yet.</p>
+  <p>Checks your agent records will appear here. This page stays private to your signed-in account.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

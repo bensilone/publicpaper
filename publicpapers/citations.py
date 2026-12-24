@@ -561,6 +561,10 @@ def upsert_work(session: Session, meta: dict, *, now: datetime | None = None) ->
             updated_at=now,
         )
         session.add(row)
+        if paper is not None and getattr(paper, "cited_by_count", None) is None:
+            paper.cited_by_count = int(row.cited_by_count or 0)
+        if corpus is not None and getattr(corpus, "cited_by_count", None) is None:
+            corpus.cited_by_count = int(row.cited_by_count or 0)
         session.flush()
         return row
     row.openalex_id = openalex_id
@@ -580,8 +584,12 @@ def upsert_work(session: Session, meta: dict, *, now: datetime | None = None) ->
     row.is_meta_analysis = bool(meta.get("is_meta_analysis") or row.is_meta_analysis)
     if paper is not None:
         row.paper_id = paper.id
+        if getattr(paper, "cited_by_count", None) is None:
+            paper.cited_by_count = int(row.cited_by_count or 0)
     if corpus is not None:
         row.corpus_id = corpus.id
+        if getattr(corpus, "cited_by_count", None) is None:
+            corpus.cited_by_count = int(row.cited_by_count or 0)
     row.updated_at = now
     session.flush()
     return row
@@ -1439,8 +1447,9 @@ def _sync_citation_paper_id(
     session.flush()
 
 
-def choose_citation_priority_item(session: Session, contributor, settings, now) -> Any:
+def choose_citation_priority_item(session: Session, contributor, settings, now, assignment_filter=None) -> Any:
     """Prefer an open item on a queued citing paper. The bot still cannot name it."""
+    from publicpapers.assignment_filters import row_matches_filter
     from publicpapers.service import (
         _choose_item_on_paper,
         _paper_matches_preferences,
@@ -1498,9 +1507,9 @@ def choose_citation_priority_item(session: Session, contributor, settings, now) 
         )
     papers.sort(key=lambda paper: paper_ids.index(paper.id) if paper.id in paper_ids else 99)
     for paper in papers:
-        if not _paper_matches_preferences(paper, contributor, settings):
+        if not _paper_matches_preferences(paper, contributor, settings, assignment_filter):
             continue
-        item = _choose_item_on_paper(session, paper, contributor, settings, now)
+        item = _choose_item_on_paper(session, paper, contributor, settings, now, assignment_filter)
         if item is not None:
             return item
     if not corpus_ids:
@@ -1517,12 +1526,14 @@ def choose_citation_priority_item(session: Session, contributor, settings, now) 
         corpus = session.get(CorpusPaper, corpus_id)
         if corpus is None:
             continue
+        if not row_matches_filter(corpus, assignment_filter):
+            continue
         if corpus.paper_id:
             _sync_citation_paper_id(session, corpus.paper_id, corpus_id=corpus.id)
             paper = session.get(Paper, corpus.paper_id)
-            if paper is None or not _paper_matches_preferences(paper, contributor, settings):
+            if paper is None or not _paper_matches_preferences(paper, contributor, settings, assignment_filter):
                 continue
-            item = _choose_item_on_paper(session, paper, contributor, settings, now)
+            item = _choose_item_on_paper(session, paper, contributor, settings, now, assignment_filter)
             if item is not None:
                 return item
             continue
@@ -1540,9 +1551,9 @@ def choose_citation_priority_item(session: Session, contributor, settings, now) 
                 session.flush()
             continue
         _sync_citation_paper_id(session, paper.id, corpus_id=corpus.id)
-        if not _paper_matches_preferences(paper, contributor, settings):
+        if not _paper_matches_preferences(paper, contributor, settings, assignment_filter):
             continue
-        item = _choose_item_on_paper(session, paper, contributor, settings, now)
+        item = _choose_item_on_paper(session, paper, contributor, settings, now, assignment_filter)
         if item is not None:
             return item
     return None

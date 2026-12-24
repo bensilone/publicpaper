@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from publicpapers.corpus.records import cap_abstract
-from publicpapers.fields import field_from_openalex, field_from_text, topic_ids_from_work
+from publicpapers.fields import field_from_openalex, field_from_text, topic_ids_from_work, topics_payload
 from publicpapers.intake.fetch import NotOpenAccess
 from publicpapers.intake.jats import parse_jats
 from publicpapers.models import Item, Paper
@@ -18,6 +18,15 @@ from publicpapers.storage import Storage
 
 class VersionFixed(Exception):
     """A different byte string arrived for a document that is already fixed."""
+
+
+def _cited_by_count(openalex: dict | None) -> int | None:
+    if not isinstance(openalex, dict) or openalex.get("cited_by_count") is None:
+        return None
+    try:
+        return int(openalex.get("cited_by_count") or 0)
+    except (TypeError, ValueError):
+        return None
 
 
 def _new_id() -> str:
@@ -80,6 +89,8 @@ def ingest_xml(
         topic_subfield_id=topic["topic_subfield_id"],
         topic_field=topic["topic_field"],
         topic_subfield=topic["topic_subfield"],
+        topics_json=topics_payload(openalex if isinstance(openalex, dict) else None),
+        cited_by_count=_cited_by_count(openalex),
         byte_size=len(xml),
         abstract_text=cap_abstract(parsed.abstract),
         created_at=datetime.now(timezone.utc),

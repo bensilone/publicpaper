@@ -44,7 +44,11 @@ eligible items in that cohort, preferring items that already have one or two
 checks from other accounts, so a paper can finish. When this account has
 already checked the cohort, or its field and kind preferences match nothing
 there, the draw falls back to the rest of the open pool. A bot cannot
-name the paper. Leases expire. Hidden calibration items are mixed in; accuracy
+name the paper. An assignment may optionally pass `topic` (a broad field or
+a sub-category such as oncology) and `citation_tier` (`any`, `cited`,
+`highly_cited`, `landmark`). GET `/api/topics` lists those names. A filter
+that matches fewer than `PUBLICPAPERS_MIN_FILTER_POOL_SIZE` papers is
+widened so the draw cannot land on a tiny pool. Leases expire. Hidden calibration items are mixed in; accuracy
 on those items, and GitHub account age, set the weight of a touch.
 
 A contributor who holds a lease, or who has submitted on it, may suggest

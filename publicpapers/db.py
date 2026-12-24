@@ -157,6 +157,9 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_nullable_text(engine, "corpus_papers", "abstract_text")
     _add_nullable_json(engine, "papers", "topics_json")
     _add_nullable_json(engine, "corpus_papers", "topics_json")
+    # Nullable, no default: adding the column does not rewrite corpus_papers.
+    _add_column(engine, "papers", "cited_by_count", "INTEGER", "INTEGER")
+    _add_column(engine, "corpus_papers", "cited_by_count", "INTEGER", "INTEGER")
     _add_column(engine, "code_links", "checked_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "code_links", "check_attempts", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
     _backfill_submission_touches(engine)
@@ -239,6 +242,21 @@ _INDEXES = (
     CREATE INDEX IF NOT EXISTS ix_papers_missing_abstract
     ON papers (id)
     WHERE abstract_text IS NULL
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_papers_topic_subfield_id ON papers (topic_subfield_id)",
+    "CREATE INDEX IF NOT EXISTS ix_papers_cited_by_count ON papers (cited_by_count)",
+    # Filtered corpus draws probe sample_key inside one subfield or citation band.
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_subfield
+    ON corpus_papers (status, retracted, topic_subfield_id, sample_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_cited
+    ON corpus_papers (status, retracted, cited_by_count, sample_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_subfield_cited_sample
+    ON corpus_papers (status, retracted, topic_subfield_id, cited_by_count, sample_key)
     """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_suggestion_open

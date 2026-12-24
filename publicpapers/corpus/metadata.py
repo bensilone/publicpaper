@@ -218,7 +218,7 @@ def openalex_batch(
     params = {
         "filter": "doi:" + "|".join(dois),
         "per-page": "100",
-        "select": "id,doi,display_name,publication_year,is_retracted,ids,primary_topic,topics",
+        "select": "id,doi,display_name,publication_year,is_retracted,ids,primary_topic,topics,cited_by_count",
         "mailto": mailto,
     }
     if api_key:
@@ -285,6 +285,11 @@ def _apply_openalex(draft, work: dict) -> None:
         name = named.get("display_name")
         if name:
             draft.subject = str(name)[:200]
+    if work.get("cited_by_count") is not None:
+        try:
+            draft.cited_by_count = int(work.get("cited_by_count") or 0)
+        except (TypeError, ValueError):
+            pass
 
 
 def _note_code_links(session, row, work: dict) -> None:

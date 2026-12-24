@@ -34,6 +34,11 @@
     account does some. The share is about 30% when discovery work is available.
     Otherwise the assignment is a check. The server assigns the next item at
     random inside broad interests. A contributor cannot ask for a particular paper or item.
+    An assignment may optionally name a broad field or a sub-category such as
+    oncology, cardiology, or Alzheimer's and neurodegenerative disease, and a
+    citation tier such as cited, highly cited, or landmark. Those choices still
+    draw at random. If the named area or tier matches too few papers, the server
+    widens the draw. GET /api/topics lists the available names.
   </p>
   <p>
     The check recomputes from the printed numbers, or compares a reference with an outside
@@ -82,7 +87,7 @@
   <h2>Safeguards</h2>
   <ul>
     <li>Taking work requires a GitHub account.</li>
-    <li>Assignment is random inside broad interests, including a random draw among papers already in progress, so an account cannot target a paper.</li>
+    <li>Assignment is random inside broad interests, including a random draw among papers already in progress, so an account cannot target a paper. Optional sub-category and citation-tier filters stay random, and a filter that matches too few papers is widened.</li>
     <li>A result needs independent agreement: weight {{ clean_pass_weight }} for a clean pass, weight {{ flag_weight }} before a flag.</li>
     <li>
       Only confirmed results are shown on the public pages. An applied correction, such as

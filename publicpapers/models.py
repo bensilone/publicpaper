@@ -85,6 +85,8 @@ class Paper(Base):
     topic_subfield: Mapped[str | None] = mapped_column(String(160), nullable=True)
     # Top three OpenAlex topics and their scores. Null on rows stored before this column.
     topics_json: Mapped[list | None] = mapped_column(JSONValue, nullable=True)
+    # OpenAlex cited_by_count. Null on rows stored before the column existed.
+    cited_by_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     byte_size: Mapped[int] = mapped_column(Integer, default=0)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -357,6 +359,8 @@ class CorpusPaper(Base):
     topic_subfield: Mapped[str | None] = mapped_column(String(160), nullable=True)
     # Top three OpenAlex topics and their scores. Null on rows stored before this column.
     topics_json: Mapped[list | None] = mapped_column(JSONValue, nullable=True)
+    # OpenAlex cited_by_count. Null on rows stored before the column existed.
+    cited_by_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     retracted: Mapped[bool] = mapped_column(Boolean, default=False)
     field_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # "openalex" once a topic assigned this field. Title keywords do not replace it.

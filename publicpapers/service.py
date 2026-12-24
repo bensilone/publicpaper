@@ -25,6 +25,7 @@ from publicpapers.calibration import calibration_specs
 from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
 from publicpapers.checks.runner import infer_check, run_check
+from publicpapers.assignment_filters import paper_filter_clauses, row_matches_filter
 from publicpapers.config import Settings
 from publicpapers.fields import ANY, FIELD_LABELS, FIELDS
 from publicpapers.fingerprint import fingerprint
@@ -813,7 +814,12 @@ def _active_leases(session: Session, item_id: str, now: datetime) -> int:
     )
 
 
-def _eligible_filters(contributor: Contributor, settings: Settings, now: datetime) -> list:
+def _eligible_filters(
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    assignment_filter=None,
+) -> list:
     """SQL filters for an assignable public item. Lease pressure is one grouped query."""
     busy = (
         select(Lease.item_id)
@@ -844,6 +850,7 @@ def _eligible_filters(contributor: Contributor, settings: Settings, now: datetim
         filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
     elif contributor.recency == "newer":
         filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+    filters.extend(paper_filter_clauses(Paper, assignment_filter))
     return filters
 
 
@@ -865,13 +872,16 @@ def _choose_item_on_paper(
     contributor: Contributor,
     settings: Settings,
     now: datetime,
+    assignment_filter=None,
 ) -> Item | None:
     from publicpapers.discovery import DISCOVERY_KINDS
 
+    if not row_matches_filter(paper, assignment_filter):
+        return None
     # A newly opened paper can carry discovery units. Those stay on the
     # discovery_rate branch and are not confirmation work.
     filters = [
-        *_eligible_filters(contributor, settings, now),
+        *_eligible_filters(contributor, settings, now, assignment_filter),
         Item.paper_id == paper.id,
         Item.kind.not_in(DISCOVERY_KINDS),
     ]
@@ -931,6 +941,7 @@ def _paper_matches_preferences(
     paper: Paper,
     contributor: Contributor,
     settings: Settings,
+    assignment_filter=None,
 ) -> bool:
     fields = list(contributor.fields or [])
     if fields and ANY not in fields and paper.field not in fields:
@@ -940,7 +951,7 @@ def _paper_matches_preferences(
             return False
         if contributor.recency == "newer" and paper.year < settings.recency_cutoff_year:
             return False
-    return True
+    return row_matches_filter(paper, assignment_filter)
 
 
 def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int]]:
@@ -1009,6 +1020,7 @@ def _active_frontier_papers(
     session: Session,
     contributor: Contributor,
     settings: Settings,
+    assignment_filter=None,
 ) -> list[Paper]:
     """Cohort papers this account's field and recency preferences can still use."""
     paper_ids = _active_cohort_paper_ids(session, settings)
@@ -1028,7 +1040,11 @@ def _active_frontier_papers(
                 .limit(len(chunk))
             )
         )
-    eligible = [paper for paper in papers if _paper_matches_preferences(paper, contributor, settings)]
+    eligible = [
+        paper
+        for paper in papers
+        if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
+    ]
     random.shuffle(eligible)
     return eligible
 
@@ -1120,18 +1136,19 @@ def _choose_frontier_item(
     contributor: Contributor,
     settings: Settings,
     now: datetime,
+    assignment_filter=None,
 ) -> Item | None:
     """Pick at random among eligible items in the active working cohort."""
     from publicpapers.discovery import DISCOVERY_KINDS
 
-    papers = _active_frontier_papers(session, contributor, settings)
+    papers = _active_frontier_papers(session, contributor, settings, assignment_filter)
     if not papers:
         return None
     paper_ids = [paper.id for paper in papers]
     items: list[Item] = []
     for chunk in _id_chunks(paper_ids):
         filters = [
-            *_eligible_filters(contributor, settings, now),
+            *_eligible_filters(contributor, settings, now, assignment_filter),
             Item.paper_id.in_(chunk),
             Item.kind.not_in(DISCOVERY_KINDS),
             Item.kind != METADATA_CHECK_KIND,
@@ -1162,6 +1179,7 @@ def _assign_public_item(
     contributor: Contributor,
     settings: Settings,
     now: datetime,
+    assignment_filter=None,
 ) -> Item:
     """Serve an open item, or parse a corpus paper when none is eligible.
 
@@ -1173,7 +1191,7 @@ def _assign_public_item(
     # telling the client that nothing is available.
     for _attempt in range(2):
         try:
-            pool_item = _choose_public_item(session, contributor, settings, now)
+            pool_item = _choose_public_item(session, contributor, settings, now, assignment_filter)
             break
         except ApiError as exc:
             if exc.code != "no_items":
@@ -1189,10 +1207,17 @@ def _assign_public_item(
         for _ in range(3):
             # A missing snapshot is fetched here. Keep that fetch short so a
             # slow host cannot hold the assignment for the client's 30s budget.
-            paper = materialize_one(session, settings, fields=fields, eras=eras, fetch_timeout=5.0)
+            paper = materialize_one(
+                session,
+                settings,
+                fields=fields,
+                eras=eras,
+                fetch_timeout=5.0,
+                assignment_filter=assignment_filter,
+            )
             if paper is None:
                 break
-            item = _choose_item_on_paper(session, paper, contributor, settings, now)
+            item = _choose_item_on_paper(session, paper, contributor, settings, now, assignment_filter)
             if item is not None:
                 return item
     if pool_item is not None:
@@ -1218,7 +1243,13 @@ def _limit_assignment_statements(session: Session) -> None:
     session.execute(text("SET LOCAL lock_timeout = '2000'"))
 
 
-def _assignment_filters(contributor: Contributor, settings: Settings, *, kind: str | None = None) -> list:
+def _assignment_filters(
+    contributor: Contributor,
+    settings: Settings,
+    *,
+    kind: str | None = None,
+    assignment_filter=None,
+) -> list:
     """Filters a sample_key probe can use without a NOT IN over the whole pool."""
     filters = [
         Paper.public.is_(True),
@@ -1252,6 +1283,7 @@ def _assignment_filters(contributor: Contributor, settings: Settings, *, kind: s
         filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
     elif contributor.recency == "newer":
         filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+    filters.extend(paper_filter_clauses(Paper, assignment_filter))
     return filters
 
 
@@ -1312,6 +1344,7 @@ def _probe_public_item(
     settings: Settings,
     now: datetime,
     kind: str,
+    assignment_filter=None,
 ) -> Item | None:
     """A few indexed probes, then one short fallback. Never OFFSET the pool.
 
@@ -1319,7 +1352,7 @@ def _probe_public_item(
     submitted, just released, or at the lease cap) is checked on that row.
     When those misses are common the fallback reads at most 32 candidates.
     """
-    filters = _assignment_filters(contributor, settings, kind=kind)
+    filters = _assignment_filters(contributor, settings, kind=kind, assignment_filter=assignment_filter)
     for _ in range(8):
         rows = _sample_candidates(session, filters, kind, 1)
         if not rows:
@@ -1339,7 +1372,13 @@ def _probe_public_item(
     return None
 
 
-def _choose_public_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item:
+def _choose_public_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    assignment_filter=None,
+) -> Item:
     """Pick a kind uniformly, then one eligible row of that kind.
 
     Kinds the account did not ask for are not probed. An empty kind is skipped,
@@ -1348,24 +1387,26 @@ def _choose_public_item(session: Session, contributor: Contributor, settings: Se
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
     # One open metadata check must not wait behind tens of thousands of
     # ordinary items, and a corpus open must not replace it.
-    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND)
+    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND, assignment_filter)
     if meta is not None and random.random() < 0.5:
         return meta
     citation_rate = _clamped_rate(getattr(settings, "citation_assignment_rate", 0.0))
     if citation_rate > 0 and random.random() < citation_rate:
         from publicpapers.citations import choose_citation_priority_item
 
-        citing_item = choose_citation_priority_item(session, contributor, settings, now)
+        citing_item = choose_citation_priority_item(
+            session, contributor, settings, now, assignment_filter
+        )
         if citing_item is not None:
             return citing_item
     frontier_rate = _clamped_rate(settings.frontier_assignment_rate)
     if frontier_rate > 0 and random.random() < frontier_rate:
-        frontier_item = _choose_frontier_item(session, contributor, settings, now)
+        frontier_item = _choose_frontier_item(session, contributor, settings, now, assignment_filter)
         if frontier_item is not None:
             return frontier_item
     found: dict[str, Item] = {}
     for kind in kinds:
-        item = _probe_public_item(session, contributor, settings, now, kind)
+        item = _probe_public_item(session, contributor, settings, now, kind, assignment_filter)
         if item is not None:
             found[kind] = item
     if meta is not None:
@@ -1527,7 +1568,13 @@ def _random_question_item(
     return None
 
 
-def _choose_discovery_item(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> Item | None:
+def _choose_discovery_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    assignment_filter=None,
+) -> Item | None:
     """Reproduction first, then a lead, then a question. Random inside the account's fields."""
     from publicpapers.discovery import ensure_question_item, reproduction_blocked
 
@@ -1546,6 +1593,7 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
             filters.append(or_(Paper.year.is_(None), Paper.year < settings.recency_cutoff_year))
         elif contributor.recency == "newer":
             filters.append(or_(Paper.year.is_(None), Paper.year >= settings.recency_cutoff_year))
+        filters.extend(paper_filter_clauses(Paper, assignment_filter))
         if kind == "question_extraction":
             chosen = _random_question_item(session, contributor, settings, now, filters)
             if chosen is not None:
@@ -1583,6 +1631,8 @@ def _choose_discovery_item(session: Session, contributor: Contributor, settings:
     for paper in papers:
         if fields and ANY not in fields and paper.field not in fields:
             continue
+        if not row_matches_filter(paper, assignment_filter):
+            continue
         parts = list(
             session.execute(
                 select(Item.kind, Item.text).where(
@@ -1606,6 +1656,7 @@ def assign_item(
     session: Session,
     contributor: Contributor,
     settings: Settings,
+    assignment_filter=None,
 ) -> tuple[Lease, Item]:
     _limit_assignment_statements(session)
     now = utcnow()
@@ -1623,11 +1674,11 @@ def assign_item(
     elif hidden and random.random() < settings.test_item_rate:
         choice = _pick_balanced(hidden)
     if choice is None and settings.discovery_rate > 0 and random.random() < settings.discovery_rate:
-        discovered = _choose_discovery_item(session, contributor, settings, now)
+        discovered = _choose_discovery_item(session, contributor, settings, now, assignment_filter)
         if discovered is not None:
             choice = discovered
     if choice is None:
-        choice = _assign_public_item(session, contributor, settings, now)
+        choice = _assign_public_item(session, contributor, settings, now, assignment_filter)
     lease = Lease(
         id=new_id(),
         contributor_id=contributor.id,

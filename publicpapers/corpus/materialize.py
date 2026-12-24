@@ -68,11 +68,12 @@ def materialize_one(
     fields: list[str] | None,
     eras: list[str] | None,
     fetch_timeout: float = 60.0,
+    assignment_filter=None,
 ) -> Paper | None:
     """Sample one indexed row and parse it. Failures leave the row for a later try or mark it."""
     from publicpapers.corpus.sample import sample_indexed
 
-    row = sample_indexed(session, fields=fields, eras=eras)
+    row = sample_indexed(session, fields=fields, eras=eras, assignment_filter=assignment_filter)
     if row is None:
         return None
     return materialize_row(session, row, settings, fetch_timeout=fetch_timeout)
@@ -160,6 +161,9 @@ def _copy_topic(paper: Paper, row: CorpusPaper) -> None:
         incoming = getattr(row, attr, None)
         if incoming and not getattr(paper, attr, None):
             setattr(paper, attr, incoming)
+    incoming_cited = getattr(row, "cited_by_count", None)
+    if incoming_cited is not None and getattr(paper, "cited_by_count", None) is None:
+        paper.cited_by_count = int(incoming_cited)
     if row.field_source and not paper.field_source:
         paper.field_source = row.field_source
 

@@ -44,6 +44,7 @@ class CorpusDraft:
     topic_subfield_id: str | None = None
     topic_field: str | None = None
     topic_subfield: str | None = None
+    cited_by_count: int | None = None
     enrichment_pending: bool = False
     abstract: str | None = None
 

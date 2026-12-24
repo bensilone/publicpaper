@@ -207,6 +207,8 @@ topic may be a broad field already used in preferences, such as medicine or
 biology, or a sub-category such as oncology, cardiology, neurology,
 alzheimers, neuroscience, immunology, genetics, psychiatry,
 infectious_disease, endocrinology, climate, or machine_learning.
+Each sub-category maps to stored OpenAlex field or subfield ids.
+alzheimers uses the neurology and related neuroscience subfields.
 GET {base}/api/topics lists the broad fields, sub-categories, and citation
 tiers. citation_tier is any (the default), cited (at least 10 citations),
 highly_cited (at least 50), or landmark (at least 200). Tiers are lower

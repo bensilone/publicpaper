@@ -244,8 +244,14 @@ _INDEXES = (
     WHERE abstract_text IS NULL
     """,
     "CREATE INDEX IF NOT EXISTS ix_papers_topic_subfield_id ON papers (topic_subfield_id)",
+    "CREATE INDEX IF NOT EXISTS ix_papers_topic_field_id ON papers (topic_field_id)",
     "CREATE INDEX IF NOT EXISTS ix_papers_cited_by_count ON papers (cited_by_count)",
-    # Filtered corpus draws probe sample_key inside one subfield or citation band.
+    """
+    CREATE INDEX IF NOT EXISTS ix_papers_subfield_cited
+    ON papers (topic_subfield_id, cited_by_count)
+    """,
+    # Filtered corpus draws and the pool-floor check stay on unopened indexed
+    # rows. Equalities lead, sample_key is the range for assignment probes.
     """
     CREATE INDEX IF NOT EXISTS ix_corpus_sample_subfield
     ON corpus_papers (status, retracted, topic_subfield_id, sample_key)
@@ -257,6 +263,31 @@ _INDEXES = (
     """
     CREATE INDEX IF NOT EXISTS ix_corpus_subfield_cited_sample
     ON corpus_papers (status, retracted, topic_subfield_id, cited_by_count, sample_key)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_unopened_subfield_sample
+    ON corpus_papers (topic_subfield_id, sample_key)
+    WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_unopened_subfield_cited_sample
+    ON corpus_papers (topic_subfield_id, cited_by_count, sample_key)
+    WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_unopened_cited_sample
+    ON corpus_papers (cited_by_count, sample_key)
+    WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_unopened_topic_field_sample
+    ON corpus_papers (topic_field_id, sample_key)
+    WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_cited_null
+    ON corpus_papers (id)
+    WHERE cited_by_count IS NULL
     """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_metadata_suggestion_open

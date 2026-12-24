@@ -39,9 +39,10 @@ def sample_statement(
     )
     if fields:
         statement = statement.where(CorpusPaper.field.in_(fields))
-    if assignment_filter is not None:
+    if assignment_filter is not None and getattr(assignment_filter, "active", False):
         from publicpapers.assignment_filters import paper_filter_clauses
 
+        statement = statement.where(CorpusPaper.paper_id.is_(None))
         for clause in paper_filter_clauses(CorpusPaper, assignment_filter):
             statement = statement.where(clause)
     if band == "rich":

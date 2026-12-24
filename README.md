@@ -132,6 +132,13 @@ Full text is stored in the corpus bucket and parsed into items on first assignme
 PYTHONPATH=. python -m publicpapers corpus backfill --limit 50000
 ```
 
+Fill missing OpenAlex citation counts on stored corpus rows and papers, in
+small committed batches:
+
+```bash
+PYTHONPATH=. python -m publicpapers corpus backfill-citations --limit 5000
+```
+
 Expand a 2-hop citation web from a seed paper (OpenAlex). Re-running is safe.
 `--queue` boosts corpus citing papers for later assignment. `--showcase` marks
 a preliminary web: unconfirmed checks stay labeled unconfirmed.

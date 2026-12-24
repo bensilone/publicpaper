@@ -1664,9 +1664,15 @@ def assign_item(
     if existing is not None:
         item = session.get(Item, existing.item_id)
         if item is not None and item.retired_at is None:
+            session.info["effective_assignment_filter"] = assignment_filter
             return existing, item
         existing.released_at = now
         existing.release_reason = existing.release_reason or "cannot_process"
+    if assignment_filter is not None and getattr(assignment_filter, "active", False):
+        from publicpapers.assignment_filters import widen_assignment_filter
+
+        assignment_filter = widen_assignment_filter(session, settings, assignment_filter)
+    session.info["effective_assignment_filter"] = assignment_filter
     hidden = _hidden_remaining(session, contributor, settings, now)
     choice: Item | None = None
     if contributor.test_total < settings.calibration_tests and hidden:

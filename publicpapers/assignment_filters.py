@@ -3,13 +3,18 @@
 A narrow bucket is used only when the indexed corpus and open pool together
 hold at least ``min_filter_pool_size`` matching papers. The floor check reads
 at most that many ids. It never returns a live count.
+
+Sub-category predicates use exact OpenAlex field and subfield ids. Citation
+tiers use ``cited_by_count >= N``. Neither path uses LIKE or COALESCE.
 """
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass, replace
 
-from sqlalchemy import Select, String, and_, cast, func, or_, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
@@ -29,6 +34,9 @@ _WIDEN_NOTE = (
     "The requested topic or citation tier matched too few papers, "
     "so the draw was widened. Assignment is still random."
 )
+_FLOOR_CACHE_TTL_SECONDS = 300
+_floor_cache_lock = threading.Lock()
+_floor_cache: dict[tuple, tuple[float, "AssignmentFilter"]] = {}
 
 
 @dataclass(frozen=True)
@@ -73,29 +81,18 @@ def min_filter_pool_size(settings: Settings) -> int:
     return max(1, int(getattr(settings, "min_filter_pool_size", 200) or 200))
 
 
-def _like_term(column, term: str):
-    return func.lower(func.coalesce(cast(column, String), "")).like(f"%{term.casefold()}%")
+def reset_filter_pool_cache() -> None:
+    """Drop cached floor decisions. Tests call this between cases."""
+    with _floor_cache_lock:
+        _floor_cache.clear()
 
 
-def _name_match_clause(model, terms: tuple[str, ...]):
-    if not terms:
-        return None
-    columns = [model.title]
-    if hasattr(model, "subject"):
-        columns.append(model.subject)
-    if hasattr(model, "topic_subfield"):
-        columns.append(model.topic_subfield)
-    if hasattr(model, "topics_json"):
-        columns.append(model.topics_json)
-    parts = []
-    for term in terms:
-        cleaned = term.strip().casefold()
-        if not cleaned:
-            continue
-        parts.extend(_like_term(column, cleaned) for column in columns)
-    if not parts:
-        return None
-    return or_(*parts)
+def _cache_key(assignment_filter: AssignmentFilter, floor: int) -> tuple:
+    return (
+        assignment_filter.requested_topic or assignment_filter.topic,
+        assignment_filter.requested_citation_tier or assignment_filter.citation_tier,
+        floor,
+    )
 
 
 def paper_filter_clauses(model, assignment_filter: AssignmentFilter | None) -> list:
@@ -111,25 +108,18 @@ def paper_filter_clauses(model, assignment_filter: AssignmentFilter | None) -> l
         choices = []
         subfield_ids = tuple(spec.get("subfield_ids") or ())
         field_ids = tuple(spec.get("field_ids") or ())
-        subfield_names = tuple(spec.get("subfield_names") or ())
         if subfield_ids:
             choices.append(model.topic_subfield_id.in_(subfield_ids))
         if field_ids:
             choices.append(model.topic_field_id.in_(field_ids))
-        for name in subfield_names:
-            choices.append(_like_term(model.topic_subfield, name))
-        name_clause = _name_match_clause(model, tuple(spec.get("name_terms") or ()))
-        if name_clause is not None and choices:
-            clauses.append(and_(or_(*choices), name_clause))
-        elif name_clause is not None:
-            clauses.append(name_clause)
-        elif choices:
-            clauses.append(or_(*choices))
-        parent = spec.get("parent")
-        if parent in FIELDS and not choices and name_clause is None:
-            clauses.append(model.field == parent)
+        if choices:
+            clauses.append(or_(*choices) if len(choices) > 1 else choices[0])
+        else:
+            parent = spec.get("parent")
+            if parent in FIELDS:
+                clauses.append(model.field == parent)
     if assignment_filter.min_citations > 0:
-        clauses.append(func.coalesce(model.cited_by_count, 0) >= assignment_filter.min_citations)
+        clauses.append(model.cited_by_count >= assignment_filter.min_citations)
     return clauses
 
 
@@ -144,50 +134,19 @@ def row_matches_filter(row, assignment_filter: AssignmentFilter | None) -> bool:
         spec = subcategory_spec(topic)
         subfield_ids = set(spec.get("subfield_ids") or ())
         field_ids = set(spec.get("field_ids") or ())
-        subfield_names = tuple(name.casefold() for name in (spec.get("subfield_names") or ()))
         sub_id = str(getattr(row, "topic_subfield_id", None) or "")
         field_id = str(getattr(row, "topic_field_id", None) or "")
-        sub_name = str(getattr(row, "topic_subfield", None) or "").casefold()
-        structured = False
-        if subfield_ids or field_ids or subfield_names:
-            structured = (
-                (sub_id and sub_id in subfield_ids)
-                or (field_id and field_id in field_ids)
-                or any(name and name in sub_name for name in subfield_names)
-            )
-            if not structured:
+        if subfield_ids or field_ids:
+            if not ((sub_id and sub_id in subfield_ids) or (field_id and field_id in field_ids)):
                 return False
-        terms = tuple(spec.get("name_terms") or ())
-        if terms:
-            blob = " ".join(
-                part
-                for part in (
-                    getattr(row, "title", None) or "",
-                    getattr(row, "subject", None) or "",
-                    getattr(row, "topic_subfield", None) or "",
-                    _topics_blob(row),
-                )
-                if part
-            ).casefold()
-            if not any(term.casefold() in blob for term in terms):
+        else:
+            parent = spec.get("parent")
+            if parent in FIELDS and getattr(row, "field", None) != parent:
                 return False
-    cited = int(getattr(row, "cited_by_count", 0) or 0)
-    if cited < assignment_filter.min_citations:
+    cited = getattr(row, "cited_by_count", None)
+    if assignment_filter.min_citations > 0 and (cited is None or int(cited) < assignment_filter.min_citations):
         return False
     return True
-
-
-def _topics_blob(row) -> str:
-    stored = getattr(row, "topics_json", None)
-    if not isinstance(stored, list):
-        return ""
-    names = []
-    for topic in stored:
-        if isinstance(topic, dict):
-            names.append(str(topic.get("display_name") or ""))
-            sub = topic.get("subfield") if isinstance(topic.get("subfield"), dict) else {}
-            names.append(str(sub.get("display_name") or ""))
-    return " ".join(names)
 
 
 def _limit_ids(session: Session, statement: Select, limit: int) -> int:
@@ -197,25 +156,30 @@ def _limit_ids(session: Session, statement: Select, limit: int) -> int:
     return len(rows)
 
 
-def pool_meets_floor(session: Session, assignment_filter: AssignmentFilter, floor: int) -> bool:
-    """True when at least ``floor`` matching papers exist. Stops at ``floor`` ids."""
-    if not assignment_filter.active:
-        return True
-    seen = 0
+def pool_floor_statements(assignment_filter: AssignmentFilter) -> tuple[Select, Select]:
+    """The two LIMIT probes used by the floor check. Exposed for SQL tests."""
     paper_stmt = select(Paper.id).where(
         Paper.public.is_(True),
         Paper.source != "calibration",
         *paper_filter_clauses(Paper, assignment_filter),
     )
-    seen += _limit_ids(session, paper_stmt, floor)
-    if seen >= floor:
-        return True
     corpus_stmt = select(CorpusPaper.id).where(
         CorpusPaper.status == "indexed",
         CorpusPaper.retracted == False,  # noqa: E712
         CorpusPaper.paper_id.is_(None),
         *paper_filter_clauses(CorpusPaper, assignment_filter),
     )
+    return paper_stmt, corpus_stmt
+
+
+def pool_meets_floor(session: Session, assignment_filter: AssignmentFilter, floor: int) -> bool:
+    """True when at least ``floor`` matching papers exist. Stops at ``floor`` ids."""
+    if not assignment_filter.active:
+        return True
+    paper_stmt, corpus_stmt = pool_floor_statements(assignment_filter)
+    seen = _limit_ids(session, paper_stmt, floor)
+    if seen >= floor:
+        return True
     seen += _limit_ids(session, corpus_stmt, floor - seen)
     return seen >= floor
 
@@ -229,13 +193,29 @@ def widen_assignment_filter(
 
     The returned filter never describes a pool smaller than the floor unless
     even the unfiltered corpus is that small. Live counts are not attached.
+    Repeated calls with the same request reuse a short in-process cache.
     """
     if not assignment_filter.active:
         return assignment_filter
     floor = min_filter_pool_size(settings)
+    key = _cache_key(assignment_filter, floor)
+    now = time.monotonic()
+    with _floor_cache_lock:
+        cached = _floor_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
     current = assignment_filter
     if pool_meets_floor(session, current, floor):
-        return current
+        result = current
+    else:
+        result = _widen_uncached(session, current, floor)
+    with _floor_cache_lock:
+        _floor_cache[key] = (now + _FLOOR_CACHE_TTL_SECONDS, result)
+    return result
+
+
+def _widen_uncached(session: Session, assignment_filter: AssignmentFilter, floor: int) -> AssignmentFilter:
+    current = assignment_filter
     if current.citation_tier != "any":
         current = replace(current, citation_tier="any", widened=True, note=_WIDEN_NOTE)
         if pool_meets_floor(session, current, floor) or not current.topic:

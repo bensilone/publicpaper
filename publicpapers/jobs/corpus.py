@@ -8,7 +8,7 @@ from publicpapers.config import get_settings
 from publicpapers.corpus.checkpoint import clear_checkpoint
 from publicpapers.corpus.http import PoliteClient
 from publicpapers.corpus.materialize import corpus_storage
-from publicpapers.corpus.metadata import enrich_pending
+from publicpapers.corpus.metadata import backfill_cited_by_count, enrich_pending
 from publicpapers.corpus.pipeline import enrich_with, run_source
 from publicpapers.corpus.sources import DEFAULT_SOURCES, build_sources
 from publicpapers.db import init_db, make_engine, make_session_factory
@@ -44,6 +44,13 @@ def main(argv: list[str] | None = None) -> int:
     enrich = sub.add_parser("enrich")
     enrich.add_argument("--budget", type=int, default=40, help="OpenAlex and Crossref requests this run")
     enrich.add_argument("--rate", type=float, default=1.0, help="Requests per second for OpenAlex and Crossref")
+    citations = sub.add_parser(
+        "backfill-citations",
+        help="Fill missing cited_by_count values in small batches. Not a web request.",
+    )
+    citations.add_argument("--limit", type=int, default=5_000)
+    citations.add_argument("--batch-size", type=int, default=25)
+    citations.add_argument("--rate", type=float, default=1.0)
     bucket = sub.add_parser("ensure-bucket")
     bucket.add_argument("--name", default=BUCKET)
     bucket.add_argument("--location", default="us-east1")
@@ -65,6 +72,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.rate <= 0:
             parser.error("--rate must be positive")
         return _enrich(args.budget, args.rate)
+    if args.cmd == "backfill-citations":
+        if args.limit < 1:
+            parser.error("--limit must be at least 1")
+        if args.batch_size < 1:
+            parser.error("--batch-size must be at least 1")
+        if args.rate <= 0:
+            parser.error("--rate must be positive")
+        return _backfill_citations(args.limit, args.batch_size, args.rate)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
     if args.batch_size < 1:
@@ -119,6 +134,32 @@ def _refresh_field_counts() -> int:
         total = refresh_corpus_field_counts(session)
         session.commit()
     print(f"corpus field counts studies={total}", flush=True)
+    return 0
+
+
+def _backfill_citations(limit: int, batch_size: int, rate: float) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    http = PoliteClient(settings.contact_email)
+    http.set_rate("api.openalex.org", rate)
+    try:
+        with factory() as session:
+            result = backfill_cited_by_count(
+                session,
+                http,
+                limit=limit,
+                contact=settings.contact_email,
+                batch_size=batch_size,
+            )
+    finally:
+        http.close()
+    print(
+        "corpus citation backfill "
+        f"copied={result['copied']} fetched={result['fetched']} updated={result['updated']}",
+        flush=True,
+    )
     return 0
 
 

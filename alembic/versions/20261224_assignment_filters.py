@@ -26,11 +26,25 @@ INDEXES = (
         "DROP INDEX CONCURRENTLY IF EXISTS ix_papers_topic_subfield_id",
     ),
     (
+        "ix_papers_topic_field_id",
+        "CREATE INDEX IF NOT EXISTS ix_papers_topic_field_id ON papers (topic_field_id)",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_papers_topic_field_id ON papers (topic_field_id)",
+        "DROP INDEX IF EXISTS ix_papers_topic_field_id",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_papers_topic_field_id",
+    ),
+    (
         "ix_papers_cited_by_count",
         "CREATE INDEX IF NOT EXISTS ix_papers_cited_by_count ON papers (cited_by_count)",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_papers_cited_by_count ON papers (cited_by_count)",
         "DROP INDEX IF EXISTS ix_papers_cited_by_count",
         "DROP INDEX CONCURRENTLY IF EXISTS ix_papers_cited_by_count",
+    ),
+    (
+        "ix_papers_subfield_cited",
+        "CREATE INDEX IF NOT EXISTS ix_papers_subfield_cited ON papers (topic_subfield_id, cited_by_count)",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_papers_subfield_cited ON papers (topic_subfield_id, cited_by_count)",
+        "DROP INDEX IF EXISTS ix_papers_subfield_cited",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_papers_subfield_cited",
     ),
     (
         "ix_corpus_sample_subfield",
@@ -52,6 +66,41 @@ INDEXES = (
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_subfield_cited_sample ON corpus_papers (status, retracted, topic_subfield_id, cited_by_count, sample_key)",
         "DROP INDEX IF EXISTS ix_corpus_subfield_cited_sample",
         "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_subfield_cited_sample",
+    ),
+    (
+        "ix_corpus_unopened_subfield_sample",
+        "CREATE INDEX IF NOT EXISTS ix_corpus_unopened_subfield_sample ON corpus_papers (topic_subfield_id, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_unopened_subfield_sample ON corpus_papers (topic_subfield_id, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "DROP INDEX IF EXISTS ix_corpus_unopened_subfield_sample",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_unopened_subfield_sample",
+    ),
+    (
+        "ix_corpus_unopened_subfield_cited_sample",
+        "CREATE INDEX IF NOT EXISTS ix_corpus_unopened_subfield_cited_sample ON corpus_papers (topic_subfield_id, cited_by_count, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_unopened_subfield_cited_sample ON corpus_papers (topic_subfield_id, cited_by_count, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "DROP INDEX IF EXISTS ix_corpus_unopened_subfield_cited_sample",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_unopened_subfield_cited_sample",
+    ),
+    (
+        "ix_corpus_unopened_cited_sample",
+        "CREATE INDEX IF NOT EXISTS ix_corpus_unopened_cited_sample ON corpus_papers (cited_by_count, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_unopened_cited_sample ON corpus_papers (cited_by_count, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "DROP INDEX IF EXISTS ix_corpus_unopened_cited_sample",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_unopened_cited_sample",
+    ),
+    (
+        "ix_corpus_unopened_topic_field_sample",
+        "CREATE INDEX IF NOT EXISTS ix_corpus_unopened_topic_field_sample ON corpus_papers (topic_field_id, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_unopened_topic_field_sample ON corpus_papers (topic_field_id, sample_key) WHERE paper_id IS NULL AND status = 'indexed' AND retracted = false",
+        "DROP INDEX IF EXISTS ix_corpus_unopened_topic_field_sample",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_unopened_topic_field_sample",
+    ),
+    (
+        "ix_corpus_cited_null",
+        "CREATE INDEX IF NOT EXISTS ix_corpus_cited_null ON corpus_papers (id) WHERE cited_by_count IS NULL",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_corpus_cited_null ON corpus_papers (id) WHERE cited_by_count IS NULL",
+        "DROP INDEX IF EXISTS ix_corpus_cited_null",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_corpus_cited_null",
     ),
 )
 

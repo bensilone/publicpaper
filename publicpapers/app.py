@@ -1360,7 +1360,7 @@ def create_app(settings: Settings) -> FastAPI:
                     "assignment_is_not_selectable",
                     "An assignment body must be an empty JSON object. Preferences choose the work.",
                 ) from exc
-        from publicpapers.assignment_filters import parse_assignment_filter, widen_assignment_filter
+        from publicpapers.assignment_filters import parse_assignment_filter
 
         try:
             assignment_filter = parse_assignment_filter(topic, citation_tier)
@@ -1377,8 +1377,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "bad_topic",
                 "topic must be a broad field or a sub-category from GET /api/topics.",
             ) from exc
-        assignment_filter = widen_assignment_filter(session, settings, assignment_filter)
         lease, item = assign_item(session, contributor, settings, assignment_filter)
+        assignment_filter = session.info.get("effective_assignment_filter") or assignment_filter
         paper = session.get(Paper, item.paper_id)
         if settings.lookup_notices and paper is not None:
             from publicpapers.notices import ensure_paper_notices

@@ -1,12 +1,16 @@
 """Optional topic, sub-category, and citation-tier assignment filters."""
 
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from publicpapers.assignment_filters import (
     parse_assignment_filter,
+    pool_floor_statements,
     pool_meets_floor,
+    reset_filter_pool_cache,
     widen_assignment_filter,
 )
+from publicpapers.corpus.sample import sample_statement
 from publicpapers.corpus.materialize import corpus_storage
 from publicpapers.corpus.sample import sample_indexed
 from publicpapers.models import CorpusPaper, Item, Paper
@@ -128,7 +132,7 @@ def test_subcategory_and_citation_tier_return_matching_papers(client):
     assert cardio[0] != assigned.json()["item"]["id"]
 
 
-def test_alzheimers_alias_matches_neurodegenerative_papers(client):
+def test_alzheimers_alias_matches_neurology_subfields(client):
     client.app.state.settings.min_filter_pool_size = 1
     target = add_paper(
         client,
@@ -136,7 +140,7 @@ def test_alzheimers_alias_matches_neurodegenerative_papers(client):
         field="medicine",
         texts=[("statistic", MEAN_OK)],
     )
-    add_paper(client, doi="10.7/neuro-other", field="medicine", texts=[("statistic", MEAN_OK)])
+    other = add_paper(client, doi="10.7/cardio-other", field="medicine", texts=[("statistic", MEAN_OK)])
     _stamp(
         client,
         "10.7/alzheimer",
@@ -147,10 +151,10 @@ def test_alzheimers_alias_matches_neurodegenerative_papers(client):
     )
     _stamp(
         client,
-        "10.7/neuro-other",
-        topic_subfield_id="2728",
-        topic_subfield="Neurology (clinical)",
-        title="Migraine treatment in a cohort",
+        "10.7/cardio-other",
+        topic_subfield_id="2705",
+        topic_subfield="Cardiology and Cardiovascular Medicine",
+        title="Cardiology treatment in a cohort",
         cited_by_count=12,
     )
     make_user(client, "alz-reader")
@@ -162,6 +166,7 @@ def test_alzheimers_alias_matches_neurodegenerative_papers(client):
     )
     assert assigned.status_code == 200, assigned.text
     assert assigned.json()["item"]["id"] == target[0]
+    assert assigned.json()["item"]["id"] != other[0]
 
 
 def test_invalid_topic_and_citation_tier_are_rejected(client):
@@ -464,5 +469,114 @@ def test_filtered_assignment_can_open_a_matching_corpus_paper(client):
         assert other.paper_id is None
         paper = session.get(Paper, opened.paper_id)
         assert paper.topic_subfield_id == "2730"
+    finally:
+        session.close()
+
+
+def _compiled_sql(statement, dialect) -> str:
+    return str(statement.compile(dialect=dialect, compile_kwargs={"literal_binds": True}))
+
+
+def test_filter_sql_is_indexable_and_has_no_like_or_coalesce():
+    filt = parse_assignment_filter("oncology", "highly_cited")
+    paper_stmt, corpus_stmt = pool_floor_statements(filt)
+    sample = sample_statement(
+        fields=None,
+        eras=None,
+        band="rich",
+        probe=10,
+        wrap=False,
+        assignment_filter=filt,
+    )
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        for statement in (paper_stmt, corpus_stmt, sample):
+            sql = _compiled_sql(statement, dialect).casefold()
+            assert "like" not in sql
+            assert "coalesce" not in sql
+            assert "cited_by_count >=" in sql or "cited_by_count>=" in sql.replace(" ", "")
+            assert "topic_subfield_id" in sql
+
+
+def test_existing_lease_skips_the_pool_floor(client, monkeypatch):
+    client.app.state.settings.min_filter_pool_size = 1
+    add_paper(client, doi="10.7/lease-skip", field="medicine", texts=[("statistic", MEAN_OK)])
+    _stamp(client, "10.7/lease-skip", topic_subfield_id="2730", topic_subfield="Oncology", cited_by_count=80)
+    make_user(client, "lease-skip")
+    first = client.post(
+        "/api/assignments",
+        headers=auth("lease-skip"),
+        params={"topic": "oncology"},
+        json={},
+    )
+    assert first.status_code == 200, first.text
+    calls = {"n": 0}
+
+    def boom(*_args, **_kwargs):
+        calls["n"] += 1
+        raise AssertionError("pool floor ran while a lease was open")
+
+    monkeypatch.setattr("publicpapers.assignment_filters.widen_assignment_filter", boom)
+    monkeypatch.setattr("publicpapers.service.widen_assignment_filter", boom, raising=False)
+    again = client.post(
+        "/api/assignments",
+        headers=auth("lease-skip"),
+        params={"topic": "oncology"},
+        json={},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["lease_id"] == first.json()["lease_id"]
+    assert calls["n"] == 0
+
+
+def test_pool_floor_cache_can_be_reset(client):
+    settings = client.app.state.settings
+    settings.min_filter_pool_size = 1
+    add_paper(client, doi="10.7/cache-onc", field="medicine", texts=[("statistic", MEAN_OK)])
+    _stamp(client, "10.7/cache-onc", topic_subfield_id="2730", topic_subfield="Oncology")
+    session = client.app.state.Session()
+    try:
+        filt = parse_assignment_filter("oncology", "any")
+        first = widen_assignment_filter(session, settings, filt)
+        second = widen_assignment_filter(session, settings, filt)
+        assert first == second
+        reset_filter_pool_cache()
+        third = widen_assignment_filter(session, settings, filt)
+        assert third.topic == "oncology"
+    finally:
+        session.close()
+
+
+def test_citation_backfill_copies_stored_counts_without_openalex(client):
+    from publicpapers.corpus.metadata import backfill_cited_by_count
+    from publicpapers.models import CitationWork
+
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        paper_id = add_paper(client, doi="10.7/cite-backfill", field="medicine", texts=[("statistic", MEAN_OK)])
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.7/cite-backfill"))
+        paper.cited_by_count = None
+        session.add(
+            CitationWork(
+                id=new_id(),
+                openalex_id="https://openalex.org/W7001",
+                doi="10.7/cite-backfill",
+                title="Cited work",
+                cited_by_count=44,
+                paper_id=paper.id,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+        class _NoHttp:
+            def breaker_allow(self, _host):
+                return False
+
+        result = backfill_cited_by_count(session, _NoHttp(), limit=10, contact="test@example.test")
+        session.refresh(paper)
+        assert result["copied"] >= 1
+        assert paper.cited_by_count == 44
+        del paper_id
     finally:
         session.close()

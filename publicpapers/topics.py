@@ -56,32 +56,29 @@ def field_for_topic_name(name: str) -> str | None:
     return _bucket_from_openalex_id(f"https://openalex.org/fields/{field_id}")
 
 
-# High-interest sub-categories. Ids are OpenAlex subfield ids stored on the row.
-# name_terms narrow a subfield when the public name is tighter than that subfield.
+# High-interest sub-categories. Ids are OpenAlex field and subfield ids stored
+# on the row. Matching is exact id equality so assignment stays index-backed.
 SUBCATEGORIES: dict[str, dict] = {
     "oncology": {
         "label": "Oncology",
         "parent": "medicine",
         "aliases": ("cancer", "cancer research", "tumour", "tumor"),
         "subfield_ids": ("2730", "1306"),
-        "subfield_names": ("oncology", "cancer research"),
-        "name_terms": (),
+        "subfield_names": ("Oncology", "Cancer Research"),
     },
     "cardiology": {
         "label": "Cardiology",
         "parent": "medicine",
         "aliases": ("cardiovascular", "cardiovascular medicine", "heart"),
         "subfield_ids": ("2705",),
-        "subfield_names": ("cardiology and cardiovascular medicine", "cardiology"),
-        "name_terms": (),
+        "subfield_names": ("Cardiology and Cardiovascular Medicine",),
     },
     "neurology": {
         "label": "Neurology",
         "parent": "medicine",
         "aliases": ("clinical neurology",),
         "subfield_ids": ("2728", "2808"),
-        "subfield_names": ("neurology", "neurology (clinical)"),
-        "name_terms": (),
+        "subfield_names": ("Neurology (clinical)", "Neurology"),
     },
     "alzheimers": {
         "label": "Alzheimer's and neurodegenerative disease",
@@ -94,84 +91,72 @@ SUBCATEGORIES: dict[str, dict] = {
             "neurodegeneration",
             "neurodegenerative disease",
         ),
-        "subfield_ids": ("2728", "2808", "2804"),
-        "subfield_names": ("neurology", "neurology (clinical)", "cellular and molecular neuroscience"),
-        "name_terms": (
-            "alzheimer",
-            "dementia",
-            "neurodegener",
-            "parkinson",
-            "huntington",
-            "amyotrophic",
-            "lewy",
-            "frontotemporal",
+        # OpenAlex has no Alzheimer subfield. Use the stored neurology and
+        # neuroscience subfield ids rather than a title scan.
+        "subfield_ids": ("2728", "2808", "2804", "2805"),
+        "subfield_names": (
+            "Neurology (clinical)",
+            "Neurology",
+            "Cellular and Molecular Neuroscience",
+            "Cognitive Neuroscience",
         ),
     },
     "neuroscience": {
         "label": "Neuroscience",
         "parent": "biology",
         "aliases": ("neuro",),
-        "subfield_ids": (),
+        "subfield_ids": ("2801", "2802", "2803", "2804", "2805", "2806", "2807", "2808", "2809"),
         "field_ids": ("28",),
         "subfield_names": (),
-        "name_terms": (),
     },
     "immunology": {
         "label": "Immunology",
         "parent": "biology",
         "aliases": ("immune", "immunology and allergy"),
         "subfield_ids": ("2403", "2723"),
-        "subfield_names": ("immunology", "immunology and allergy"),
-        "name_terms": (),
+        "subfield_names": ("Immunology", "Immunology and Allergy"),
     },
     "genetics": {
         "label": "Genetics",
         "parent": "biology",
         "aliases": ("genomics", "molecular genetics"),
         "subfield_ids": ("1311", "2716"),
-        "subfield_names": ("genetics", "genetics (clinical)"),
-        "name_terms": (),
+        "subfield_names": ("Genetics", "Genetics (clinical)"),
     },
     "psychiatry": {
         "label": "Psychiatry",
         "parent": "medicine",
         "aliases": ("mental health", "psychiatry and mental health"),
         "subfield_ids": ("2738", "2803"),
-        "subfield_names": ("psychiatry and mental health", "biological psychiatry"),
-        "name_terms": (),
+        "subfield_names": ("Psychiatry and Mental Health", "Biological Psychiatry"),
     },
     "infectious_disease": {
         "label": "Infectious disease",
         "parent": "medicine",
         "aliases": ("infectious diseases", "infection", "virology"),
-        "subfield_ids": ("2725", "2406", "2404"),
-        "subfield_names": ("infectious diseases", "virology", "microbiology"),
-        "name_terms": (),
+        "subfield_ids": ("2725", "2406"),
+        "subfield_names": ("Infectious Diseases", "Virology"),
     },
     "endocrinology": {
         "label": "Diabetes and endocrinology",
         "parent": "medicine",
         "aliases": ("diabetes", "endocrine", "endocrinology diabetes and metabolism"),
         "subfield_ids": ("2712", "1310"),
-        "subfield_names": ("endocrinology, diabetes and metabolism", "endocrinology"),
-        "name_terms": (),
+        "subfield_names": ("Endocrinology, Diabetes and Metabolism", "Endocrinology"),
     },
     "climate": {
         "label": "Climate",
         "parent": "other",
         "aliases": ("climate change", "global change"),
         "subfield_ids": ("2306",),
-        "field_ids": ("23", "19"),
-        "subfield_names": ("global and planetary change",),
-        "name_terms": ("climate",),
+        "subfield_names": ("Global and Planetary Change",),
     },
     "machine_learning": {
         "label": "Machine learning",
         "parent": "computer_science",
         "aliases": ("machine learning", "deep learning", "artificial intelligence", "ml"),
         "subfield_ids": ("1702",),
-        "subfield_names": ("artificial intelligence",),
-        "name_terms": (),
+        "subfield_names": ("Artificial Intelligence",),
     },
 }
 

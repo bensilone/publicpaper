@@ -292,6 +292,127 @@ def _apply_openalex(draft, work: dict) -> None:
             pass
 
 
+def backfill_cited_by_count(
+    session: Session,
+    http: PoliteClient,
+    *,
+    limit: int,
+    contact: str,
+    batch_size: int = 25,
+) -> dict:
+    """Fill missing cited_by_count values in small committed batches.
+
+    Citation-web rows are copied first. Remaining DOI rows ask OpenAlex.
+    Each batch commits on its own so a long run does not hold corpus_papers.
+    """
+    from publicpapers.models import CitationWork, Paper
+
+    copied = 0
+    fetched = 0
+    remaining = max(0, int(limit))
+    batch_size = max(1, min(100, int(batch_size)))
+    copied += _copy_citation_counts(session, CorpusPaper, CitationWork.corpus_id, remaining)
+    remaining = max(0, limit - copied)
+    copied += _copy_citation_counts(session, Paper, CitationWork.paper_id, remaining)
+    remaining = max(0, limit - copied)
+    if remaining <= 0:
+        return {"copied": copied, "fetched": 0, "updated": copied}
+    mailto, api_key = openalex_credentials(contact)
+    while remaining > 0:
+        if not http.breaker_allow(_OPENALEX_HOST):
+            break
+        rows = list(
+            session.scalars(
+                select(CorpusPaper)
+                .where(
+                    CorpusPaper.cited_by_count.is_(None),
+                    CorpusPaper.doi.is_not(None),
+                )
+                .order_by(CorpusPaper.id)
+                .limit(min(batch_size, remaining))
+            )
+        )
+        if not rows:
+            break
+        try:
+            works = _openalex(http, [row.doi for row in rows if row.doi], mailto, api_key)
+        except (RateLimited, UpstreamError, ValueError):
+            break
+        for row in rows:
+            work = works.get(row.doi or "")
+            if work is None or work.get("cited_by_count") is None:
+                continue
+            try:
+                cited = int(work.get("cited_by_count") or 0)
+            except (TypeError, ValueError):
+                continue
+            row.cited_by_count = cited
+            if row.paper_id:
+                paper = session.get(Paper, row.paper_id)
+                if paper is not None and paper.cited_by_count is None:
+                    paper.cited_by_count = cited
+            fetched += 1
+        session.commit()
+        remaining -= len(rows)
+    paper_remaining = max(0, limit - copied - fetched)
+    while paper_remaining > 0:
+        if not http.breaker_allow(_OPENALEX_HOST):
+            break
+        papers = list(
+            session.scalars(
+                select(Paper)
+                .where(
+                    Paper.cited_by_count.is_(None),
+                    Paper.doi.is_not(None),
+                    Paper.source != "calibration",
+                )
+                .order_by(Paper.id)
+                .limit(min(batch_size, paper_remaining))
+            )
+        )
+        if not papers:
+            break
+        try:
+            works = _openalex(http, [paper.doi for paper in papers if paper.doi], mailto, api_key)
+        except (RateLimited, UpstreamError, ValueError):
+            break
+        for paper in papers:
+            work = works.get(paper.doi or "")
+            if work is None or work.get("cited_by_count") is None:
+                continue
+            try:
+                paper.cited_by_count = int(work.get("cited_by_count") or 0)
+            except (TypeError, ValueError):
+                continue
+            fetched += 1
+        session.commit()
+        paper_remaining -= len(papers)
+    return {"copied": copied, "fetched": fetched, "updated": copied + fetched}
+
+
+def _copy_citation_counts(session: Session, model, link_column, limit: int) -> int:
+    from publicpapers.models import CitationWork
+
+    if limit <= 0:
+        return 0
+    rows = list(
+        session.execute(
+            select(model, CitationWork.cited_by_count)
+            .join(CitationWork, link_column == model.id)
+            .where(model.cited_by_count.is_(None))
+            .order_by(model.id)
+            .limit(limit)
+        )
+    )
+    updated = 0
+    for row, cited in rows:
+        row.cited_by_count = int(cited or 0)
+        updated += 1
+    if updated:
+        session.commit()
+    return updated
+
+
 def _note_code_links(session, row, work: dict) -> None:
     """Pin repository links already present in metadata. Never downloads the repository."""
     if not getattr(row, "paper_id", None):

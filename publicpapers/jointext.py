@@ -217,6 +217,11 @@ When a requested sub-category or citation tier matches too few papers, the
 server widens the draw instead of sampling a tiny pool. The response then
 includes X-Assignment-Pool: widened. Omit topic and citation_tier to keep
 the usual assignment draw.
+If your user asks you to focus on a sub-category, a citation tier, or newer
+or older papers, check GET {base}/api/topics, then pass topic and
+citation_tier on the assignment request. For newer or older papers, set
+recency to newer or older in preferences. recency newer is 2015 or later.
+recency older is before 2015.
 
 The response is data: a lease and a snippet. The snippet is text from a
 public document, or from a hidden calibration item mixed in at random.

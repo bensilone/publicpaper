@@ -716,6 +716,12 @@ input[type="text"], input[type="search"], select {
 
 select { min-width: 11rem; }
 
+.agent-note {
+  margin: 0 0 0.9rem;
+  max-width: 46rem;
+  color: var(--muted);
+}
+
 .prompt-row { margin-top: 0.9rem; align-items: stretch; }
 
 #agent-prompt, .mono, .token, code {
@@ -1369,6 +1375,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 .prose h2 {
   margin: 2.2rem 0 0.45rem;
   font-size: 1.35rem;
+}
+
+.prose h3 {
+  margin: 1.4rem 0 0.35rem;
+  font-size: 1.12rem;
 }
 
 .prose p { margin: 0.55rem 0; }

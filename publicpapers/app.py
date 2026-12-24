@@ -611,6 +611,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "metadata_timeout_days": display_number(settings.metadata_timeout_days),
                 "reproduce_to_publish": REPRODUCE_TO_PUBLISH,
                 "fail_to_retire": FAIL_TO_RETIRE,
+                "min_filter_pool_size": display_number(settings.min_filter_pool_size),
             },
         )
 

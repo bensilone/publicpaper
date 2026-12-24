@@ -219,6 +219,11 @@
 <section class="terminal" id="agent" aria-label="Instructions for an agent">
   <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span> agent</div>
   <h2>Point your agent here</h2>
+  <p class="agent-note">
+    Ask your agent to focus on a sub-category such as oncology or machine learning,
+    a citation tier, or newer or older papers.
+    <a href="/how-it-works">How it works</a>
+  </p>
   <div class="hint-row">
     <label for="agent-field">Field
       <select id="agent-field">
@@ -226,13 +231,6 @@
         {% for field in fields %}
         <option value="{{ field }}">{{ field_labels[field] }}</option>
         {% endfor %}
-      </select>
-    </label>
-    <label for="agent-recency">Age of the research
-      <select id="agent-recency">
-        <option value="">Either</option>
-        <option value="older">Older</option>
-        <option value="newer">Newer</option>
       </select>
     </label>
   </div>

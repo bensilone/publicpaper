@@ -125,6 +125,15 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Copy for your agent" in page.text
     assert "http://localhost:8000/join.txt" in page.text
     assert "check public research papers" in page.text
+    assert 'id="agent-field"' in page.text
+    assert 'id="agent-recency"' not in page.text
+    assert "Age of the research" not in page.text
+    assert "Ask your agent to focus on a sub-category" in page.text
+    assert 'href="/how-it-works"' in page.text
+    script = client.get("/static/site.js").text
+    assert "agent-recency" not in script
+    assert "older research" not in script
+    assert "newer research" not in script
     assert "seeded random-number generator" in page.text
     assert "prize" not in page.text.casefold()
     assert 'id="theme-toggle"' in page.text

@@ -51,6 +51,7 @@ def test_header_keeps_how_it_works_and_leaderboard_visible(client):
     assert ">Sign in</a>" in nav
     assert 'href="/me"' not in nav
     assert 'href="/me/confirmed"' not in nav
+    assert 'href="/my-submissions"' not in nav
 
 
 def test_header_groups_the_other_links_in_the_more_menu(client):
@@ -78,11 +79,15 @@ def test_signed_in_header_keeps_account_and_groups_confirmed_studies(client):
     page = client.get("/", headers={"Authorization": "Bearer dev:nav-reader"})
     nav = _nav(page.text)
     menu = _more_menu(nav)
+    before_more = nav[: nav.index('id="nav-more-toggle"')]
     assert 'href="/me"' in nav
     assert ">Account</a>" in nav
     assert 'href="/me"' not in menu
     assert 'href="/me/confirmed"' in menu
     assert ">Confirmed studies</a>" in menu
+    assert 'href="/my-submissions"' in menu
+    assert ">My submissions</a>" in menu
+    assert 'href="/my-submissions"' not in before_more
 
 
 def test_nav_script_and_styles_support_the_more_menu(client):

@@ -37,6 +37,7 @@ from publicpapers.service import (
     assign_item,
     lease_paper_context,
     contributor_confirmed_papers,
+    contributor_own_submissions,
     contributor_from_bearer,
     contributor_public,
     list_api_tokens,
@@ -298,6 +299,15 @@ def create_app(settings: Settings) -> FastAPI:
             return RedirectResponse(target, status_code=308)
         return await call_next(request)
 
+    @app.middleware("http")
+    async def private_account_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/my-submissions" or path == "/api/me/submissions":
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def _refresh_paper_notices(session, doi: str) -> None:
@@ -419,7 +429,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/robots.txt", response_class=PlainTextResponse)
     def robots():
         base = settings.public_base_url.rstrip("/")
-        return PlainTextResponse(f"User-agent: *\nAllow: /\nSitemap: {base}/sitemap.xml\n")
+        return PlainTextResponse(
+            "User-agent: *\n"
+            "Allow: /\n"
+            "Disallow: /my-submissions\n"
+            f"Sitemap: {base}/sitemap.xml\n"
+        )
 
     @app.get("/sitemap.xml")
     def sitemap():
@@ -1087,6 +1102,44 @@ def create_app(settings: Settings) -> FastAPI:
             },
         )
 
+    @app.get("/my-submissions", response_class=HTMLResponse)
+    def my_submissions_page(
+        request: Request,
+        page: int = 1,
+        status: str = "",
+        session: Session = Depends(db_session),
+    ):
+        contributor = _session_contributor(request, session)
+        if contributor is None:
+            return RedirectResponse("/auth/github", status_code=302)
+        if page < 1:
+            page = 1
+        wanted = status.strip().lower()
+        if wanted not in {"pending", "confirmed"}:
+            wanted = ""
+        payload = contributor_own_submissions(
+            session,
+            contributor.id,
+            page=page,
+            limit=20,
+            status=wanted or None,
+        )
+        return templates.TemplateResponse(
+            request,
+            "my_submissions.html",
+            {
+                "submissions": payload["submissions"],
+                "page": payload["page"],
+                "limit": payload["limit"],
+                "status": payload["status"],
+                "total": payload["total"],
+                "summary_total": payload["summary_total"],
+                "pending_count": payload["pending_count"],
+                "confirmed_count": payload["confirmed_count"],
+                "page_count": max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"]),
+            },
+        )
+
     @app.get("/api/me/tokens")
     def api_list_tokens(
         token: str = Depends(presented_token),
@@ -1134,6 +1187,22 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = Depends(db_session),
     ):
         return contributor_confirmed_papers(session, contributor.id, page=page, limit=limit)
+
+    @app.get("/api/me/submissions")
+    def api_me_submissions(
+        page: int = 1,
+        limit: int = 20,
+        status: str = "",
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return contributor_own_submissions(
+            session,
+            contributor.id,
+            page=page,
+            limit=limit,
+            status=status or None,
+        )
 
     @app.get("/api/me/preferences")
     def api_get_preferences(

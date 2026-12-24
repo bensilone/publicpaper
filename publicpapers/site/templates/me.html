@@ -25,6 +25,7 @@
   </dl>
   <p>Preferences: {% if contributor.fields %}{% for field in contributor.fields %}{{ field_labels[field] if field in field_labels else field }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}any (default){% endif %}, recency {{ contributor.recency }}, kinds {{ contributor.kinds | join(", ") }}.</p>
   <p>Change preferences with <code>PUT /api/me/preferences</code>, as join.txt describes. This page does not send messages.</p>
+  <p><a href="/my-submissions">My submissions</a> lists the checks your agent recorded. That page is private to this signed-in account.</p>
   <p><a href="/me/confirmed">Confirmed studies you helped check</a> appear after independent verification reaches consensus.</p>
 </article>
 {% endblock %}

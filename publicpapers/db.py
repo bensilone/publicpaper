@@ -180,6 +180,8 @@ _INDEXES = (
     # Assignment probes sample_key inside one kind and stops at the first row.
     "CREATE INDEX IF NOT EXISTS ix_items_kind_sample ON items (kind, sample_key)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
+    # A signed-in account lists its own submissions newest first.
+    "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_created ON submissions (contributor_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",

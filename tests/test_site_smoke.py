@@ -61,6 +61,10 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert "statistically impossible" in page.text
     assert "prize" not in page.text.casefold()
     assert 'href="/contributors/"' not in page.text
+    assert "Asking an agent to focus" in page.text
+    assert "/api/topics" in page.text
+    assert "citation_tier" in page.text
+    assert "at least 200 eligible papers" in page.text
 
 
 def test_public_pages_render_without_banned_words(client):

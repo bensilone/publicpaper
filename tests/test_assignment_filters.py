@@ -62,9 +62,22 @@ def test_topics_discovery_lists_broad_fields_subcategories_and_tiers(client):
     assert "eligible" not in dumped
     how = client.get("/how-it-works").text
     assert "citation tier" in how.casefold()
+    assert "/api/topics" in how
+    assert "oncology" in how
+    assert "machine_learning" in how
+    assert "highly_cited" in how
+    assert "landmark" in how
+    assert "recency" in how
+    assert "at least" in how.casefold()
+    assert "200" in how
     join = client.get("/join.txt").text
     assert "GET" in join and "/api/topics" in join
     assert "citation_tier" in join
+    assert "topic" in join
+    assert "recency to newer or older" in join
+    home = client.get("/").text
+    assert 'id="agent-recency"' not in home
+    assert "Ask your agent to focus" in home
 
 
 def test_broad_topic_query_matches_the_existing_field_pool(client):

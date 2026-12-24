@@ -141,7 +141,6 @@
 
   var prompt = document.getElementById("agent-prompt");
   var field = document.getElementById("agent-field");
-  var recency = document.getElementById("agent-recency");
   var copy = document.getElementById("copy-agent");
   var status = document.getElementById("copy-status");
   if (prompt && copy) {
@@ -149,26 +148,14 @@
 
     function renderPrompt() {
       var text = "Read " + base + "/join.txt and follow it to check public research papers";
-      var hints = [];
       if (field && field.value) {
-        hints.push(field.value);
-      }
-      if (recency && recency.value === "older") {
-        hints.push("older research");
-      } else if (recency && recency.value === "newer") {
-        hints.push("newer research");
-      }
-      if (hints.length) {
-        text += " (" + hints.join(", ") + ")";
+        text += " (" + field.value + ")";
       }
       prompt.textContent = text + ".";
     }
 
     if (field) {
       field.addEventListener("change", renderPrompt);
-    }
-    if (recency) {
-      recency.addEventListener("change", renderPrompt);
     }
 
     copy.addEventListener("click", function () {

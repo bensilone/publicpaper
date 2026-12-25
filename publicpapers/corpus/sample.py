@@ -31,7 +31,9 @@ def sample_statement(
     `band` is `rich` (tables or statistics), `checkable` (supplementary or
     references, and not already rich), or `other`. `wrap` is the second probe
     when nothing sits at or above `probe`: it reads the lowest key, which is
-    the uniform wrap to the start of the range.
+    the uniform wrap to the start of the range. Recency probes pass
+    `eras=["older", "unknown"]` or `eras=["newer", "unknown"]`; partial
+    indexes on those IN lists keep the sample_key order.
     """
     statement = select(CorpusPaper).where(
         CorpusPaper.status == "indexed",

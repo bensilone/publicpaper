@@ -647,6 +647,198 @@ def test_assignment_probe_on_one_million_rows(client):
         session.close()
 
 
+_ERA_INDEXES = (
+    "ix_corpus_sample_older",
+    "ix_corpus_sample_newer",
+    "ix_corpus_sample_field_older",
+    "ix_corpus_sample_field_newer",
+    "ix_corpus_sample_era_older",
+    "ix_corpus_sample_era_newer",
+)
+
+
+def test_corpus_era_sample_indexes_exist(tmp_path):
+    settings = _settings(tmp_path)
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            names = {
+                row[0]
+                for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'corpus_papers'"))
+            }
+        else:
+            names = {
+                row[0]
+                for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'index'"))
+            }
+    for name in _ERA_INDEXES:
+        assert name in names
+
+
+def _explain_sample(engine, statement) -> str:
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    with engine.connect() as conn:
+        return "\n".join(row[0] for row in conn.execute(text("EXPLAIN " + sql)))
+
+
+def test_recency_sample_probes_use_era_partial_indexes(client):
+    """Older and newer draws must not scan the other era's sample_key range."""
+    from publicpapers.assignment_filters import parse_assignment_filter
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("era sample plans are a postgres check")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO corpus_papers (
+                  id, title, year, field, redistributable, source, source_url,
+                  has_tables, has_supplementary, has_statistics, n_refs, checkable,
+                  rich, priority, status, sample_key, era, retracted, enrichment_pending,
+                  topic_subfield_id, cited_by_count, created_at, updated_at
+                )
+                SELECT
+                  lpad(i::text, 36, '0'),
+                  'Paper ' || i,
+                  CASE WHEN i % 25 = 0 THEN 2004 WHEN i % 40 = 0 THEN NULL ELSE 2020 END,
+                  (ARRAY['biology','medicine','chemistry','physics','math'])[1 + (i % 5)],
+                  false,
+                  'europepmc',
+                  'https://example.test/' || i,
+                  (i % 2 = 0),
+                  (i % 7 = 0),
+                  (i % 3 = 0),
+                  (i % 11),
+                  (i % 13 <> 0),
+                  (i % 2 = 0 OR i % 3 = 0),
+                  0,
+                  'indexed',
+                  mod((i::bigint * 1103515245 + 12345), 2147483647)::integer,
+                  CASE WHEN i % 25 = 0 THEN 'older' WHEN i % 40 = 0 THEN 'unknown' ELSE 'newer' END,
+                  false,
+                  false,
+                  CASE WHEN i % 6 = 0 THEN '2730' ELSE '2705' END,
+                  (i % 250),
+                  NOW(),
+                  NOW()
+                FROM generate_series(1, 80000) AS s(i)
+                """
+            )
+        )
+        conn.execute(text("ANALYZE corpus_papers"))
+
+    probes = []
+    era_indexes = {
+        "older": (
+            "ix_corpus_sample_older",
+            "ix_corpus_sample_field_older",
+            "ix_corpus_sample_era_older",
+        ),
+        "newer": (
+            "ix_corpus_sample_newer",
+            "ix_corpus_sample_field_newer",
+            "ix_corpus_sample_era_newer",
+        ),
+    }
+    for eras, tag in ((["older", "unknown"], "older"), (["newer", "unknown"], "newer")):
+        for band in ("rich", "checkable", "other"):
+            for wrap in (False, True):
+                probes.append(
+                    (
+                        f"{tag} {band} wrap={wrap}",
+                        sample_statement(
+                            fields=None,
+                            eras=eras,
+                            band=band,
+                            probe=100,
+                            wrap=wrap,
+                        ),
+                        tag,
+                    )
+                )
+        probes.append(
+            (
+                f"{tag} rich biology",
+                sample_statement(
+                    fields=["biology"],
+                    eras=eras,
+                    band="rich",
+                    probe=100,
+                    wrap=False,
+                ),
+                tag,
+            )
+        )
+        probes.append(
+            (
+                f"{tag} rich oncology cited",
+                sample_statement(
+                    fields=None,
+                    eras=eras,
+                    band="rich",
+                    probe=100,
+                    wrap=False,
+                    assignment_filter=parse_assignment_filter("oncology", "highly_cited"),
+                ),
+                tag,
+            )
+        )
+
+    for label, statement, tag in probes:
+        plan = _explain_sample(engine, statement)
+        assert "Seq Scan on corpus_papers" not in plan, f"{label}\n{plan}"
+        assert any(name in plan for name in era_indexes[tag]), f"{label}\n{plan}"
+        assert "Sort" not in plan, f"{label}\n{plan}"
+        # Era belongs in the partial-index predicate, not a residual filter
+        # that walks the other recency's rows.
+        assert "Filter: ((era)" not in plan, f"{label}\n{plan}"
+
+    session = client.app.state.Session()
+    try:
+        started = time.perf_counter()
+        older = sample_indexed(session, fields=None, eras=["older", "unknown"])
+        older_s = time.perf_counter() - started
+        started = time.perf_counter()
+        newer = sample_indexed(session, fields=None, eras=["newer", "unknown"])
+        newer_s = time.perf_counter() - started
+        assert older is not None and older.era in {"older", "unknown"}
+        assert newer is not None and newer.era in {"newer", "unknown"}
+        assert older_s < 1.0, older_s
+        assert newer_s < 1.0, newer_s
+    finally:
+        session.close()
+
+    # A rich probe with no matching older row used to walk every rich newer
+    # paper. The partial index finishes that miss without a table scan.
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE corpus_papers SET rich = false WHERE era IN ('older', 'unknown')"))
+        conn.execute(text("ANALYZE corpus_papers"))
+    miss = sample_statement(
+        fields=None,
+        eras=["older", "unknown"],
+        band="rich",
+        probe=1,
+        wrap=False,
+    )
+    miss_sql = str(miss.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    with engine.connect() as conn:
+        miss_plan = "\n".join(row[0] for row in conn.execute(text("EXPLAIN ANALYZE " + miss_sql)))
+    assert "Seq Scan on corpus_papers" not in miss_plan, miss_plan
+    assert "ix_corpus_sample_older" in miss_plan, miss_plan
+    session = client.app.state.Session()
+    try:
+        started = time.perf_counter()
+        row = session.scalars(miss).first()
+        elapsed = time.perf_counter() - started
+        assert row is None
+        assert elapsed < 1.0, f"empty older rich probe took {elapsed:.3f}s\n{miss_plan}"
+    finally:
+        session.close()
+
+
 class _Blob:
     def __init__(self, xml: bytes):
         self.xml = xml

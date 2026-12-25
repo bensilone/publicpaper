@@ -222,3 +222,37 @@ def test_corpus_index_build_does_not_block_writers(client):
             )
         ).scalar()
     assert valid is True
+
+
+def test_corpus_era_index_build_uses_concurrently(client):
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("concurrent index builds are a postgres behavior")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS ix_corpus_sample_older"))
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        init_db(engine)
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    created = [statement for statement in seen if "ix_corpus_sample_older" in statement and "CREATE INDEX" in statement.upper()]
+    assert created
+    assert all("CONCURRENTLY" in statement.upper() for statement in created)
+    with engine.connect() as conn:
+        valid = conn.execute(
+            text(
+                """
+                SELECT idx.indisvalid
+                FROM pg_class AS rel
+                JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                WHERE rel.relname = 'ix_corpus_sample_older'
+                """
+            )
+        ).scalar()
+    assert valid is True

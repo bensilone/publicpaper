@@ -212,7 +212,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_open_questions_paper ON open_questions (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_leads_question ON leads (question_id)",
     # Assignment probes one indexed slice. Equalities lead, sample_key is the
-    # range, so LIMIT 1 does not sort the field. Era is a residual filter.
+    # range, so LIMIT 1 does not sort the field. recency=any uses these.
     """
     CREATE INDEX IF NOT EXISTS ix_corpus_sample_field
     ON corpus_papers (status, retracted, field, rich, sample_key)
@@ -220,6 +220,44 @@ _INDEXES = (
     """
     CREATE INDEX IF NOT EXISTS ix_corpus_sample_any
     ON corpus_papers (status, retracted, rich, sample_key)
+    """,
+    # recency=older / newer probe era IN (...). A btree on (era, sample_key)
+    # cannot walk sample_key order across two era values, so each recency has
+    # a partial index whose WHERE matches that IN list. Older rows are a small
+    # slice of corpus_papers; without these, a rich probe scans newer rows
+    # until the 5s assignment statement timeout.
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_older
+    ON corpus_papers (status, retracted, rich, sample_key)
+    WHERE era IN ('older', 'unknown')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_newer
+    ON corpus_papers (status, retracted, rich, sample_key)
+    WHERE era IN ('newer', 'unknown')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_field_older
+    ON corpus_papers (status, retracted, field, rich, sample_key)
+    WHERE era IN ('older', 'unknown')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_field_newer
+    ON corpus_papers (status, retracted, field, rich, sample_key)
+    WHERE era IN ('newer', 'unknown')
+    """,
+    # The "other" band leaves rich unconstrained, so sample_key must lead
+    # after status and retracted. Topic and citation filters stay residual:
+    # the older slice is small, and newer draws still match most rows.
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_era_older
+    ON corpus_papers (status, retracted, sample_key)
+    WHERE era IN ('older', 'unknown')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_corpus_sample_era_newer
+    ON corpus_papers (status, retracted, sample_key)
+    WHERE era IN ('newer', 'unknown')
     """,
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",

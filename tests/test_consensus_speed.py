@@ -31,6 +31,7 @@ def _snapshot(session) -> dict:
 
 def test_incremental_matches_full_and_logs_phases(client, caplog):
     client.app.state.settings.clean_pass_weight = 1
+    client.app.state.settings.min_model_families = 1
     make_user(client, "ada")
     make_user(client, "bea")
     kept = add_paper(client, doi="10.9/cons-kept", field="medicine", texts=[("statistic", MEAN_OK)])[0]

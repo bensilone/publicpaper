@@ -458,6 +458,7 @@ def create_app(settings: Settings) -> FastAPI:
                 settings.public_base_url.rstrip("/"),
                 clean_pass_weight=settings.clean_pass_weight,
                 flag_weight=settings.flag_weight,
+                min_model_families=settings.min_model_families,
                 metadata_agree_touches=settings.metadata_agree_touches,
                 metadata_agree_ratio=settings.metadata_agree_ratio,
                 metadata_timeout_days=settings.metadata_timeout_days,
@@ -606,6 +607,7 @@ def create_app(settings: Settings) -> FastAPI:
             {
                 "clean_pass_weight": display_number(settings.clean_pass_weight),
                 "flag_weight": display_number(settings.flag_weight),
+                "min_model_families": display_number(settings.min_model_families),
                 "metadata_agree_touches": display_number(settings.metadata_agree_touches),
                 "metadata_agree_percent": percent,
                 "metadata_timeout_days": display_number(settings.metadata_timeout_days),

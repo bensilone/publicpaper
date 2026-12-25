@@ -2120,6 +2120,7 @@ def _decision_for_submissions(
             test_total=contributor.test_total,
             clustered=contributor.id in zeroed,
         )
+        family, _label = normalize_model_family(submission.model)
         touches.append(
             Touch(
                 contributor_id=contributor.id,
@@ -2129,12 +2130,14 @@ def _decision_for_submissions(
                 quote=submission.quote,
                 evidence=sanitize_evidence(submission.server_evidence),
                 created_at=as_utc(submission.created_at),
+                model_family=family,
             )
         )
     return decide(
         touches,
         clean_weight=settings.clean_pass_weight,
         flag_weight=settings.flag_weight,
+        min_model_families=settings.min_model_families,
     )
 
 

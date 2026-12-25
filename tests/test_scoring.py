@@ -16,7 +16,11 @@ OLD = datetime(2018, 1, 1, tzinfo=timezone.utc)
 YOUNG = datetime(2026, 5, 28, tzinfo=timezone.utc)
 
 
-def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q"):
+_FAMILIES = ("claude", "chatgpt", "grok", "gemini", "deepseek")
+
+
+def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q", model_family=None):
+    family = _FAMILIES[i % len(_FAMILIES)] if model_family is None else model_family
     return Touch(
         contributor_id=f"c{i}",
         fingerprint=fingerprint,
@@ -25,6 +29,7 @@ def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q"):
         quote=quote,
         evidence={"check": "grim"},
         created_at=NOW + timedelta(minutes=i),
+        model_family=family,
     )
 
 
@@ -42,9 +47,11 @@ def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatc
     assert AGREE_TO_QUEUE == 3
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
     settings = Settings()
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 5
+    assert settings.min_model_families == 2
     assert FLAG_WEIGHT_MIN == 4
     assert FLAG_WEIGHT_MAX == 7
     assert FLAG_WEIGHT_MIN <= settings.flag_weight <= FLAG_WEIGHT_MAX
@@ -58,9 +65,11 @@ def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatc
     assert decide(flags[:3], clean_weight=3, flag_weight=FLAG_WEIGHT_MIN) is None
     monkeypatch.setenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", "9")
     monkeypatch.setenv("PUBLICPAPERS_FLAG_WEIGHT", "14")
+    monkeypatch.setenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", "3")
     overridden = Settings()
     assert overridden.clean_pass_weight == 9
     assert overridden.flag_weight == 14
+    assert overridden.min_model_families == 3
 
 
 def test_three_full_weights_confirm_a_clean_pass_and_two_do_not():

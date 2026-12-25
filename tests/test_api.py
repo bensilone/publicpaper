@@ -78,7 +78,19 @@ def add_paper(client, *, doi: str, field: str, texts: list[tuple[str, str]]) -> 
         session.close()
 
 
-def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: str, label: str = "consistent"):
+def confirm_model(index: int) -> str:
+    return ("claude-sonnet-4", "gpt-5")[index % 2]
+
+
+def lease_and_submit(
+    client,
+    name: str,
+    item_id: str,
+    extraction: dict,
+    quote: str,
+    label: str = "consistent",
+    model: str = "test-model",
+):
     session = client.app.state.Session()
     try:
         from publicpapers.models import Contributor
@@ -101,7 +113,7 @@ def lease_and_submit(client, name: str, item_id: str, extraction: dict, quote: s
         headers=auth(name),
         json={
             "lease_id": lease_id,
-            "model": "test-model",
+            "model": model,
             "quote": quote,
             "extraction": extraction,
             "label": label,
@@ -654,14 +666,20 @@ def test_a_public_result_below_the_launch_bar_returns_to_review(client):
     for index in range(5):
         name = f"demote-clean-{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK)
+        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK, model=confirm_model(index))
         assert response.status_code == 200, response.text
     flag_extraction = {"check": "grim", "mean": "5.23", "n": 10}
     for index in range(8):
         name = f"demote-flag-{index}"
         make_user(client, name)
         response = lease_and_submit(
-            client, name, flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+            client,
+            name,
+            flag_id,
+            flag_extraction,
+            MEAN_BAD,
+            label="statistically_impossible",
+            model=confirm_model(index),
         )
         assert response.status_code == 200, response.text
     assert client.get("/api/papers", params={"doi": "10.2/demote-clean"}).json()["status"] == "confirmed"
@@ -702,11 +720,11 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
     for index in range(2):
         name = f"bar-clean-{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK)
+        response = lease_and_submit(client, name, clean_id, extraction, MEAN_OK, model=confirm_model(index))
         assert response.status_code == 200, response.text
     assert client.get("/api/papers", params={"doi": "10.2/bar-clean"}).json()["status"] == "unconfirmed"
     make_user(client, "bar-clean-2")
-    response = lease_and_submit(client, "bar-clean-2", clean_id, extraction, MEAN_OK)
+    response = lease_and_submit(client, "bar-clean-2", clean_id, extraction, MEAN_OK, model=confirm_model(2))
     assert response.status_code == 200, response.text
     clean = client.get("/api/papers", params={"doi": "10.2/bar-clean"}).json()
     assert clean["status"] == "confirmed"
@@ -722,7 +740,9 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
     for index in range(2):
         name = f"bar-na-{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, table_id, reason, "Model fit", label="not_applicable")
+        response = lease_and_submit(
+            client, name, table_id, reason, "Model fit", label="not_applicable", model=confirm_model(index)
+        )
         assert response.status_code == 200, response.text
     session = client.app.state.Session()
     try:
@@ -730,7 +750,9 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
     finally:
         session.close()
     make_user(client, "bar-na-2")
-    response = lease_and_submit(client, "bar-na-2", table_id, reason, "Model fit", label="not_applicable")
+    response = lease_and_submit(
+        client, "bar-na-2", table_id, reason, "Model fit", label="not_applicable", model=confirm_model(2)
+    )
     assert response.status_code == 200, response.text
     session = client.app.state.Session()
     try:
@@ -746,13 +768,25 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
         name = f"bar-flag-{index}"
         make_user(client, name)
         response = lease_and_submit(
-            client, name, flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+            client,
+            name,
+            flag_id,
+            flag_extraction,
+            MEAN_BAD,
+            label="statistically_impossible",
+            model=confirm_model(index),
         )
         assert response.status_code == 200, response.text
     assert client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()["status"] == "unconfirmed"
     make_user(client, "bar-flag-4")
     response = lease_and_submit(
-        client, "bar-flag-4", flag_id, flag_extraction, MEAN_BAD, label="statistically_impossible"
+        client,
+        "bar-flag-4",
+        flag_id,
+        flag_extraction,
+        MEAN_BAD,
+        label="statistically_impossible",
+        model=confirm_model(4),
     )
     assert response.status_code == 200, response.text
     flag = client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()
@@ -766,7 +800,9 @@ def test_clean_pass_needs_five_and_stays_private_until_then(client):
     for index in range(4):
         name = f"clean{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, item_id, extraction, MEAN_OK, label="consistent")
+        response = lease_and_submit(
+            client, name, item_id, extraction, MEAN_OK, label="consistent", model=confirm_model(index)
+        )
         assert response.status_code == 200, response.text
     private = client.get("/api/papers", params={"doi": "10.2/clean"})
     assert private.json()["status"] == "unconfirmed"
@@ -775,7 +811,7 @@ def test_clean_pass_needs_five_and_stays_private_until_then(client):
     assert "no confirmed findings" in page.text
     assert "5.20" not in page.text
     make_user(client, "clean4")
-    response = lease_and_submit(client, "clean4", item_id, extraction, MEAN_OK)
+    response = lease_and_submit(client, "clean4", item_id, extraction, MEAN_OK, model=confirm_model(4))
     assert response.status_code == 200, response.text
     public = client.get("/api/papers", params={"doi": "10.2/clean"}).json()
     assert public["status"] == "confirmed"
@@ -795,11 +831,15 @@ def test_flag_needs_eight_and_uses_the_server_label(client):
     for index in range(7):
         name = f"flag{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, item_id, extraction, MEAN_BAD, label="consistent")
+        response = lease_and_submit(
+            client, name, item_id, extraction, MEAN_BAD, label="consistent", model=confirm_model(index)
+        )
         assert response.status_code == 200, response.text
     assert client.get("/api/papers", params={"doi": "10.2/flag"}).json()["status"] == "unconfirmed"
     make_user(client, "flag7")
-    response = lease_and_submit(client, "flag7", item_id, extraction, MEAN_BAD, label="consistent")
+    response = lease_and_submit(
+        client, "flag7", item_id, extraction, MEAN_BAD, label="consistent", model=confirm_model(7)
+    )
     assert response.status_code == 200, response.text
     public = client.get("/api/papers", params={"doi": "10.2/flag"}).json()
     assert public["findings"][0]["label"] == "statistically_impossible"
@@ -819,7 +859,7 @@ def test_a_paper_waits_until_every_item_clears(client):
     for index in range(5):
         name = f"botha{index}"
         make_user(client, name)
-        assert lease_and_submit(client, name, first, ok, MEAN_OK).status_code == 200
+        assert lease_and_submit(client, name, first, ok, MEAN_OK, model=confirm_model(index)).status_code == 200
     hidden = client.get("/api/papers", params={"doi": "10.2/both"})
     assert hidden.json()["status"] == "unconfirmed"
     assert "findings" not in hidden.json()
@@ -827,7 +867,7 @@ def test_a_paper_waits_until_every_item_clears(client):
     for index in range(8):
         name = f"bothb{index}"
         make_user(client, name)
-        assert lease_and_submit(client, name, second, bad, MEAN_BAD).status_code == 200
+        assert lease_and_submit(client, name, second, bad, MEAN_BAD, model=confirm_model(index)).status_code == 200
     public = client.get("/api/papers", params={"doi": "10.2/both"}).json()
     assert public["status"] == "confirmed"
     labels = {finding["label"] for finding in public["findings"]}
@@ -862,7 +902,9 @@ def test_same_day_veterans_still_count_and_are_logged(client):
         name = f"vet{index}"
         created = datetime(2014, 3, 1, 12, index, tzinfo=timezone.utc).isoformat()
         make_user(client, name, created=created)
-        assert lease_and_submit(client, name, item_id, extraction, MEAN_OK).status_code == 200
+        assert lease_and_submit(
+            client, name, item_id, extraction, MEAN_OK, model=confirm_model(index)
+        ).status_code == 200
     assert client.get("/api/papers", params={"doi": "10.2/veterans"}).json()["status"] == "confirmed"
     session = client.app.state.Session()
     try:

@@ -249,14 +249,26 @@ def test_fingerprint_agrees_on_the_same_values():
 
 def test_consensus_thresholds():
     now = datetime.now(timezone.utc)
-    flag = Touch("a", "fp", "rng_match_undisclosed", 8, "q", {}, now)
-    assert decide([flag], clean_weight=5, flag_weight=8) is not None
-    weak = Touch("a", "fp", "rng_match_undisclosed", 5, "q", {}, now)
-    assert decide([weak], clean_weight=5, flag_weight=8) is None
-    clean = Touch("b", "fp2", "rng_match_disclosed", 5, "q", {}, now)
-    assert decide([clean], clean_weight=5, flag_weight=8) is not None
-    none = Touch("c", "fp3", "no_match", 5, "q", {}, now)
-    assert decide([none], clean_weight=5, flag_weight=8).label == "no_match"
+    flag = [
+        Touch("a", "fp", "rng_match_undisclosed", 4, "q", {}, now, "claude"),
+        Touch("b", "fp", "rng_match_undisclosed", 4, "q", {}, now, "chatgpt"),
+    ]
+    assert decide(flag, clean_weight=5, flag_weight=8) is not None
+    weak = [
+        Touch("a", "fp", "rng_match_undisclosed", 2.5, "q", {}, now, "claude"),
+        Touch("b", "fp", "rng_match_undisclosed", 2.5, "q", {}, now, "chatgpt"),
+    ]
+    assert decide(weak, clean_weight=5, flag_weight=8) is None
+    clean = [
+        Touch("b", "fp2", "rng_match_disclosed", 2.5, "q", {}, now, "claude"),
+        Touch("c", "fp2", "rng_match_disclosed", 2.5, "q", {}, now, "chatgpt"),
+    ]
+    assert decide(clean, clean_weight=5, flag_weight=8) is not None
+    none = [
+        Touch("c", "fp3", "no_match", 2.5, "q", {}, now, "claude"),
+        Touch("d", "fp3", "no_match", 2.5, "q", {}, now, "chatgpt"),
+    ]
+    assert decide(none, clean_weight=5, flag_weight=8).label == "no_match"
 
 
 def test_csv_and_float_file_confirm_the_column():

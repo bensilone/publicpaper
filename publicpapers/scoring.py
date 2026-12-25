@@ -3,7 +3,9 @@
 A clean label needs the clean-pass weight (default 3). A flag label needs the
 flag weight (default 5, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction has to outweigh every
-other extraction. Weights use GitHub account age and accuracy on hidden test
+other extraction. Confirmation also needs at least two distinct model
+families in that winning extraction. Unspecified models do not count as a
+family. Weights use GitHub account age and accuracy on hidden test
 items. A cluster of new accounts on one paper contributes weight 0.
 """
 
@@ -13,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from publicpapers.labels import CLEAN_LABELS, CONFIRMING_LABELS, FLAG_LABELS
+from publicpapers.model_family import normalize_model_family
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,7 @@ class Touch:
     quote: str
     evidence: dict
     created_at: datetime
+    model_family: str = "unspecified"
 
 
 @dataclass(frozen=True)
@@ -132,19 +136,36 @@ def same_day_groups(
     return kept
 
 
+def _counted_model_families(group: list[Touch]) -> set[str]:
+    """Distinct non-unspecified families among positive-weight touches."""
+    families: set[str] = set()
+    for touch in group:
+        if touch.weight <= 0:
+            continue
+        family = normalize_model_family(touch.model_family)[0]
+        if family != "unspecified":
+            families.add(family)
+    return families
+
+
 def decide(
     touches: list[Touch],
     *,
     clean_weight: float,
     flag_weight: float,
+    min_model_families: int = 2,
 ) -> Decision | None:
     """Confirm the leading extraction when it clears its threshold alone.
 
     Non-positive weights do not enter a group. A tie between two extractions
     confirms nothing. ``not_applicable`` uses the clean-pass weight.
+    The winning group also needs ``min_model_families`` distinct model
+    families. Unspecified models add weight and do not count as a family.
     """
     if clean_weight <= 0 or flag_weight <= 0:
         raise ValueError("thresholds must be positive")
+    if min_model_families < 0:
+        raise ValueError("min_model_families must be non-negative")
     latest: dict[str, Touch] = {}
     for touch in touches:
         previous = latest.get(touch.contributor_id)
@@ -181,6 +202,8 @@ def decide(
     if best_weight + 1e-9 < needed:
         return None
     if best_weight <= second + 1e-12:
+        return None
+    if len(_counted_model_families(group)) < min_model_families:
         return None
     first = min(group, key=lambda touch: touch.created_at)
     return Decision(

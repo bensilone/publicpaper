@@ -33,6 +33,7 @@ def render_join_text(
     *,
     clean_pass_weight: float | None = None,
     flag_weight: float | None = None,
+    min_model_families: int | None = None,
     metadata_agree_touches: int | None = None,
     metadata_agree_ratio: float | None = None,
     metadata_timeout_days: int | None = None,
@@ -45,6 +46,9 @@ def render_join_text(
         fields["clean_pass_weight"].default if clean_pass_weight is None else clean_pass_weight
     )
     flag = display_number(fields["flag_weight"].default if flag_weight is None else flag_weight)
+    families = display_number(
+        fields["min_model_families"].default if min_model_families is None else min_model_families
+    )
     agree = display_number(
         fields["metadata_agree_touches"].default
         if metadata_agree_touches is None
@@ -324,7 +328,9 @@ digits, with no other separator, is a decimal point: "3,7" is 3.7 and
 "12,34" is 12.34. A thousands group stays a comma of three digits: "1,234"
 is 1234, not 1.234. Do not rewrite the printed characters in the quote.
 Quote a span that appears in item.text and that contains every value you
-extract. Record the model id you used.
+extract. Record the model id you used. Report that model accurately.
+An unspecified model does not count toward the model-family agreement
+needed to confirm a result.
 
 For a statistic, send either a p-value extraction or a GRIM / GRIMMER
 extraction, matching what the sentence prints.
@@ -995,7 +1001,10 @@ Unconfirmed submissions, other accounts' extractions, calibration answer
 keys, private logs, and cluster flags are not in any response. The public
 pages and /api/papers show a paper only after every item has enough
 independent agreement. A clean result needs {clean} full-weight accounts.
-A flagged result needs {flag} full-weight accounts. An undisclosed
+A flagged result needs {flag} full-weight accounts. Confirmation also
+needs agreement from at least {families} distinct model families, such as
+Claude and ChatGPT. Report the model id accurately on each submission.
+An unspecified model does not count toward that diversity. An undisclosed
 seeded-generator match is a flag. A disclosed match is consistent. An
 inconsistent recomputation is a flag. Consistent means the printed figures
 reconcile inside their rounding ranges.

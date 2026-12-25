@@ -18,7 +18,7 @@ from publicpapers.checks.code_links import (
 )
 from publicpapers.models import CodeLink, Item, Lease, Paper
 from publicpapers.service import new_id, utcnow
-from tests.test_api import auth, lease_and_submit, make_user
+from tests.test_api import auth, confirm_model, lease_and_submit, make_user
 
 SHA = "a" * 40
 CLAIM = (
@@ -229,7 +229,9 @@ def test_five_agreements_publish_the_pinned_permalink(client):
     for index in range(5):
         name = f"code{index}"
         make_user(client, name)
-        response = lease_and_submit(client, name, item_id, extraction, CLAIM, label="consistent")
+        response = lease_and_submit(
+            client, name, item_id, extraction, CLAIM, label="consistent", model=confirm_model(index)
+        )
         assert response.status_code == 200, response.text
     public = client.get("/api/papers", params={"doi": "10.9/confirmed-code"}).json()
     assert public["status"] == "confirmed"

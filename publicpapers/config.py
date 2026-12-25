@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # these. Unset, the code defaults apply. No deploy env change is required.
     clean_pass_weight: float = CLEAN_PASS_WEIGHT
     flag_weight: float = FLAG_WEIGHT
+    # Confirmation also needs this many distinct model families in the
+    # winning extraction. Unspecified models do not count.
+    # PUBLICPAPERS_MIN_MODEL_FAMILIES overrides this.
+    min_model_families: int = 2
     lease_minutes: int = 30
     max_leases_per_item: int = 3
     cluster_min_accounts: int = 4

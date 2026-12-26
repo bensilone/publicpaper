@@ -54,22 +54,26 @@ def client(tmp_path: Path):
         github_client_secret="",
     )
     from publicpapers.assignment_filters import reset_filter_pool_cache
-    from publicpapers.service import reset_frontier_cache
+    from publicpapers.service import reset_frontier_cache, reset_leaderboard_cache
 
     reset_filter_pool_cache()
     reset_frontier_cache()
+    reset_leaderboard_cache()
     application = create_app(settings)
     with TestClient(application) as test_client:
         yield test_client
     reset_filter_pool_cache()
     reset_frontier_cache()
+    reset_leaderboard_cache()
 
 
 @pytest.fixture(autouse=True)
 def _isolate_frontier_cache():
     """Keep a cached cohort from one test out of the next, including tests that build their own app."""
-    from publicpapers.service import reset_frontier_cache
+    from publicpapers.service import reset_frontier_cache, reset_leaderboard_cache
 
     reset_frontier_cache()
+    reset_leaderboard_cache()
     yield
     reset_frontier_cache()
+    reset_leaderboard_cache()

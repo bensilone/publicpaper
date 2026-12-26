@@ -492,7 +492,12 @@ def create_app(settings: Settings) -> FastAPI:
         papers = recent_confirmed(session)
         stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
         findings = recent_findings(session, limit=10, cache_seconds=settings.stats_cache_seconds)
-        leaders = leaderboard_rows(session, limit=10)
+        leaders = leaderboard_rows(
+            session,
+            limit=10,
+            window="all",
+            cache_seconds=settings.stats_cache_seconds,
+        )
         base = settings.public_base_url.rstrip("/")
         return templates.TemplateResponse(
             request,
@@ -601,7 +606,15 @@ def create_app(settings: Settings) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "leaderboard.html",
-            {"rows": leaderboard_rows(session, since=since), "window": name},
+            {
+                "rows": leaderboard_rows(
+                    session,
+                    since=since,
+                    window=name,
+                    cache_seconds=settings.stats_cache_seconds,
+                ),
+                "window": name,
+            },
         )
 
     @app.get("/how-it-works", response_class=HTMLResponse)
@@ -1577,7 +1590,15 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/leaderboard")
     def api_leaderboard(window: str = "all", session: Session = Depends(db_session)):
         name, since = parse_leaderboard_window(window)
-        return {"window": name, "contributors": leaderboard_rows(session, since=since)}
+        return {
+            "window": name,
+            "contributors": leaderboard_rows(
+                session,
+                since=since,
+                window=name,
+                cache_seconds=settings.stats_cache_seconds,
+            ),
+        }
 
     return app
 

@@ -547,6 +547,8 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .stat-grid li:nth-child(8) strong { color: var(--stat-green); }
 .stat-grid li:nth-child(9) { border-top-color: var(--stat-amber); }
 .stat-grid li:nth-child(9) strong { color: var(--stat-amber); }
+.stat-grid li:nth-child(10) { border-top-color: var(--stat-blue); }
+.stat-grid li:nth-child(10) strong { color: var(--stat-blue); }
 
 .chart-row {
   display: grid;

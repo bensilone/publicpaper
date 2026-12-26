@@ -3557,7 +3557,7 @@ def own_submission_share_text(summary_total: int, confirmed_count: int) -> str:
             f"{_PUBLIC_SITE}"
         )
     return (
-        f"I've contributed {total:,} {checks} ({confirmed:,} confirmed) on scientific papers "
+        f"I've contributed {total:,} {checks} ({confirmed:,} with consensus) on scientific papers "
         f"at Public Paper: {_PUBLIC_SITE}"
     )
 
@@ -3596,12 +3596,12 @@ def _own_submission_bar(contributor_id: str):
 def _consensus_status(item: Item) -> tuple[str, str]:
     """Coarse status only. Vote counts and other accounts' labels stay off."""
     if item.confirmed_at is None or not item.confirmed_label:
-        return "pending", "Pending — waiting on independent checks"
+        return "pending", "Waiting on peers — needs independent checks"
     if item.confirmed_label in FLAG_LABELS:
-        return "confirmed_inconsistent", "Confirmed inconsistent"
+        return "confirmed_inconsistent", "Consensus — inconsistent"
     if item.confirmed_label == NOT_APPLICABLE:
-        return "confirmed_not_applicable", "Confirmed not applicable"
-    return "confirmed_consistent", "Confirmed consistent"
+        return "confirmed_not_applicable", "Consensus — not applicable"
+    return "confirmed_consistent", "Consensus — consistent"
 
 
 def _own_submission_status_clause(wanted: str):
@@ -4400,6 +4400,7 @@ def _blank_stats() -> dict:
         "papers_in_progress": 0,
         "papers_confirmed": 0,
         "items_checked": 0,
+        "items_confirmed": 0,
         "touches": 0,
         "touches_24h": 0,
         "contributors": 0,
@@ -4469,6 +4470,24 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         )
         or 0
     )
+    # Aggregate only. Confirmed-check details stay private until the whole study
+    # clears the bar. confirmed_at is selective, and ix_items_confirmed_at covers it.
+    items_confirmed = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(
+                Item.confirmed_at.is_not(None),
+                Item.confirmed_label.is_not(None),
+                Item.confirmed_label != "",
+                Item.is_hidden_test.is_(False),
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+            )
+        )
+        or 0
+    )
     touches = int(
         session.scalar(
             select(func.count(Submission.id))
@@ -4530,6 +4549,7 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         "papers_in_progress": papers_in_progress,
         "papers_confirmed": papers_confirmed,
         "items_checked": items_checked,
+        "items_confirmed": items_confirmed,
         "touches": touches,
         "touches_24h": touches_24h,
         "contributors": contributors,

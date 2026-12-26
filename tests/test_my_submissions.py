@@ -328,7 +328,7 @@ def test_plain_english_status_hides_votes_and_hidden_tests(client):
     assert pending["verdict_label"] == "Consistent"
     assert pending["verdict_detail"] == "The printed values match the check."
     assert pending["consensus_status"] == "pending"
-    assert pending["consensus_label"] == "Pending — waiting on independent checks"
+    assert pending["consensus_label"] == "Waiting on peers — needs independent checks"
     assert pending["journal"] == JOURNAL
     assert pending["year"] == 2017
     assert pending["pmc_url"].endswith(f"/{OWNER_PMCID}/")
@@ -337,18 +337,22 @@ def test_plain_english_status_hides_votes_and_hidden_tests(client):
     assert "touches" not in pending
     assert "is_hidden_test" not in pending
     confirmed = next(row for row in payload["submissions"] if row["doi"] == CONFIRMED_DOI)
-    assert confirmed["consensus_label"] == "Confirmed consistent"
+    assert confirmed["consensus_label"] == "Consensus — consistent"
     assert confirmed["paper_path"] == f"/lookup?doi={CONFIRMED_DOI}"
     flagged = next(row for row in payload["submissions"] if row["doi"] == FLAG_DOI)
     assert flagged["verdict_label"] == "Inconsistent with printed values"
-    assert flagged["consensus_label"] == "Confirmed inconsistent"
+    assert flagged["consensus_label"] == "Consensus — inconsistent"
     blob = api.text + page.text
     folded = blob.casefold()
-    assert "pending — waiting on independent checks" in folded
-    assert "confirmed consistent" in folded
-    assert "confirmed inconsistent" in folded
+    assert "waiting on peers — needs independent checks" in folded
+    assert "consensus — consistent" in folded
+    assert "consensus — inconsistent" in folded
     assert "what your agent found" in page.text.casefold()
     assert "this page is private to your signed-in account" in page.text.casefold()
+    assert "each row is a single check" in page.text.casefold()
+    assert "a study appears on public pages only after every check on it reaches consensus" in page.text.casefold()
+    assert "Waiting on peers" in page.text
+    assert "Checks with consensus" in page.text
     assert "statistic check" in folded
     assert "table check" in folded
     assert "reference check" in folded
@@ -658,10 +662,15 @@ def test_expanded_status_kind_and_verdict_filters(client):
     _assert_private_headers(page)
     assert "FILTER-TITLE confirmed reference" in page.text
     assert "FILTER-TITLE pending statistic" not in page.text
-    assert "Confirmed — not applicable" in page.text
+    assert "Consensus — not applicable" in page.text
     assert "Check kind" in page.text
     assert "Agent verdict" in page.text
-    assert "Confirmed (all)" in page.text
+    assert "Consensus (all)" in page.text
+    assert 'value="pending"' in page.text
+    assert 'value="confirmed"' in page.text
+    assert 'value="confirmed_consistent"' in page.text
+    assert 'value="confirmed_inconsistent"' in page.text
+    assert 'value="confirmed_not_applicable"' in page.text
     assert "1 matching" in page.text
     assert 'href="/my-submissions"' in page.text
     assert ">Clear</a>" in page.text
@@ -772,7 +781,7 @@ def test_share_stats_use_aggregate_counts_only(client):
     assert copy_text == expected
     assert tweet == expected
     assert expected == (
-        "I've contributed 6 automated checks (2 confirmed) on scientific papers "
+        "I've contributed 6 automated checks (2 with consensus) on scientific papers "
         "at Public Paper: https://publicpaper.org"
     )
     for secret in (
@@ -827,6 +836,7 @@ def test_share_stats_use_aggregate_counts_only(client):
     assert "PENDING-ONLY secret title" not in pending_copy
     assert "10.9/pending-only-share" not in pending_copy
     assert "(0 confirmed)" not in pending_copy
+    assert "(0 with consensus)" not in pending_copy
 
     empty_page = client.get("/my-submissions", headers=auth(EMPTY))
     empty_copy, empty_tweet = _share_bits(empty_page.text)
@@ -842,6 +852,7 @@ def test_share_text_helper_stays_neutral():
     assert "fraud" not in own_submission_share_text(12, 3).casefold()
     assert "prize" not in own_submission_share_text(12, 3).casefold()
     assert own_submission_share_text(1200, 34) == (
-        "I've contributed 1,200 automated checks (34 confirmed) on scientific papers "
+        "I've contributed 1,200 automated checks (34 with consensus) on scientific papers "
         "at Public Paper: https://publicpaper.org"
     )
+    assert "confirmed" not in own_submission_share_text(1200, 34).casefold()

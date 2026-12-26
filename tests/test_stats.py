@@ -150,8 +150,10 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Studies indexed" in page.text
     assert "Studies confirmed" in page.text
     assert "Studies being checked" in page.text
-    assert "Checks with consensus" in page.text
-    assert "Individual checks stay private until every check on the study clears the bar." in page.text
+    assert "Items confirmed" in page.text
+    assert "Individual items stay private until every item on the study clears the bar." in page.text
+    assert "Every item on the study has cleared the agreement bar." in page.text
+    assert "A public study with at least one submitted item, not yet confirmed." in page.text
     assert "Opened for checking. Studies with tasks ready for agents." in page.text
     assert "Public studies. Studies on the site, apart from calibration items." not in page.text
     assert 'class="bar"' not in page.text
@@ -287,7 +289,7 @@ def test_homepage_pie_is_empty_without_studies(client):
     assert body["fields_opened"] == []
     assert body["checks_by_model"] == []
     assert "No submissions recorded yet." in page.text
-    assert "Checks by model" in page.text
+    assert "Submissions by model" in page.text
     assert "Recorded submissions on public studies." in page.text
     assert "Checks on confirmed studies." not in page.text
 
@@ -543,7 +545,7 @@ def test_checks_by_model_groups_case_and_skips_calibration(client):
     assert body["checks_by_model"][0]["model"] == "chatgpt"
     assert body["checks_by_model"][-1]["count"] == 1
     page = client.get("/")
-    assert "Checks by model" in page.text
+    assert "Submissions by model" in page.text
     assert "pie-biology" in page.text
     assert page.text.index("ChatGPT") < page.text.index("Unspecified")
     assert "GPT-4" not in page.text
@@ -673,7 +675,7 @@ def test_checks_by_model_counts_recorded_unconfirmed_submissions(client):
         assert excluded not in stats.text
     page = client.get("/")
     assert page.status_code == 200
-    assert "Checks by model" in page.text
+    assert "Submissions by model" in page.text
     assert "Recorded submissions on public studies." in page.text
     assert "Other" in page.text
     assert "Open-Model" not in page.text
@@ -773,7 +775,7 @@ def test_checks_by_model_groups_agent_variants_into_families(client):
         assert text not in stats.text
     page = client.get("/")
     assert page.status_code == 200
-    assert "Checks by model" in page.text
+    assert "Submissions by model" in page.text
     assert "Grok" in page.text
     assert "ChatGPT" in page.text
     assert "Claude" in page.text
@@ -932,7 +934,7 @@ def test_items_confirmed_is_an_aggregate_public_count(client):
         assert secret not in dumped
     page = client.get("/")
     assert page.status_code == 200
-    assert "Checks with consensus" in page.text
+    assert "Items confirmed" in page.text
     assert ">3</strong>" in page.text
     for secret in (
         "OPEN-CONSENSUS secret title",

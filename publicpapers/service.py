@@ -98,6 +98,13 @@ _findings_cached: dict | None = None
 _frontier_cache_guard = threading.Lock()
 _frontier_cache: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
 _frontier_fill_locks: dict[tuple[int, int], threading.Lock] = {}
+# Leaderboard rows. Keyed by engine bind, limit, and a stable window name so
+# two databases never share a result and a rolling `since` still hits. The
+# guard is held only while reading or writing the dict. Each key has its own
+# fill lock so one slow aggregate does not block a different bind or window.
+_leaderboard_cache_guard = threading.Lock()
+_leaderboard_cache: dict[tuple[int, int, str], tuple[float, tuple[dict, ...]]] = {}
+_leaderboard_fill_locks: dict[tuple[int, int, str], threading.Lock] = {}
 
 # Public check names. The machine value is what confirmed evidence stores.
 FINDING_KINDS = (
@@ -5046,11 +5053,53 @@ def parse_leaderboard_window(window: str, *, now: datetime | None = None) -> tup
     return name, moment - timedelta(days=days)
 
 
+def reset_leaderboard_cache() -> None:
+    """Drop cached leaderboard rows. Tests call this between cases."""
+    with _leaderboard_cache_guard:
+        _leaderboard_cache.clear()
+        _leaderboard_fill_locks.clear()
+
+
+def _leaderboard_window_key(window: str | None, since: datetime | None) -> str | None:
+    """Stable cache key for a leaderboard window.
+
+    Named windows stay constant across requests. A raw ``since`` datetime
+    changes every call, so it is not used as a key. ``None`` means the
+    request cannot be cached safely.
+    """
+    if window is not None:
+        name = (window or "all").strip().lower() or "all"
+        if name == "all" or name in _LEADERBOARD_WINDOWS:
+            return name
+        return None
+    if since is None:
+        return "all"
+    return None
+
+
+def _leaderboard_cache_key(session: Session, limit: int, window_key: str) -> tuple[int, int, str]:
+    bind = session.get_bind()
+    return (id(bind) if bind is not None else 0, int(limit), window_key)
+
+
+def _copy_leaderboard_rows(rows: tuple[dict, ...] | list[dict]) -> list[dict]:
+    return [dict(row) for row in rows]
+
+
+def _cached_leaderboard_rows(key: tuple[int, int, str], now: float) -> list[dict] | None:
+    cached = _leaderboard_cache.get(key)
+    if cached is None or cached[0] <= now:
+        return None
+    return _copy_leaderboard_rows(cached[1])
+
+
 def leaderboard_rows(
     session: Session,
     limit: int = 100,
     *,
     since: datetime | None = None,
+    window: str | None = None,
+    cache_seconds: int = 0,
 ) -> list[dict]:
     """Recorded public submissions, with extra weight for confirmed results.
 
@@ -5058,7 +5107,45 @@ def leaderboard_rows(
     papers, non-public papers, and voided submissions are not counted.
     Score is 1 per recorded submission, plus 10 per confirmed check, plus 25
     per confirmed paper.
+
+    A value of 0 or less skips the cache. Callers receive a copy, so mutating
+    the returned list or a row cannot change the stored ranking. Pass the
+    window name (``all``, ``7d``, ``30d``) so a rolling ``since`` still hits.
     """
+    if cache_seconds <= 0:
+        return _compute_leaderboard_rows(session, limit, since=since)
+    window_key = _leaderboard_window_key(window, since)
+    if window_key is None:
+        return _compute_leaderboard_rows(session, limit, since=since)
+    key = _leaderboard_cache_key(session, limit, window_key)
+    now = time.monotonic()
+    with _leaderboard_cache_guard:
+        hit = _cached_leaderboard_rows(key, now)
+        if hit is not None:
+            return hit
+        fill_lock = _leaderboard_fill_locks.get(key)
+        if fill_lock is None:
+            fill_lock = threading.Lock()
+            _leaderboard_fill_locks[key] = fill_lock
+    with fill_lock:
+        now = time.monotonic()
+        with _leaderboard_cache_guard:
+            hit = _cached_leaderboard_rows(key, now)
+            if hit is not None:
+                return hit
+        computed = _compute_leaderboard_rows(session, limit, since=since)
+        stored = tuple(dict(row) for row in computed)
+        with _leaderboard_cache_guard:
+            _leaderboard_cache[key] = (time.monotonic() + cache_seconds, stored)
+        return _copy_leaderboard_rows(stored)
+
+
+def _compute_leaderboard_rows(
+    session: Session,
+    limit: int = 100,
+    *,
+    since: datetime | None = None,
+) -> list[dict]:
     submissions = func.count(Submission.id)
     confirmed_match = Submission.in_confirmed_result.is_(True) & Paper.confirmed_at.is_not(None)
     confirmed_checks = func.count(case((confirmed_match, Submission.id)))

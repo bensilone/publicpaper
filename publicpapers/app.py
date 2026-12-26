@@ -7,6 +7,7 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, Request
@@ -47,6 +48,9 @@ from publicpapers.service import (
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
+    OWN_SUBMISSION_KINDS,
+    OWN_SUBMISSION_VERDICT_OPTIONS,
+    own_submission_share_text,
     leaderboard_rows,
     submission_for_contributor,
     submission_outcome,
@@ -1123,6 +1127,8 @@ def create_app(settings: Settings) -> FastAPI:
         request: Request,
         page: int = 1,
         status: str = "",
+        kind: str = "",
+        verdict: str = "",
         session: Session = Depends(db_session),
     ):
         contributor = _session_contributor(request, session)
@@ -1130,16 +1136,16 @@ def create_app(settings: Settings) -> FastAPI:
             return RedirectResponse("/auth/github", status_code=302)
         if page < 1:
             page = 1
-        wanted = status.strip().lower()
-        if wanted not in {"pending", "confirmed"}:
-            wanted = ""
         payload = contributor_own_submissions(
             session,
             contributor.id,
             page=page,
             limit=20,
-            status=wanted or None,
+            status=status or None,
+            kind=kind or None,
+            verdict=verdict or None,
         )
+        share_text = own_submission_share_text(payload["summary_total"], payload["confirmed_count"])
         return templates.TemplateResponse(
             request,
             "my_submissions.html",
@@ -1148,10 +1154,17 @@ def create_app(settings: Settings) -> FastAPI:
                 "page": payload["page"],
                 "limit": payload["limit"],
                 "status": payload["status"],
+                "kind": payload["kind"],
+                "verdict": payload["verdict"],
+                "kinds": OWN_SUBMISSION_KINDS,
+                "verdicts": OWN_SUBMISSION_VERDICT_OPTIONS,
                 "total": payload["total"],
                 "summary_total": payload["summary_total"],
                 "pending_count": payload["pending_count"],
                 "confirmed_count": payload["confirmed_count"],
+                "filters_active": bool(payload["status"] or payload["kind"] or payload["verdict"]),
+                "share_text": share_text,
+                "share_url": "https://x.com/intent/tweet?text=" + quote(share_text, safe=""),
                 "page_count": max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"]),
             },
         )
@@ -1219,6 +1232,8 @@ def create_app(settings: Settings) -> FastAPI:
         page: int = 1,
         limit: int = 20,
         status: str = "",
+        kind: str = "",
+        verdict: str = "",
         contributor=Depends(require_contributor),
         session: Session = Depends(db_session),
     ):
@@ -1228,6 +1243,8 @@ def create_app(settings: Settings) -> FastAPI:
             page=page,
             limit=limit,
             status=status or None,
+            kind=kind or None,
+            verdict=verdict or None,
         )
 
     @app.get("/api/me/preferences")

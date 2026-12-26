@@ -3435,7 +3435,18 @@ def contributor_confirmed_papers(
     }
 
 
-_OWN_SUBMISSION_STATUSES = frozenset({"pending", "confirmed"})
+_OWN_SUBMISSION_STATUSES = frozenset(
+    {
+        "pending",
+        "confirmed",
+        "confirmed_consistent",
+        "confirmed_inconsistent",
+        "confirmed_not_applicable",
+    }
+)
+_OWN_SUBMISSION_VERDICTS = frozenset({"consistent", "inconsistent", "not_applicable"})
+_OWN_CONSISTENT_LABELS = tuple(sorted(CLEAN_LABELS - {NOT_APPLICABLE}))
+_OWN_FLAG_LABELS = tuple(sorted(FLAG_LABELS))
 _ITEM_KIND_CHECK_LABELS = {
     "statistic": "Statistic check",
     "table": "Table check",
@@ -3446,7 +3457,35 @@ _ITEM_KIND_CHECK_LABELS = {
     "reproduction": "Reproduction check",
     "metadata_check": "Metadata check",
 }
+OWN_SUBMISSION_KINDS = tuple((kind, _ITEM_KIND_CHECK_LABELS[kind]) for kind in ITEM_KINDS)
+OWN_SUBMISSION_VERDICT_OPTIONS = (
+    ("consistent", "Consistent"),
+    ("inconsistent", "Inconsistent"),
+    ("not_applicable", "Not applicable"),
+)
 _SNIPPET_LIMIT = 240
+_PUBLIC_SITE = "https://publicpaper.org"
+
+
+def own_submission_share_text(summary_total: int, confirmed_count: int) -> str:
+    """Aggregate contribution counts only. Never include paper titles, DOIs, or verdicts."""
+    total = max(0, int(summary_total or 0))
+    confirmed = max(0, int(confirmed_count or 0))
+    checks = "automated check" if total == 1 else "automated checks"
+    if total == 0:
+        return (
+            "I've contributed automated checks on scientific papers at Public Paper: "
+            f"{_PUBLIC_SITE}"
+        )
+    if confirmed == 0:
+        return (
+            f"I've contributed {total:,} {checks} on scientific papers at Public Paper: "
+            f"{_PUBLIC_SITE}"
+        )
+    return (
+        f"I've contributed {total:,} {checks} ({confirmed:,} confirmed) on scientific papers "
+        f"at Public Paper: {_PUBLIC_SITE}"
+    )
 
 
 def _plain_snippet(text: str) -> str:
@@ -3486,7 +3525,42 @@ def _consensus_status(item: Item) -> tuple[str, str]:
         return "pending", "Pending — waiting on independent checks"
     if item.confirmed_label in FLAG_LABELS:
         return "confirmed_inconsistent", "Confirmed inconsistent"
+    if item.confirmed_label == NOT_APPLICABLE:
+        return "confirmed_not_applicable", "Confirmed not applicable"
     return "confirmed_consistent", "Confirmed consistent"
+
+
+def _own_submission_status_clause(wanted: str):
+    confirmed = (
+        Item.confirmed_at.is_not(None),
+        Item.confirmed_label.is_not(None),
+        Item.confirmed_label != "",
+    )
+    if wanted == "pending":
+        return (Item.confirmed_at.is_(None),)
+    if wanted == "confirmed":
+        return (Item.confirmed_at.is_not(None),)
+    if wanted == "confirmed_consistent":
+        return (
+            *confirmed,
+            Item.confirmed_label.notin_(_OWN_FLAG_LABELS),
+            Item.confirmed_label != NOT_APPLICABLE,
+        )
+    if wanted == "confirmed_inconsistent":
+        return (*confirmed, Item.confirmed_label.in_(_OWN_FLAG_LABELS))
+    if wanted == "confirmed_not_applicable":
+        return (*confirmed, Item.confirmed_label == NOT_APPLICABLE)
+    return ()
+
+
+def _own_submission_verdict_clause(wanted: str):
+    if wanted == "consistent":
+        return (Submission.server_label.in_(_OWN_CONSISTENT_LABELS),)
+    if wanted == "inconsistent":
+        return (Submission.server_label.in_(_OWN_FLAG_LABELS),)
+    if wanted == "not_applicable":
+        return (Submission.server_label == NOT_APPLICABLE,)
+    return ()
 
 
 def contributor_own_submissions(
@@ -3496,6 +3570,8 @@ def contributor_own_submissions(
     page: int = 1,
     limit: int = 20,
     status: str | None = None,
+    kind: str | None = None,
+    verdict: str | None = None,
 ) -> dict:
     """This account's recorded submissions, newest first.
 
@@ -3508,8 +3584,17 @@ def contributor_own_submissions(
     if page < 1 or limit < 1 or limit > 50:
         raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
     wanted = (status or "").strip().lower()
+    wanted_kind = (kind or "").strip().lower()
+    wanted_verdict = (verdict or "").strip().lower()
     if wanted and wanted not in _OWN_SUBMISSION_STATUSES:
-        raise ApiError(422, "bad_status", "status is pending, confirmed, or omitted.")
+        names = ", ".join(sorted(_OWN_SUBMISSION_STATUSES))
+        raise ApiError(422, "bad_status", f"status is {names}, or omitted.")
+    if wanted_kind and wanted_kind not in ITEM_KINDS:
+        names = ", ".join(ITEM_KINDS)
+        raise ApiError(422, "bad_kind", f"kind is {names}, or omitted.")
+    if wanted_verdict and wanted_verdict not in _OWN_SUBMISSION_VERDICTS:
+        names = ", ".join(sorted(_OWN_SUBMISSION_VERDICTS))
+        raise ApiError(422, "bad_verdict", f"verdict is {names}, or omitted.")
     bar = _own_submission_bar(contributor_id)
     counted = (
         select(
@@ -3533,10 +3618,10 @@ def contributor_own_submissions(
     pending_count = int(totals.pending or 0)
     confirmed_count = int(totals.confirmed or 0)
     filters = list(bar)
-    if wanted == "pending":
-        filters.append(Item.confirmed_at.is_(None))
-    elif wanted == "confirmed":
-        filters.append(Item.confirmed_at.is_not(None))
+    filters.extend(_own_submission_status_clause(wanted))
+    if wanted_kind:
+        filters.append(Item.kind == wanted_kind)
+    filters.extend(_own_submission_verdict_clause(wanted_verdict))
     total = int(
         session.scalar(
             select(func.count())
@@ -3571,7 +3656,7 @@ def contributor_own_submissions(
     for submission, item, paper in rows:
         submitted = as_utc(submission.created_at)
         consensus, consensus_label = _consensus_status(item)
-        verdict = submission.server_label or ""
+        own_label = submission.server_label or ""
         snippet = _plain_snippet(submission.quote or item.text)
         paper_path = None
         if (
@@ -3594,8 +3679,8 @@ def contributor_own_submissions(
                 "check_kind": item.kind,
                 "check_kind_label": _item_kind_check_label(item.kind),
                 "snippet": snippet,
-                "verdict_label": label_text(verdict) if verdict else "Recorded",
-                "verdict_detail": LABEL_DETAIL.get(verdict, ""),
+                "verdict_label": label_text(own_label) if own_label else "Recorded",
+                "verdict_detail": LABEL_DETAIL.get(own_label, ""),
                 "consensus_status": consensus,
                 "consensus_label": consensus_label,
                 "submitted_at": submitted.isoformat(),
@@ -3606,6 +3691,8 @@ def contributor_own_submissions(
         "page": page,
         "limit": limit,
         "status": wanted,
+        "kind": wanted_kind,
+        "verdict": wanted_verdict,
         "total": total,
         "summary_total": summary_total,
         "pending_count": pending_count,

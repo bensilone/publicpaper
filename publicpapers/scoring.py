@@ -5,8 +5,9 @@ flag weight (default 5, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction has to outweigh every
 other extraction. Confirmation also needs at least two distinct model
 families in that winning extraction. Unspecified models do not count as a
-family. Weights use GitHub account age and accuracy on hidden test
-items. A cluster of new accounts on one paper contributes weight 0.
+family. Weights use GitHub account age on a five-tier schedule and
+accuracy on hidden test items. A cluster of new accounts on one paper
+contributes weight 0.
 """
 
 from __future__ import annotations
@@ -58,8 +59,9 @@ def touch_weight(
 ) -> float:
     """Weight in units of one fully calibrated, established account.
 
-    Age ramps from 0.2 on the day the GitHub account is created to 1.0 at
-    two years. Accuracy is a prior of 0.5 until three hidden items have been
+    Age uses five tiers: under 30 days is 0.2, 30–89 days is 0.4,
+    90–179 days is 0.6, 180–364 days is 0.8, and 1 year or older is 1.0.
+    Accuracy is a prior of 0.5 until three hidden items have been
     scored, then 0.25 + 0.75 * (correct / total). Clustered new accounts
     contribute nothing.
     """
@@ -68,7 +70,16 @@ def touch_weight(
     if test_total < 0 or test_correct < 0 or test_correct > test_total:
         raise ValueError("test counts are inconsistent")
     age_days = max(0.0, (now - github_created_at).total_seconds() / 86400.0)
-    age_factor = 0.2 + 0.8 * min(1.0, age_days / 730.0)
+    if age_days < 30:
+        age_factor = 0.2
+    elif age_days < 90:
+        age_factor = 0.4
+    elif age_days < 180:
+        age_factor = 0.6
+    elif age_days < 365:
+        age_factor = 0.8
+    else:
+        age_factor = 1.0
     if test_total < 3:
         accuracy_factor = 0.5
     else:

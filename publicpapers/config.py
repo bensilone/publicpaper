@@ -13,7 +13,10 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Consensus. One full-weight touch is an established account.
+# Consensus. One full-weight touch is a GitHub account at least 1 year old
+# that answered every hidden test item correctly. Age uses five steps:
+# under 30 days 0.2, 30–89 days 0.4, 90–179 days 0.6, 180–364 days 0.8,
+# and 1 year or older 1.0.
 # A flag needs more agreement than a clean pass. The flag default sits
 # inside the band around that higher bar.
 CLEAN_PASS_WEIGHT = 3.0

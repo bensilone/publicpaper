@@ -65,8 +65,10 @@ Consensus thresholds are environment variables on the service and the jobs:
 | `PUBLICPAPERS_NEW_ACCOUNT_DAYS` | `30` | GitHub age treated as new |
 | `PUBLICPAPERS_LEASE_MINUTES` | `30` | Assignment lease |
 
-A full-weight touch is an established GitHub account with a strong record on
-hidden calibration items. See the root README.
+A full-weight touch is a GitHub account at least 1 year old with a strong
+record on hidden calibration items. Age uses five steps: under 30 days
+counts as 0.2, 30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as 0.8,
+and 1 year or older as 1.0. See the root README.
 
 ## Path A: Terraform
 

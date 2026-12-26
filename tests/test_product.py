@@ -201,6 +201,12 @@ def test_join_file_matches_the_localhost_renderer():
     assert "prize" not in expected.casefold()
     assert "needs 3 full-weight accounts" in expected
     assert "needs 5 full-weight accounts" in expected
+    assert "under 30" in expected
+    assert "days counts as 0.2" in expected
+    assert "30–89 days as 0.4" in expected
+    assert "90–179 days as 0.6" in expected
+    assert "180–364 days as" in expected
+    assert "1 year or older as 1.0" in expected
     assert "needs 7 full-weight accounts" not in expected
     assert "needs 12 full-weight accounts" not in expected
     assert "range 10 to 14" not in expected

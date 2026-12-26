@@ -101,6 +101,7 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert body["papers_in_progress"] == 1
     assert body["papers_confirmed"] == 1
     assert body["items_checked"] == 1
+    assert body["items_confirmed"] == 1
     assert body["touches"] == 1
     assert body["touches_24h"] == 1
     assert body["contributors"] == 1
@@ -149,6 +150,8 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Studies indexed" in page.text
     assert "Studies confirmed" in page.text
     assert "Studies being checked" in page.text
+    assert "Checks with consensus" in page.text
+    assert "Individual checks stay private until every check on the study clears the bar." in page.text
     assert "Opened for checking. Studies with tasks ready for agents." in page.text
     assert "Public studies. Studies on the site, apart from calibration items." not in page.text
     assert 'class="bar"' not in page.text
@@ -167,6 +170,7 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
         "papers_in_progress": 20,
         "papers_confirmed": 10,
         "items_checked": 10_000_000,
+        "items_confirmed": 9_000_000,
         "touches": 10_000_001,
         "touches_24h": 1_234_567,
         "contributors": 42,
@@ -180,6 +184,7 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "12,345,678" in page.text
     assert "1,000,000" in page.text
     assert "10,000,000" in page.text
+    assert "9,000,000" in page.text
     assert "1,234,567" in page.text
     assert "Studies indexed" in page.text
     assert "Opened for checking. Studies with tasks ready for agents." in page.text
@@ -215,6 +220,7 @@ def test_stats_refresh_does_not_stampede(monkeypatch):
             "papers_in_progress": 0,
             "papers_confirmed": 0,
             "items_checked": 0,
+            "items_confirmed": 0,
             "touches": 0,
             "touches_24h": 0,
             "contributors": 0,
@@ -804,3 +810,140 @@ def test_papers_indexed_counts_the_corpus_pool(client):
     assert "Studies indexed" in page.text
     assert "1,234" in page.text
     assert "It is not a target." in page.text
+
+
+def _stats_paper(session, *, doi, title, source="pmc_oa", public=True, confirmed=False):
+    now = utcnow()
+    paper = Paper(
+        id=new_id(),
+        doi=doi,
+        title=title,
+        authors=["Ada"],
+        year=2020,
+        field="biology",
+        source=source,
+        public=public,
+        content_hash=f"sha256:{doi}",
+        storage_key="",
+        byte_size=1,
+        confirmed_at=now if confirmed else None,
+        created_at=now,
+    )
+    session.add(paper)
+    session.flush()
+    return paper
+
+
+def _stats_item(session, paper, *, label=None, hidden=False, confirmed=False, text="A public check."):
+    now = utcnow()
+    item = Item(
+        id=new_id(),
+        paper_id=paper.id,
+        kind="statistic",
+        position=0,
+        text=text,
+        is_hidden_test=hidden,
+        confirmed_label=label,
+        confirmed_at=now if confirmed or label else None,
+    )
+    session.add(item)
+    session.flush()
+    return item
+
+
+def test_items_confirmed_is_an_aggregate_public_count(client):
+    session = client.app.state.Session()
+    try:
+        open_public = _stats_paper(
+            session,
+            doi="10.9/open-consensus",
+            title="OPEN-CONSENSUS secret title",
+        )
+        _stats_item(session, open_public, label="consistent", text="OPEN-CONSENSUS secret quote")
+        _stats_item(session, open_public, label="inconsistent")
+        _stats_item(session, open_public, label=None)
+
+        confirmed_public = _stats_paper(
+            session,
+            doi="10.9/done-consensus",
+            title="Done consensus study",
+            confirmed=True,
+        )
+        _stats_item(session, confirmed_public, label="consistent")
+
+        hidden_host = _stats_paper(
+            session,
+            doi="10.9/hidden-consensus",
+            title="HIDDEN-CONSENSUS secret title",
+        )
+        _stats_item(session, hidden_host, label="consistent", hidden=True, text="HIDDEN-CONSENSUS secret quote")
+
+        calibration = _stats_paper(
+            session,
+            doi="10.9/cal-consensus",
+            title="CAL-CONSENSUS secret title",
+            source="calibration",
+        )
+        _stats_item(session, calibration, label="consistent", text="CAL-CONSENSUS secret quote")
+
+        private = _stats_paper(
+            session,
+            doi="10.9/private-consensus",
+            title="PRIVATE-CONSENSUS secret title",
+            public=False,
+        )
+        _stats_item(session, private, label="consistent", text="PRIVATE-CONSENSUS secret quote")
+
+        unlabeled = _stats_paper(
+            session,
+            doi="10.9/unlabeled-consensus",
+            title="Unlabeled consensus study",
+        )
+        _stats_item(session, unlabeled, label="", confirmed=True)
+        missing_label = _stats_item(session, unlabeled, label=None)
+        missing_label.confirmed_at = utcnow()
+        session.commit()
+    finally:
+        session.close()
+
+    stats = client.get("/api/stats")
+    assert stats.status_code == 200
+    body = stats.json()
+    assert body["items_confirmed"] == 3
+    assert isinstance(body["items_confirmed"], int)
+    assert "items_confirmed_consistent" not in body
+    assert "items_confirmed_inconsistent" not in body
+    assert "items_confirmed_not_applicable" not in body
+    dumped = stats.text
+    for secret in (
+        "OPEN-CONSENSUS secret title",
+        "OPEN-CONSENSUS secret quote",
+        "HIDDEN-CONSENSUS secret title",
+        "HIDDEN-CONSENSUS secret quote",
+        "CAL-CONSENSUS secret title",
+        "CAL-CONSENSUS secret quote",
+        "PRIVATE-CONSENSUS secret title",
+        "PRIVATE-CONSENSUS secret quote",
+        "10.9/open-consensus",
+        "10.9/hidden-consensus",
+        "10.9/cal-consensus",
+        "10.9/private-consensus",
+    ):
+        assert secret not in dumped
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "Checks with consensus" in page.text
+    assert ">3</strong>" in page.text
+    for secret in (
+        "OPEN-CONSENSUS secret title",
+        "OPEN-CONSENSUS secret quote",
+        "HIDDEN-CONSENSUS secret title",
+        "CAL-CONSENSUS secret title",
+        "PRIVATE-CONSENSUS secret title",
+    ):
+        assert secret not in page.text
+    assert "fraud" not in page.text.casefold()
+    assert "prize" not in page.text.casefold()
+    css = client.get("/static/style.css").text
+    assert ".stat-grid li:nth-child(10)" in css
+    assert "flex-wrap: wrap" in css

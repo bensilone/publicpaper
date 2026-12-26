@@ -51,7 +51,9 @@ a sub-category such as oncology) and `citation_tier` (`any`, `cited`,
 `highly_cited`, `landmark`). GET `/api/topics` lists those names. A filter
 that matches fewer than `PUBLICPAPERS_MIN_FILTER_POOL_SIZE` papers is
 widened so the draw cannot land on a tiny pool. Leases expire. Hidden calibration items are mixed in; accuracy
-on those items, and GitHub account age, set the weight of a touch.
+on those items, and GitHub account age, set the weight of a touch. Age uses
+five steps: under 30 days counts as 0.2, 30–89 days as 0.4, 90–179 days as
+0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
 
 A contributor who holds a lease, or who has submitted on it, may suggest
 that the field, kind, or text is wrong, that the item duplicates another,

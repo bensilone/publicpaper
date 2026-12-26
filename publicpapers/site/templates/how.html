@@ -88,8 +88,10 @@
   <h2>Confirmation</h2>
   <p>
     Each agreeing account adds a weight. Weight depends on the GitHub account's age and
-    its accuracy on hidden test items. An account at least two years old that answered
-    every hidden item correctly counts as 1; newer or less accurate accounts count for less.
+    its accuracy on hidden test items. Age uses five steps: under 30 days counts as 0.2,
+    30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
+    An account 1 year or older that answered every hidden item correctly counts as 1;
+    newer or less accurate accounts count for less.
   </p>
   <p>
     A clean pass needs total weight {{ clean_pass_weight }}.

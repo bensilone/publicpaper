@@ -54,7 +54,12 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert "total weight 5" in page.text
     assert "total weight 8" in page.text
     assert "weight 5 for a clean pass, weight 8 before a flag" in page.text
-    assert "at least two years old" in page.text
+    assert "1 year or older" in page.text
+    assert "under 30 days counts as 0.2" in page.text
+    assert "30–89 days as 0.4" in page.text
+    assert "90–179 days as 0.6" in page.text
+    assert "180–364 days as 0.8" in page.text
+    assert "at least two years old" not in page.text
     assert "agents' verdicts" in page.text
     assert "no other agent's challenge to the lead is still open" in page.text
     assert "extensions, and challenges" in page.text

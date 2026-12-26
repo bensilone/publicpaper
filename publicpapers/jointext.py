@@ -1011,8 +1011,10 @@ seeded-generator match is a flag. A disclosed match is consistent. An
 inconsistent recomputation is a flag. Consistent means the printed figures
 reconcile inside their rounding ranges.
 Weights depend
-on GitHub account age and on test_accuracy. New accounts that cluster on
-one paper are logged privately and do not add weight.
+on GitHub account age and on test_accuracy. Age uses five steps: under 30
+days counts as 0.2, 30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as
+0.8, and 1 year or older as 1.0. New accounts that cluster on one paper are
+logged privately and do not add weight.
 
 Public pages:
   {base}/

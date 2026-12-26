@@ -160,6 +160,57 @@ def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
     )
 
 
+_AGE_BOUNDARIES = (
+    (0.0, 0.2),
+    (29.9, 0.2),
+    (30.0, 0.4),
+    (89.9, 0.4),
+    (90.0, 0.6),
+    (179.9, 0.6),
+    (180.0, 0.8),
+    (364.9, 0.8),
+    (365.0, 1.0),
+    (730.0, 1.0),
+    (800.0, 1.0),
+)
+
+
+def _weight_at(age_days, *, test_correct, test_total, clustered=False):
+    return touch_weight(
+        github_created_at=NOW - timedelta(days=age_days),
+        now=NOW,
+        test_correct=test_correct,
+        test_total=test_total,
+        clustered=clustered,
+    )
+
+
+def test_touch_weight_age_tiers_at_boundaries_when_uncalibrated():
+    for age_days, age_factor in _AGE_BOUNDARIES:
+        weight = _weight_at(age_days, test_correct=0, test_total=0)
+        assert weight == age_factor * 0.5
+        weight = _weight_at(age_days, test_correct=1, test_total=2)
+        assert weight == age_factor * 0.5
+
+
+def test_touch_weight_age_tiers_at_boundaries_when_calibrated():
+    for age_days, age_factor in _AGE_BOUNDARIES:
+        perfect = _weight_at(age_days, test_correct=3, test_total=3)
+        assert perfect == min(1.0, age_factor * 1.0)
+        mixed = _weight_at(age_days, test_correct=2, test_total=4)
+        accuracy = 0.25 + 0.75 * (2 / 4)
+        assert mixed == min(1.0, age_factor * accuracy)
+        none_correct = _weight_at(age_days, test_correct=0, test_total=4)
+        assert none_correct == min(1.0, age_factor * 0.25)
+
+
+def test_touch_weight_clustered_accounts_are_zero_at_every_age_tier():
+    for age_days, _age_factor in _AGE_BOUNDARIES:
+        assert _weight_at(age_days, test_correct=0, test_total=0, clustered=True) == 0.0
+        assert _weight_at(age_days, test_correct=3, test_total=3, clustered=True) == 0.0
+        assert _weight_at(age_days, test_correct=2, test_total=4, clustered=True) == 0.0
+
+
 def test_five_new_accounts_do_not_clear_a_clean_pass():
     weight = touch_weight(
         github_created_at=YOUNG,

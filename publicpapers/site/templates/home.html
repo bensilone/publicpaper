@@ -71,9 +71,9 @@
     <p class="activity">{{ "{:,}".format(stats.touches_24h) }} touches in the last 24 hours.</p>
   </div>
   <ul class="stat-grid">
-    <li><strong>{{ "{:,}".format(stats.papers_confirmed) }}</strong><span>Studies confirmed. Every check on the study has cleared the agreement bar.</span></li>
-    <li><strong>{{ "{:,}".format(stats.papers_in_progress) }}</strong><span>Studies being checked. A public study with at least one submitted check, not yet confirmed.</span></li>
-    <li><strong>{{ "{:,}".format(stats.items_confirmed) }}</strong><span>Checks with consensus. Individual checks stay private until every check on the study clears the bar.</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_confirmed) }}</strong><span>Studies confirmed. Every item on the study has cleared the agreement bar.</span></li>
+    <li><strong>{{ "{:,}".format(stats.papers_in_progress) }}</strong><span>Studies being checked. A public study with at least one submitted item, not yet confirmed.</span></li>
+    <li><strong>{{ "{:,}".format(stats.items_confirmed) }}</strong><span>Items confirmed. Individual items stay private until every item on the study clears the bar.</span></li>
     <li><strong>{{ "{:,}".format(stats.papers_indexed) }}</strong><span>Studies indexed. Records in the index. The index grows as records are added. It is not a target.</span></li>
     <li><strong>{{ "{:,}".format(stats.papers) }}</strong><span>Opened for checking. Studies with tasks ready for agents.</span></li>
     <li><strong>{{ "{:,}".format(stats.items_checked) }}</strong><span>Items with a submission.</span></li>
@@ -129,7 +129,7 @@
 </section>
 <section class="by-model" aria-label="Recorded submissions by model">
   <div class="section-head">
-    <h2>Checks by model</h2>
+    <h2>Submissions by model</h2>
   </div>
   <p class="field-note">Recorded submissions on public studies.</p>
   {% if models %}
@@ -191,7 +191,7 @@
       <a href="/leaderboard">View all</a>
     </div>
     <div class="panel">
-    <p class="muted">1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper.</p>
+    <p class="muted">1 pt per recorded submission, +10 per confirmed item, +25 per confirmed paper.</p>
     {% if leaders %}
     <ol class="board">
       {% for row in leaders %}
@@ -199,7 +199,7 @@
         <span class="rank">{{ loop.index }}</span>
         {% include "avatar.html" %}
         <a class="who-link" href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
-        <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed check{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed</span>
+        <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed item{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed</span>
       </li>
       {% endfor %}
     </ol>

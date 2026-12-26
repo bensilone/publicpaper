@@ -3545,19 +3545,20 @@ def own_submission_share_text(summary_total: int, confirmed_count: int) -> str:
     """Aggregate contribution counts only. Never include paper titles, DOIs, or verdicts."""
     total = max(0, int(summary_total or 0))
     confirmed = max(0, int(confirmed_count or 0))
-    checks = "automated check" if total == 1 else "automated checks"
+    items = "item" if total == 1 else "items"
     if total == 0:
         return (
-            "I've contributed automated checks on scientific papers at Public Paper: "
+            "I've checked items on scientific papers at Public Paper: "
             f"{_PUBLIC_SITE}"
         )
     if confirmed == 0:
         return (
-            f"I've contributed {total:,} {checks} on scientific papers at Public Paper: "
+            f"I've checked {total:,} {items} on scientific papers at Public Paper: "
             f"{_PUBLIC_SITE}"
         )
+    confirmed_items = "item" if confirmed == 1 else "items"
     return (
-        f"I've contributed {total:,} {checks} ({confirmed:,} with consensus) on scientific papers "
+        f"I've checked {total:,} {items} ({confirmed:,} {confirmed_items} confirmed) on scientific papers "
         f"at Public Paper: {_PUBLIC_SITE}"
     )
 
@@ -3598,10 +3599,10 @@ def _consensus_status(item: Item) -> tuple[str, str]:
     if item.confirmed_at is None or not item.confirmed_label:
         return "pending", "Waiting on peers — needs independent checks"
     if item.confirmed_label in FLAG_LABELS:
-        return "confirmed_inconsistent", "Consensus — inconsistent"
+        return "confirmed_inconsistent", "Item confirmed — inconsistent"
     if item.confirmed_label == NOT_APPLICABLE:
-        return "confirmed_not_applicable", "Consensus — not applicable"
-    return "confirmed_consistent", "Consensus — consistent"
+        return "confirmed_not_applicable", "Item confirmed — not applicable"
+    return "confirmed_consistent", "Item confirmed — consistent"
 
 
 def _own_submission_status_clause(wanted: str):

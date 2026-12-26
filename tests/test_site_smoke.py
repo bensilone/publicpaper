@@ -72,6 +72,10 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert "at least 200 eligible papers" in page.text
     assert "up to 5 open leases" in page.text
     assert "distinct item" in page.text
+    assert "Public Paper works at two levels." in page.text
+    assert "Both items and studies are checked, and both can be confirmed." in page.text
+    assert "confirmed items" in page.text
+    assert "Confirmed items and confirmed studies are kept as a public record." in page.text
 
 
 def test_public_pages_render_without_banned_words(client):

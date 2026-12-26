@@ -334,7 +334,7 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
     home = client.get("/")
     assert OLD_LOGIN in home.text
     assert QUIET_LOGIN in home.text
-    assert "1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper" in home.text
+    assert "1 pt per recorded submission, +10 per confirmed item, +25 per confirmed paper" in home.text
     assert SECRET_TITLE not in home.text
 
 

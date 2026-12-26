@@ -94,6 +94,67 @@ def test_thousands_separators_and_distinct_df_spans():
     pvalue_result({"check": "pvalue", "test": "welch", "statistic": "2.00", "df": "45.3", "p": ".05"})
 
 
+def test_f_test_comma_space_keeps_both_degrees_of_freedom():
+    from publicpapers.checks.coerce import normalize_extraction
+    from publicpapers.checks.numbers import parse_reported
+
+    assert parse_reported("1,301") == parse_reported("1301")
+    assert parse_reported("12,345") == parse_reported("12345")
+    assert appears("1301", "The sample was N = 1,301.")
+    assert appears("12345", "The sample was N = 12,345.")
+    grouped = "The mean score was 5.20 (N = 1,301) on the integer scale."
+    data = normalize_extraction({"check": "grim", "mean": "5.20", "n": "1,301"}, "statistic")
+    assert data["n"] == 1301
+    assert_grounded(data, grouped, grouped, "statistic")
+    larger = "The mean score was 5.20 (N = 12,345) on the integer scale."
+    bigger = normalize_extraction({"check": "grim", "mean": "5.20", "n": "12,345"}, "statistic")
+    assert bigger["n"] == 12345
+    assert_grounded(bigger, larger, larger, "statistic")
+
+    cases = [
+        ("F (2, 221) = 3.24, p = .041", "3.24", "2", "221", ".041"),
+        ("F(1, 104) = 28.65, p = .001", "28.65", "1", "104", ".001"),
+        ("The contrast was F (1, 523) = 4.10, p = .044.", "4.10", "1", "523", ".044"),
+        ("The contrast was F(2, 291) = 5.02, p = .007.", "5.02", "2", "291", ".007"),
+        ("F (3, 517) = 10.87, p = .001", "10.87", "3", "517", ".001"),
+        ("F (2.78, 122.27) = 138.29, p = .001", "138.29", "2.78", "122.27", ".001"),
+        ("F (3.66, 106.24) = 13.70, p = .001", "13.70", "3.66", "106.24", ".001"),
+    ]
+    for quote, statistic, df, df2, p_value in cases:
+        assert appears(df, quote), quote
+        assert appears(df2, quote), quote
+        extraction = normalize_extraction(
+            {
+                "check": "pvalue",
+                "test": "f",
+                "statistic": statistic,
+                "df": df,
+                "df2": df2,
+                "p": p_value,
+            },
+            "statistic",
+        )
+        assert_grounded(extraction, quote, quote, "statistic")
+
+    row = "Table 2. beta 1.00 SE 1.00 F(1, 100) = 1.00, p = .32"
+    assert appears("1", row)
+    assert appears("100", row)
+    regression = normalize_extraction(
+        {
+            "check": "regression_row",
+            "location": "Table 2",
+            "beta": "1.00",
+            "se": "1.00",
+            "test": "t",
+            "statistic": "1.00",
+            "df": "100",
+            "p": ".32",
+        },
+        "table",
+    )
+    assert_grounded(regression, row, row, "table")
+
+
 def test_printed_decimals_do_not_match_a_shorter_number():
     assert appears("5.20", "mean score of 5.20 (N = 10)")
     assert not appears("5.2", "mean score of 5.20 (N = 10)")

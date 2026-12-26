@@ -895,9 +895,13 @@ def _choose_item_on_paper(
 
 _FRONTIER_ITEM_CAP = 500
 _BACKLOG_CORPUS_OPEN_RATE = 0.05
-_COHORT_SIZE_DEFAULT = 100
+_COHORT_SIZE_DEFAULT = 25
 _COHORT_SIZE_MAX = 500
 _IN_CHUNK = 400
+# Unconfirmed items with this many other-account touches are still treated as
+# in progress. Heavier counts wait behind unchecked items so a disputed item
+# cannot starve the rest of the cohort.
+_ACTIVE_TOUCH_MAX = 6
 
 
 def _clamped_rate(value: float) -> float:
@@ -1073,6 +1077,44 @@ def _other_touch_counts(
     return counts
 
 
+def _contributor_recent_model_family(session: Session, contributor_id: str) -> str | None:
+    """Most recent non-voided model family, or None when it is missing or unspecified."""
+    model = session.scalar(
+        select(Submission.model)
+        .where(
+            Submission.contributor_id == contributor_id,
+            Submission.voided_at.is_(None),
+        )
+        .order_by(Submission.created_at.desc(), Submission.id.desc())
+        .limit(1)
+    )
+    if not model:
+        return None
+    family, _label = normalize_model_family(model)
+    if family == "unspecified":
+        return None
+    return family
+
+
+def _item_model_families(session: Session, item_ids: list[str]) -> dict[str, set[str]]:
+    """Normalized non-unspecified families on each item. One batched IN query per chunk."""
+    families: dict[str, set[str]] = {item_id: set() for item_id in item_ids}
+    if not item_ids:
+        return families
+    for chunk in _id_chunks(item_ids):
+        rows = session.execute(
+            select(Submission.item_id, Submission.model).where(
+                Submission.item_id.in_(chunk),
+                Submission.voided_at.is_(None),
+            )
+        ).all()
+        for item_id, model in rows:
+            family, _label = normalize_model_family(model)
+            if family != "unspecified":
+                families.setdefault(item_id, set()).add(family)
+    return families
+
+
 def _assignable_items(
     session: Session,
     items: list[Item],
@@ -1138,7 +1180,14 @@ def _choose_frontier_item(
     now: datetime,
     assignment_filter=None,
 ) -> Item | None:
-    """Pick at random among eligible items in the active working cohort."""
+    """Pick at random among eligible items in the active working cohort.
+
+    Unconfirmed items that already have 1 to 6 touches stay ahead of unchecked
+    items, so a result waiting on weight or a second model family can finish.
+    When this account has a known model family, items that still lack that
+    family are served first, with more existing touches ahead of a single
+    touch. Choice inside a bucket stays random by kind, then by item.
+    """
     from publicpapers.discovery import DISCOVERY_KINDS
 
     papers = _active_frontier_papers(session, contributor, settings, assignment_filter)
@@ -1164,11 +1213,31 @@ def _choose_frontier_item(
     assignable = _assignable_items(session, items, contributor, settings, now)
     if not assignable:
         return None
-    counts = _other_touch_counts(session, [item.id for item in assignable], contributor.id)
-    overlapping = [item for item in assignable if counts.get(item.id, 0) in (1, 2)]
-    unchecked = [item for item in assignable if counts.get(item.id, 0) == 0]
-    remainder = [item for item in assignable if counts.get(item.id, 0) >= 3]
-    for bucket in (overlapping, unchecked, remainder):
+    item_ids = [item.id for item in assignable]
+    counts = _other_touch_counts(session, item_ids, contributor.id)
+    family = _contributor_recent_model_family(session, contributor.id)
+    item_families = _item_model_families(session, item_ids) if family else {}
+    missing_high: list[Item] = []
+    missing_low: list[Item] = []
+    overlapping: list[Item] = []
+    unchecked: list[Item] = []
+    remainder: list[Item] = []
+    for item in assignable:
+        touches = counts.get(item.id, 0)
+        if touches == 0:
+            unchecked.append(item)
+            continue
+        if touches > _ACTIVE_TOUCH_MAX:
+            remainder.append(item)
+            continue
+        overlapping.append(item)
+        if family and family not in item_families.get(item.id, set()):
+            if touches >= 2:
+                missing_high.append(item)
+            else:
+                missing_low.append(item)
+    buckets = (missing_high, missing_low, overlapping, unchecked, remainder)
+    for bucket in buckets:
         if bucket:
             return _pick_balanced(bucket)
     return None

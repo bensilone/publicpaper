@@ -112,7 +112,6 @@ def ascii_number(raw: str, *, p_value: bool = False) -> str:
 _MIDDOT = "·⋅∙"
 _EURO_THOUSANDS = re.compile(r"(?<![\d.])([+-]?\d{1,3}(?:\.\d{3})+),(\d+)(?!\d)")
 _INDIAN_GROUPING = re.compile(r"(?<![\d,])([+-]?\d{1,2}(?:,\d{2})+,\d{3})(?![\d,])")
-_COMMA_SPACE_THOUSANDS = re.compile(r"(?<!\d)(\d{1,3}(?:,[ \u00a0\u2009\u202f\u2007\u200a]+\d{3})+)(?!\d)")
 _MIDDOT_DECIMAL = re.compile(rf"(?<![\d.])(\d+)[{_MIDDOT}](\d+)(?!\d)")
 _COMMA_DECIMAL_IN_TEXT = re.compile(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])")
 # F (1,40) and t (29,00) print two integers, not a European decimal.
@@ -122,9 +121,11 @@ _PAREN_INT_LIST = re.compile(r"\(\s*\d+(?:\s*,\s*\d+)+\s*\)")
 def normalize_international_numbers(text: str) -> str:
     """Rewrite printed international number forms to ASCII digits and a decimal point.
 
-    78,79 and 2·68 become 78.79 and 2.68. 1, 854 and 2,09,266 lose grouping.
-    477.696,09 becomes 477696.09. A middle dot before 10 stays a times sign so
-    scientific notation is unchanged. Unrelated digits are left as printed.
+    78,79 and 2·68 become 78.79 and 2.68. 2,09,266 loses grouping.
+    A comma is a thousands separator only when three digits follow it with no
+    space, so F (2, 221) keeps both degrees of freedom. 477.696,09 becomes
+    477696.09. A middle dot before 10 stays a times sign so scientific
+    notation is unchanged. Unrelated digits are left as printed.
     """
     if not text:
         return text
@@ -138,10 +139,6 @@ def normalize_international_numbers(text: str) -> str:
     text = _MIDDOT_DECIMAL.sub(middot, text)
     text = _EURO_THOUSANDS.sub(lambda match: match.group(1).replace(".", "") + "." + match.group(2), text)
     text = _INDIAN_GROUPING.sub(lambda match: match.group(1).replace(",", ""), text)
-    text = _COMMA_SPACE_THOUSANDS.sub(
-        lambda match: match.group(1).replace(",", "").replace(" ", ""),
-        text,
-    )
     held: list[str] = []
 
     def hold(match: re.Match[str]) -> str:

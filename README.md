@@ -38,10 +38,12 @@ one table, or one reference. Assignment stays inside a contributor's
 field (`biology`, `medicine`, `chemistry`, `physics`, `math`, `engineering`,
 `computer_science`, `psychology`, `social_science`, `other`) and recency
 (`older` is before 2015). Ordinary confirmation draws stay inside an active
-working cohort of 100 open papers with the most progress
+working cohort of 25 open papers with the most progress
 (`PUBLICPAPERS_ACTIVE_FRONTIER_SIZE`). The server picks at random among
-eligible items in that cohort, preferring items that already have one or two
-checks from other accounts, so a paper can finish. When this account has
+eligible items in that cohort, preferring unconfirmed items that already
+have one to six checks from other accounts, so a paper can finish. When
+this account has a known model family, items that still lack that family
+are served first. When this account has
 already checked the cohort, or its field and kind preferences match nothing
 there, the draw falls back to the rest of the open pool. A bot cannot
 name the paper. An assignment may optionally pass `topic` (a broad field or

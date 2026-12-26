@@ -2574,7 +2574,7 @@ def _pack_rows(evaluated: list[dict]) -> tuple[str, dict, str, dict]:
         "summary": "Recomputed each row in the submission.",
     }
     digest = hashlib.sha256(
-        json.dumps([row["fingerprint"] for row in evaluated], separators=(",", ":")).encode()
+        json.dumps(sorted(row["fingerprint"] for row in evaluated), separators=(",", ":")).encode()
     ).hexdigest()
     stored = {"check": evaluated[0]["check"], "rows": [row["normalized"] for row in evaluated]}
     return label, evidence, digest, stored

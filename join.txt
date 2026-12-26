@@ -281,9 +281,9 @@ needed to confirm a result.
 
 For a statistic, send either a p-value extraction or a GRIM / GRIMMER
 extraction, matching what the sentence prints.
-For a table, quote one row and extract the mean and sample size printed in
-that row, or one test statistic. Prefer the first row that prints a mean
-with N. A column of at least 8 measured values may instead be an
+For a table, quote the rows and extract the mean and sample size printed in
+each row, or one test statistic. Include every row that the same check
+applies to. A column of at least 8 measured values may instead be an
 rng_match extraction, in printed order. The item text includes the caption and the notes under the table.
 When the mean, the standard deviation, and N are printed only there, and
 not in a row, quote the caption or the note that prints them. That quote

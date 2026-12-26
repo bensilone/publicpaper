@@ -26,15 +26,25 @@ def _submit(client, name, item_id, quote, extraction, **extra):
     session = client.app.state.Session()
     try:
         contributor = session.scalar(select(Contributor).where(Contributor.github_login == name))
-        lease = Lease(
-            id=new_id(),
-            contributor_id=contributor.id,
-            item_id=item_id,
-            created_at=utcnow(),
-            expires_at=utcnow() + timedelta(minutes=30),
+        lease = session.scalar(
+            select(Lease).where(
+                Lease.contributor_id == contributor.id,
+                Lease.item_id == item_id,
+                Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
+                Lease.expires_at > utcnow(),
+            )
         )
-        session.add(lease)
-        session.commit()
+        if lease is None:
+            lease = Lease(
+                id=new_id(),
+                contributor_id=contributor.id,
+                item_id=item_id,
+                created_at=utcnow(),
+                expires_at=utcnow() + timedelta(minutes=30),
+            )
+            session.add(lease)
+            session.commit()
         lease_id = lease.id
     finally:
         session.close()

@@ -510,10 +510,12 @@ def test_filter_sql_is_indexable_and_has_no_like_or_coalesce():
             assert "topic_subfield_id" in sql
 
 
-def test_existing_lease_skips_the_pool_floor(client, monkeypatch):
+def test_open_lease_does_not_block_a_new_assignment(client, monkeypatch):
     client.app.state.settings.min_filter_pool_size = 1
     add_paper(client, doi="10.7/lease-skip", field="medicine", texts=[("statistic", MEAN_OK)])
+    add_paper(client, doi="10.7/lease-skip-b", field="medicine", texts=[("statistic", MEAN_OK)])
     _stamp(client, "10.7/lease-skip", topic_subfield_id="2730", topic_subfield="Oncology", cited_by_count=80)
+    _stamp(client, "10.7/lease-skip-b", topic_subfield_id="2730", topic_subfield="Oncology", cited_by_count=80)
     make_user(client, "lease-skip")
     first = client.post(
         "/api/assignments",
@@ -524,12 +526,12 @@ def test_existing_lease_skips_the_pool_floor(client, monkeypatch):
     assert first.status_code == 200, first.text
     calls = {"n": 0}
 
-    def boom(*_args, **_kwargs):
+    def counted(*args, **kwargs):
         calls["n"] += 1
-        raise AssertionError("pool floor ran while a lease was open")
+        return widen_assignment_filter(*args, **kwargs)
 
-    monkeypatch.setattr("publicpapers.assignment_filters.widen_assignment_filter", boom)
-    monkeypatch.setattr("publicpapers.service.widen_assignment_filter", boom, raising=False)
+    monkeypatch.setattr("publicpapers.assignment_filters.widen_assignment_filter", counted)
+    monkeypatch.setattr("publicpapers.service.widen_assignment_filter", counted, raising=False)
     again = client.post(
         "/api/assignments",
         headers=auth("lease-skip"),
@@ -537,8 +539,9 @@ def test_existing_lease_skips_the_pool_floor(client, monkeypatch):
         json={},
     )
     assert again.status_code == 200, again.text
-    assert again.json()["lease_id"] == first.json()["lease_id"]
-    assert calls["n"] == 0
+    assert again.json()["lease_id"] != first.json()["lease_id"]
+    assert again.json()["item"]["id"] != first.json()["item"]["id"]
+    assert calls["n"] >= 1
 
 
 def test_pool_floor_cache_can_be_reset(client):

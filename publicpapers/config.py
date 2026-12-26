@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     min_model_families: int = 2
     lease_minutes: int = 30
     max_leases_per_item: int = 3
+    # Concurrent open leases one GitHub account may hold. Each lease is a
+    # distinct item. PUBLICPAPERS_MAX_PARALLEL_LEASES overrides this.
+    max_parallel_leases: int = 5
     cluster_min_accounts: int = 4
     cluster_window_hours: int = 24
     new_account_days: int = 30

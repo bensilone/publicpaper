@@ -5,9 +5,11 @@ The partial unique index blocks two unsubmitted, unreleased leases for the
 same contributor and item. handed_at records that a reopen lease was already
 returned, so a second bot on the same account does not receive it again.
 
-SQLite uses a normal CREATE INDEX. Postgres builds the unique index
-concurrently, outside a transaction. Each statement is a no-op when the
-object already exists.
+Before the unique index is created, expired open rows are released and any
+remaining duplicate open rows keep only the newest lease. Postgres builds
+the unique index concurrently, outside a transaction. An INVALID leftover
+from a failed concurrent build is dropped first. SQLite uses a normal
+CREATE INDEX. Each statement is a no-op when the object already exists.
 
 Revision ID: 20261226_parallel_leases
 Revises: 20261225_corpus_era_indexes
@@ -35,6 +37,70 @@ POSTGRES_INDEX = (
 DROP_SQLITE = "DROP INDEX IF EXISTS uq_lease_open_contributor_item"
 DROP_POSTGRES = "DROP INDEX CONCURRENTLY IF EXISTS uq_lease_open_contributor_item"
 
+CLOSE_EXPIRED = """
+UPDATE leases
+SET released_at = expires_at,
+    release_reason = 'expired'
+WHERE submitted_at IS NULL
+  AND released_at IS NULL
+  AND expires_at <= CURRENT_TIMESTAMP
+"""
+
+DUPLICATE_OPEN = """
+SELECT contributor_id, item_id
+FROM leases
+WHERE submitted_at IS NULL AND released_at IS NULL
+GROUP BY contributor_id, item_id
+HAVING COUNT(*) > 1
+"""
+
+OPEN_FOR_PAIR = """
+SELECT id FROM leases
+WHERE contributor_id = :contributor_id
+  AND item_id = :item_id
+  AND submitted_at IS NULL
+  AND released_at IS NULL
+ORDER BY created_at DESC, id DESC
+"""
+
+CLOSE_DUPLICATE = """
+UPDATE leases
+SET released_at = CURRENT_TIMESTAMP,
+    release_reason = COALESCE(release_reason, 'duplicate')
+WHERE id = :lease_id
+"""
+
+
+def _close_expired_and_duplicate_open_leases(bind) -> None:
+    """Release expired open rows, then extra open rows for the same account and item."""
+    bind.execute(sa.text(CLOSE_EXPIRED))
+    extras = bind.execute(sa.text(DUPLICATE_OPEN)).all()
+    for contributor_id, item_id in extras:
+        rows = bind.execute(
+            sa.text(OPEN_FOR_PAIR),
+            {"contributor_id": contributor_id, "item_id": item_id},
+        ).all()
+        for (lease_id,) in rows[1:]:
+            bind.execute(sa.text(CLOSE_DUPLICATE), {"lease_id": lease_id})
+
+
+def _drop_invalid_postgres_index(bind) -> None:
+    """Remove a failed concurrent build so the unique index can be created again."""
+    row = bind.execute(
+        sa.text(
+            """
+            SELECT idx.indisvalid
+            FROM pg_class AS rel
+            JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+            JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+            WHERE rel.relname = 'uq_lease_open_contributor_item'
+              AND ns.nspname = current_schema()
+            """
+        )
+    ).first()
+    if row is not None and not row[0]:
+        bind.execute(sa.text(DROP_POSTGRES))
+
 
 def upgrade() -> None:
     bind = op.get_bind()
@@ -48,9 +114,11 @@ def upgrade() -> None:
             op.execute("ALTER TABLE leases ADD COLUMN IF NOT EXISTS handed_at TIMESTAMPTZ")
         else:
             op.execute("ALTER TABLE leases ADD COLUMN handed_at DATETIME")
+    _close_expired_and_duplicate_open_leases(bind)
     postgres = bind.dialect.name == "postgresql"
     if postgres:
         with op.get_context().autocommit_block():
+            _drop_invalid_postgres_index(op.get_bind())
             op.execute(POSTGRES_INDEX)
     else:
         op.execute(SQLITE_INDEX)

@@ -3237,6 +3237,21 @@ def _lease_for_original(
     settings: Settings,
     now: datetime,
 ) -> Lease:
+    # An expired reopen lease still occupies uq_lease_open_contributor_item
+    # until it is released. Close those rows before a second reopen inserts.
+    expired = session.scalars(
+        select(Lease).where(
+            Lease.contributor_id == contributor_id,
+            Lease.item_id == item.id,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at <= now,
+        )
+    )
+    for lease in expired:
+        lease.released_at = lease.expires_at
+        lease.release_reason = "expired"
+    session.flush()
     existing = session.scalar(
         select(Lease).where(
             Lease.contributor_id == contributor_id,

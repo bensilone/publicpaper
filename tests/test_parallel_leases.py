@@ -305,6 +305,64 @@ def test_reopen_lease_is_handed_once(client):
     assert second.json()["item"]["id"] != item_id
 
 
+def test_second_reopen_succeeds_after_the_reopen_lease_expires(client):
+    from publicpapers.service import reopen_for_resubmission
+    from tests.test_retest_00020 import RATIO
+
+    text = "Table 4. OR 2.00 (1.00 to 4.00), p 0.80."
+    item_id = add_paper(client, doi="10.8/reopen-expired", field="biology", texts=[("table", text)])[0]
+    make_user(client, "reopen-expire")
+    assigned = _assign(client, "reopen-expire")
+    assert assigned.status_code == 200, assigned.text
+    posted = client.post(
+        "/api/submissions",
+        headers=auth("reopen-expire"),
+        json={
+            "lease_id": assigned.json()["lease_id"],
+            "model": "test-model",
+            "quote": text,
+            "extraction": RATIO,
+            "label": "consistent",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    submission_id = posted.json()["submission_id"]
+    session = client.app.state.Session()
+    try:
+        first = reopen_for_resubmission(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            submission_id,
+            for_original=True,
+        )
+        session.commit()
+        first_lease_id = first["lease_id"]
+        lease = session.get(Lease, first_lease_id)
+        lease.expires_at = utcnow() - timedelta(minutes=1)
+        session.commit()
+        second = reopen_for_resubmission(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            submission_id,
+            for_original=True,
+        )
+        session.commit()
+        assert second["lease_id"]
+        assert second["lease_id"] != first_lease_id
+        expired = session.get(Lease, first_lease_id)
+        assert expired.released_at is not None
+        assert expired.release_reason == "expired"
+        new_lease_id = second["lease_id"]
+    finally:
+        session.close()
+    handed = _assign(client, "reopen-expire")
+    assert handed.status_code == 200, handed.text
+    assert handed.json()["lease_id"] == new_lease_id
+    assert handed.json()["item"]["id"] == item_id
+
+
 def test_expired_lease_does_not_block_the_same_item(client):
     item_id = add_paper(
         client,

@@ -245,7 +245,8 @@ def test_proposer_cannot_reproduce_and_thresholds_publish_or_retire(client):
         make_user(client, name)
         assert lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced").status_code == 200
         again = lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced")
-        assert again.status_code == 422
+        assert again.status_code == 409
+        assert again.json()["error"] == "already_submitted"
     assert client.get("/api/discoveries").json()["findings"] == []
     make_user(client, "rep-last")
     assert lease_and_submit(client, "rep-last", reproduction_id, body, CLAIM, label="reproduced").status_code == 200

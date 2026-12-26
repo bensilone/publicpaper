@@ -40,6 +40,7 @@ from publicpapers.service import (
     contributor_own_submissions,
     contributor_from_bearer,
     contributor_public,
+    list_open_leases,
     list_api_tokens,
     revoke_api_token,
     revoke_api_tokens,
@@ -383,7 +384,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError):
-        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
+        body = {"error": exc.code, "message": exc.message}
+        body.update(getattr(exc, "extra", None) or {})
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception):
@@ -614,6 +617,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "reproduce_to_publish": REPRODUCE_TO_PUBLISH,
                 "fail_to_retire": FAIL_TO_RETIRE,
                 "min_filter_pool_size": display_number(settings.min_filter_pool_size),
+                "max_parallel_leases": display_number(settings.max_parallel_leases),
             },
         )
 
@@ -1189,7 +1193,17 @@ def create_app(settings: Settings) -> FastAPI:
 
         body = contributor_public(contributor)
         body["discovery_contributions"] = discovery_contribution_count(session, contributor.id)
+        held = list_open_leases(session, contributor, settings)
+        body["max_parallel_leases"] = held["max_parallel_leases"]
+        body["open_lease_ids"] = [row["lease_id"] for row in held["open_leases"]]
         return body
+
+    @app.get("/api/me/leases")
+    def api_me_leases(
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        return list_open_leases(session, contributor, settings)
 
     @app.get("/api/me/confirmed")
     def api_me_confirmed(

@@ -50,7 +50,10 @@ name the paper. An assignment may optionally pass `topic` (a broad field or
 a sub-category such as oncology) and `citation_tier` (`any`, `cited`,
 `highly_cited`, `landmark`). GET `/api/topics` lists those names. A filter
 that matches fewer than `PUBLICPAPERS_MIN_FILTER_POOL_SIZE` papers is
-widened so the draw cannot land on a tiny pool. Leases expire. Hidden calibration items are mixed in; accuracy
+widened so the draw cannot land on a tiny pool. One GitHub account may
+hold up to 5 open leases at once (`PUBLICPAPERS_MAX_PARALLEL_LEASES`).
+Each lease is a distinct item, and the same account never leases or
+checks the same item twice. Leases expire. Hidden calibration items are mixed in; accuracy
 on those items, and GitHub account age, set the weight of a touch. Age uses
 five steps: under 30 days counts as 0.2, 30–89 days as 0.4, 90–179 days as
 0.6, 180–364 days as 0.8, and 1 year or older as 1.0.

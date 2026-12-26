@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import case, delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from publicpapers.calibration import calibration_specs
@@ -231,10 +232,17 @@ _PUBLIC_EVIDENCE = {
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str | None = None):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str | None = None,
+        extra: dict | None = None,
+    ):
         self.status = status
         self.code = code
         self.message = message or code
+        self.extra = extra or {}
         super().__init__(self.message)
 
 
@@ -681,18 +689,20 @@ def release_stale_open_lease(
     settings: Settings,
     now: datetime | None = None,
 ) -> str | None:
-    """Release an open lease that the new preferences no longer include.
+    """Release open leases that the new preferences no longer include.
 
-    A lease that still matches is left open. The next assignment returns it.
-    Hidden calibration items follow kinds only.
+    A lease that still matches is left open. Hidden calibration items follow
+    kinds only. Returns one released lease id, or None when nothing changed.
     """
     now = now or utcnow()
-    lease = _open_lease(session, contributor, now)
-    if lease is None or lease_matches_preferences(session, contributor, lease, settings):
-        return None
-    lease.released_at = now
-    lease.release_reason = "preferences"
-    return lease.id
+    released_id = None
+    for lease in _open_leases(session, contributor, now):
+        if lease_matches_preferences(session, contributor, lease, settings):
+            continue
+        lease.released_at = now
+        lease.release_reason = "preferences"
+        released_id = lease.id
+    return released_id
 
 
 def lease_matches_preferences(
@@ -739,8 +749,8 @@ def contributor_public(contributor: Contributor) -> dict:
     }
 
 
-def _open_lease(session: Session, contributor: Contributor, now: datetime) -> Lease | None:
-    rows = list(
+def _open_leases(session: Session, contributor: Contributor, now: datetime) -> list[Lease]:
+    return list(
         session.scalars(
             select(Lease)
             .where(
@@ -749,15 +759,50 @@ def _open_lease(session: Session, contributor: Contributor, now: datetime) -> Le
                 Lease.released_at.is_(None),
                 Lease.expires_at > now,
             )
-            .order_by(Lease.created_at)
+            .order_by(Lease.created_at, Lease.id)
+        )
+    )
+
+
+def _unhanded_reopen_lease(session: Session, contributor: Contributor, now: datetime) -> Lease | None:
+    """A reopen lease the original account has not yet received."""
+    for lease in _open_leases(session, contributor, now):
+        if lease.purpose == "reopen" and lease.handed_at is None:
+            return lease
+    return None
+
+
+def _held_item_ids(contributor: Contributor, now: datetime):
+    """Items this account currently holds on an open lease."""
+    return select(Lease.item_id).where(
+        Lease.contributor_id == contributor.id,
+        Lease.submitted_at.is_(None),
+        Lease.released_at.is_(None),
+        Lease.expires_at > now,
+    )
+
+
+def _close_expired_leases(session: Session, contributor: Contributor, now: datetime) -> None:
+    """Close timed-out leases so the open-lease unique index can accept the item again.
+
+    Expired rows are not treated as a skip: the item may be offered again at once.
+    """
+    rows = session.scalars(
+        select(Lease).where(
+            Lease.contributor_id == contributor.id,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at <= now,
         )
     )
     for lease in rows:
-        # An operator lease for a reopened item is handed back as-is.
-        # The random draw is not involved.
-        if lease.purpose == "reopen":
-            return lease
-    return rows[0] if rows else None
+        lease.released_at = now
+        lease.release_reason = lease.release_reason or "expired"
+
+
+def _lock_contributor(session: Session, contributor: Contributor) -> None:
+    """Serialize assignment and submission for one account. SQLite ignores FOR UPDATE."""
+    session.scalar(select(Contributor.id).where(Contributor.id == contributor.id).with_for_update())
 
 
 def _recently_released_item_ids(contributor: Contributor, settings: Settings, now: datetime):
@@ -766,6 +811,7 @@ def _recently_released_item_ids(contributor: Contributor, settings: Settings, no
         Lease.contributor_id == contributor.id,
         Lease.released_at.is_not(None),
         Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+        or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
     )
 
 
@@ -778,6 +824,7 @@ def _hidden_remaining(session: Session, contributor: Contributor, settings: Sett
         Item.is_hidden_test.is_(True),
         Item.id.not_in(_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
+        Item.id.not_in(_held_item_ids(contributor, now)),
     )
     kinds = _stored_kinds(contributor)
     if kinds:
@@ -838,6 +885,7 @@ def _eligible_filters(
         Item.retired_at.is_(None),
         Item.id.not_in(_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
+        Item.id.not_in(_held_item_ids(contributor, now)),
         Item.id.not_in(busy),
     ]
     fields = list(contributor.fields or [])
@@ -1128,6 +1176,7 @@ def _assignable_items(
     item_ids = [item.id for item in items]
     submitted: set[str] = set()
     released: set[str] = set()
+    held: set[str] = set()
     lease_counts: dict[str, int] = {}
     for chunk in _id_chunks(item_ids):
         submitted.update(
@@ -1145,6 +1194,18 @@ def _assignable_items(
                     Lease.item_id.in_(chunk),
                     Lease.released_at.is_not(None),
                     Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+                    or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
+                )
+            )
+        )
+        held.update(
+            session.scalars(
+                select(Lease.item_id).where(
+                    Lease.contributor_id == contributor.id,
+                    Lease.item_id.in_(chunk),
+                    Lease.submitted_at.is_(None),
+                    Lease.released_at.is_(None),
+                    Lease.expires_at > now,
                 )
             )
         )
@@ -1163,7 +1224,7 @@ def _assignable_items(
     voted = voted_check_item_ids(session, contributor.id)
     assignable: list[Item] = []
     for item in items:
-        if item.id in submitted or item.id in released or item.id in blocked:
+        if item.id in submitted or item.id in released or item.id in held or item.id in blocked:
             continue
         if item.kind == METADATA_CHECK_KIND and item.id in voted:
             continue
@@ -1381,9 +1442,21 @@ def _item_is_assignable(
             Lease.item_id == item.id,
             Lease.released_at.is_not(None),
             Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+            or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
         )
     )
     if released is not None:
+        return False
+    held = session.scalar(
+        select(Lease.id).where(
+            Lease.contributor_id == contributor.id,
+            Lease.item_id == item.id,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at > now,
+        )
+    )
+    if held is not None:
         return False
     return _active_leases(session, item.id, now) < settings.max_leases_per_item
 
@@ -1721,27 +1794,53 @@ def _choose_discovery_item(
     return None
 
 
-def assign_item(
+def _lease_cap(settings: Settings) -> int:
+    return max(1, int(getattr(settings, "max_parallel_leases", 5) or 5))
+
+
+def _raise_lease_cap(open_leases: list[Lease], cap: int) -> None:
+    lease_ids = [lease.id for lease in open_leases]
+    named = ", ".join(lease_ids)
+    raise ApiError(
+        429,
+        "lease_cap",
+        (
+            f"This account already holds {len(open_leases)} open leases, "
+            f"which is the cap of {cap}. Submit or release one before requesting another. "
+            f"Open lease IDs: {named}."
+        ),
+        extra={
+            "max_parallel_leases": cap,
+            "open_lease_ids": lease_ids,
+        },
+    )
+
+
+def list_open_leases(session: Session, contributor: Contributor, settings: Settings) -> dict:
+    """Open leases held by this account. Other accounts' leases are not included."""
+    now = utcnow()
+    leases = _open_leases(session, contributor, now)
+    return {
+        "max_parallel_leases": _lease_cap(settings),
+        "open_leases": [
+            {
+                "lease_id": lease.id,
+                "item_id": lease.item_id,
+                "expires_at": as_utc(lease.expires_at).isoformat(),
+                "purpose": lease.purpose,
+            }
+            for lease in leases
+        ],
+    }
+
+
+def _choose_assignment_item(
     session: Session,
     contributor: Contributor,
     settings: Settings,
-    assignment_filter=None,
-) -> tuple[Lease, Item]:
-    _limit_assignment_statements(session)
-    now = utcnow()
-    existing = _open_lease(session, contributor, now)
-    if existing is not None:
-        item = session.get(Item, existing.item_id)
-        if item is not None and item.retired_at is None:
-            session.info["effective_assignment_filter"] = assignment_filter
-            return existing, item
-        existing.released_at = now
-        existing.release_reason = existing.release_reason or "cannot_process"
-    if assignment_filter is not None and getattr(assignment_filter, "active", False):
-        from publicpapers.assignment_filters import widen_assignment_filter
-
-        assignment_filter = widen_assignment_filter(session, settings, assignment_filter)
-    session.info["effective_assignment_filter"] = assignment_filter
+    now: datetime,
+    assignment_filter,
+) -> Item:
     hidden = _hidden_remaining(session, contributor, settings, now)
     choice: Item | None = None
     if contributor.test_total < settings.calibration_tests and hidden:
@@ -1754,17 +1853,83 @@ def assign_item(
             choice = discovered
     if choice is None:
         choice = _assign_public_item(session, contributor, settings, now, assignment_filter)
-    lease = Lease(
-        id=new_id(),
-        contributor_id=contributor.id,
-        item_id=choice.id,
-        created_at=now,
-        expires_at=now + timedelta(minutes=settings.lease_minutes),
-        submitted_at=None,
-    )
-    session.add(lease)
+    return choice
+
+
+def assign_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    assignment_filter=None,
+) -> tuple[Lease, Item]:
+    _limit_assignment_statements(session)
+    now = utcnow()
+    _lock_contributor(session, contributor)
+    _close_expired_leases(session, contributor, now)
     session.flush()
-    return lease, choice
+    open_leases = _open_leases(session, contributor, now)
+    reopen = _unhanded_reopen_lease(session, contributor, now)
+    if reopen is not None:
+        item = session.get(Item, reopen.item_id)
+        if item is not None and item.retired_at is None:
+            reopen.handed_at = now
+            session.info["effective_assignment_filter"] = assignment_filter
+            session.flush()
+            return reopen, item
+        reopen.released_at = now
+        reopen.release_reason = reopen.release_reason or "cannot_process"
+        session.flush()
+        open_leases = _open_leases(session, contributor, now)
+    cap = _lease_cap(settings)
+    if len(open_leases) >= cap:
+        _raise_lease_cap(open_leases, cap)
+    if assignment_filter is not None and getattr(assignment_filter, "active", False):
+        from publicpapers.assignment_filters import widen_assignment_filter
+
+        assignment_filter = widen_assignment_filter(session, settings, assignment_filter)
+    session.info["effective_assignment_filter"] = assignment_filter
+    last_error: Exception | None = None
+    for _attempt in range(8):
+        choice = _choose_assignment_item(session, contributor, settings, now, assignment_filter)
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=choice.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=settings.lease_minutes),
+            submitted_at=None,
+        )
+        try:
+            with session.begin_nested():
+                session.add(lease)
+                session.flush()
+            return lease, choice
+        except IntegrityError as exc:
+            last_error = exc
+            session.expire_all()
+            held = session.scalar(
+                select(Lease.id).where(
+                    Lease.contributor_id == contributor.id,
+                    Lease.item_id == choice.id,
+                    Lease.submitted_at.is_(None),
+                    Lease.released_at.is_(None),
+                    Lease.expires_at > now,
+                )
+            )
+            if held is None:
+                raise
+            continue
+    if last_error is not None:
+        raise ApiError(
+            404,
+            "no_items",
+            "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
+        ) from last_error
+    raise ApiError(
+        404,
+        "no_items",
+        "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
+    )
 
 
 _RELEASE_REASONS = {"skip", "cannot_process"}
@@ -2461,7 +2626,8 @@ def accept_submission(
     if len(json.dumps(payloads)) > 20_000:
         raise ApiError(422, "bad_extraction", "extraction must be a JSON object.")
     now = utcnow()
-    lease = session.get(Lease, lease_id)
+    _lock_contributor(session, contributor)
+    lease = session.scalar(select(Lease).where(Lease.id == lease_id).with_for_update())
     if lease is None or lease.contributor_id != contributor.id:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
     if lease.submitted_at is not None:
@@ -2477,6 +2643,19 @@ def accept_submission(
     item = session.get(Item, lease.item_id)
     if item is None:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    live = session.scalar(
+        select(Submission.id).where(
+            Submission.contributor_id == contributor.id,
+            Submission.item_id == item.id,
+            Submission.voided_at.is_(None),
+        )
+    )
+    if live is not None:
+        raise ApiError(
+            409,
+            "already_submitted",
+            "This account already submitted a check for this item.",
+        )
     if item.retired_at is not None:
         raise ApiError(409, "item_retired", "This item is retired and does not accept a submission.")
     if item.kind == METADATA_CHECK_KIND:
@@ -2542,7 +2721,14 @@ def accept_submission(
     )
     session.add(submission)
     lease.submitted_at = now
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        raise ApiError(
+            409,
+            "already_submitted",
+            "This account already submitted a check for this item.",
+        ) from exc
     private_log(
         session,
         storage,
@@ -3051,6 +3237,21 @@ def _lease_for_original(
     settings: Settings,
     now: datetime,
 ) -> Lease:
+    # An expired reopen lease still occupies uq_lease_open_contributor_item
+    # until it is released. Close those rows before a second reopen inserts.
+    expired = session.scalars(
+        select(Lease).where(
+            Lease.contributor_id == contributor_id,
+            Lease.item_id == item.id,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at <= now,
+        )
+    )
+    for lease in expired:
+        lease.released_at = lease.expires_at
+        lease.release_reason = "expired"
+    session.flush()
     existing = session.scalar(
         select(Lease).where(
             Lease.contributor_id == contributor_id,
@@ -3063,6 +3264,7 @@ def _lease_for_original(
     )
     if existing is not None:
         existing.expires_at = now + timedelta(minutes=settings.lease_minutes)
+        existing.handed_at = None
         return existing
     lease = Lease(
         id=new_id(),
@@ -3071,6 +3273,7 @@ def _lease_for_original(
         created_at=now,
         expires_at=now + timedelta(minutes=settings.lease_minutes),
         purpose="reopen",
+        handed_at=None,
     )
     session.add(lease)
     session.flush()

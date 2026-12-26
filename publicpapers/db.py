@@ -112,7 +112,9 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_column(engine, "submissions", "void_reason", "TEXT", "TEXT")
     _add_column(engine, "submissions", "label_amendments", "JSONB", "JSON")
     _add_column(engine, "leases", "purpose", "VARCHAR(32)", "VARCHAR(32)")
+    _add_column(engine, "leases", "handed_at", "TIMESTAMPTZ", "DATETIME")
     _live_submission_uniqueness(engine)
+    _open_lease_uniqueness(engine)
     _add_column(engine, "items", "sample_key", "INTEGER", "INTEGER")
     _backfill_sample_keys(engine)
     _add_column(
@@ -186,6 +188,11 @@ _INDEXES = (
     # A signed-in account lists its own submissions newest first.
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_created ON submissions (contributor_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_lease_open_contributor_item
+    ON leases (contributor_id, item_id)
+    WHERE submitted_at IS NULL AND released_at IS NULL
+    """,
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
     # Frontier assignment walks recent live submissions and stops at LIMIT.
@@ -348,6 +355,77 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_citation_queue_paper ON citation_queue (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_citation_expansions_paper ON citation_expansions (paper_id)",
 )
+
+
+def _open_lease_uniqueness(engine) -> None:
+    """One unsubmitted, unreleased lease per account and item.
+
+    Older databases may hold an expired open row beside a newer lease on the
+    same item. Close the extras before the unique index is created. A second
+    boot finds the index and does nothing.
+    """
+    if "leases" not in set(inspect(engine).get_table_names()):
+        return
+    with engine.connect() as conn:
+        exists = _index_exists(conn, "uq_lease_open_contributor_item", engine.dialect.name)
+    if exists:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE leases
+                SET released_at = expires_at,
+                    release_reason = COALESCE(release_reason, 'expired')
+                WHERE submitted_at IS NULL
+                  AND released_at IS NULL
+                  AND expires_at <= CURRENT_TIMESTAMP
+                """
+            )
+        )
+        extras = conn.execute(
+            text(
+                """
+                SELECT contributor_id, item_id
+                FROM leases
+                WHERE submitted_at IS NULL AND released_at IS NULL
+                GROUP BY contributor_id, item_id
+                HAVING COUNT(*) > 1
+                """
+            )
+        ).all()
+        for contributor_id, item_id in extras:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT id FROM leases
+                    WHERE contributor_id = :contributor_id
+                      AND item_id = :item_id
+                      AND submitted_at IS NULL
+                      AND released_at IS NULL
+                    ORDER BY created_at DESC, id DESC
+                    """
+                ),
+                {"contributor_id": contributor_id, "item_id": item_id},
+            ).all()
+            for (lease_id,) in rows[1:]:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE leases
+                        SET released_at = CURRENT_TIMESTAMP,
+                            release_reason = COALESCE(release_reason, 'duplicate')
+                        WHERE id = :lease_id
+                        """
+                    ),
+                    {"lease_id": lease_id},
+                )
+    _run_ddl(
+        engine,
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_lease_open_contributor_item "
+        "ON leases (contributor_id, item_id) "
+        "WHERE submitted_at IS NULL AND released_at IS NULL",
+    )
 
 
 def _live_submission_uniqueness(engine) -> None:

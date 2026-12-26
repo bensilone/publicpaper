@@ -377,6 +377,9 @@ def test_context_rejects_missing_token_foreign_owner_and_closed_leases(client):
     session = client.app.state.Session()
     try:
         contributor = session.scalar(select(Contributor).where(Contributor.github_login == "lease-owner"))
+        held = session.get(Lease, lease_id)
+        held.released_at = utcnow()
+        held.release_reason = "skip"
         expired = Lease(
             id=new_id(),
             contributor_id=contributor.id,

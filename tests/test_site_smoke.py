@@ -70,6 +70,8 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert "/api/topics" in page.text
     assert "citation_tier" in page.text
     assert "at least 200 eligible papers" in page.text
+    assert "up to 5 open leases" in page.text
+    assert "distinct item" in page.text
 
 
 def test_public_pages_render_without_banned_words(client):

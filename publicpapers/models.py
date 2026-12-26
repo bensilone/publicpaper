@@ -244,6 +244,18 @@ class Lead(Base):
 
 class Lease(Base):
     __tablename__ = "leases"
+    __table_args__ = (
+        # One open lease per account and item. Expired rows are closed before
+        # a new lease is written, so this predicate does not need expires_at.
+        Index(
+            "uq_lease_open_contributor_item",
+            "contributor_id",
+            "item_id",
+            unique=True,
+            sqlite_where=text("submitted_at IS NULL AND released_at IS NULL"),
+            postgresql_where=text("submitted_at IS NULL AND released_at IS NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
@@ -254,8 +266,11 @@ class Lease(Base):
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     release_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # "reopen" marks a lease created for the original submitter. Assignment
-    # returns it. It is not a way for anyone else to request the item.
+    # returns it once. It is not a way for anyone else to request the item.
     purpose: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Set when a reopen lease is first handed to the original account.
+    # Later assignment requests issue a different item instead of this lease.
+    handed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Submission(Base):

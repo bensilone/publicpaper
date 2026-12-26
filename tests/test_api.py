@@ -96,15 +96,25 @@ def lease_and_submit(
         from publicpapers.models import Contributor
 
         contributor = session.scalar(select(Contributor).where(Contributor.github_login == name))
-        lease = Lease(
-            id=new_id(),
-            contributor_id=contributor.id,
-            item_id=item_id,
-            created_at=utcnow(),
-            expires_at=utcnow() + timedelta(minutes=30),
+        lease = session.scalar(
+            select(Lease).where(
+                Lease.contributor_id == contributor.id,
+                Lease.item_id == item_id,
+                Lease.submitted_at.is_(None),
+                Lease.released_at.is_(None),
+                Lease.expires_at > utcnow(),
+            )
         )
-        session.add(lease)
-        session.commit()
+        if lease is None:
+            lease = Lease(
+                id=new_id(),
+                contributor_id=contributor.id,
+                item_id=item_id,
+                created_at=utcnow(),
+                expires_at=utcnow() + timedelta(minutes=30),
+            )
+            session.add(lease)
+            session.commit()
         lease_id = lease.id
     finally:
         session.close()
@@ -602,7 +612,8 @@ def test_assignment_is_random_within_preferences_and_hides_answers(client):
     assert body["item"]["text"] == MEAN_OK
     assert "answer" not in assigned.text
     again = client.post("/api/assignments", headers=auth("bio-reader"), json={})
-    assert again.json()["lease_id"] == body["lease_id"]
+    assert again.status_code == 404
+    assert again.json()["error"] == "no_items"
 
 
 def test_hidden_item_is_not_a_public_answer_key(client):

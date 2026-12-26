@@ -15,6 +15,7 @@ import random
 import re
 import secrets
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -90,6 +91,13 @@ _field_cached: tuple[list[dict], list[dict], list[dict]] | None = None
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
+# Ranked cohort ids. Keyed by engine bind and frontier size so two databases
+# never share a result. The guard is held only while reading or writing the
+# dict. Each key has its own fill lock so one slow aggregate does not block
+# a different bind, and concurrent callers for the same key wait for one fill.
+_frontier_cache_guard = threading.Lock()
+_frontier_cache: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
+_frontier_fill_locks: dict[tuple[int, int], threading.Lock] = {}
 
 # Public check names. The machine value is what confirmed evidence stores.
 FINDING_KINDS = (
@@ -1052,7 +1060,34 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
     return progress
 
 
-def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+def reset_frontier_cache() -> None:
+    """Drop cached cohort ids. Tests call this between cases."""
+    with _frontier_cache_guard:
+        _frontier_cache.clear()
+        _frontier_fill_locks.clear()
+
+
+def _frontier_cache_ttl_seconds(settings: Settings) -> float:
+    raw = getattr(settings, "frontier_cache_ttl_seconds", 60.0)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _frontier_cache_key(session: Session, settings: Settings) -> tuple[int, int]:
+    bind = session.get_bind()
+    return (id(bind) if bind is not None else 0, _frontier_size(settings))
+
+
+def _cached_frontier_ids(key: tuple[int, int], now: float) -> list[str] | None:
+    cached = _frontier_cache.get(key)
+    if cached is None or cached[0] <= now:
+        return None
+    return list(cached[1])
+
+
+def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
     """The server-selected working cohort of open, partially checked papers.
 
     Rank by confirmed share, then live touches, then confirmed count. Keep
@@ -1066,6 +1101,38 @@ def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
     ]
     ranked.sort(key=lambda paper_id: progress[paper_id][:3], reverse=True)
     return ranked[: _frontier_size(settings)]
+
+
+def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """Cohort ids, reused for a short TTL so assignment does not regroup every time.
+
+    A value of 0 or less skips the cache. Callers receive a copy, so mutating
+    the returned list cannot change the stored ranking.
+    """
+    ttl = _frontier_cache_ttl_seconds(settings)
+    if ttl <= 0:
+        return _compute_active_cohort_paper_ids(session, settings)
+    key = _frontier_cache_key(session, settings)
+    now = time.monotonic()
+    with _frontier_cache_guard:
+        hit = _cached_frontier_ids(key, now)
+        if hit is not None:
+            return hit
+        fill_lock = _frontier_fill_locks.get(key)
+        if fill_lock is None:
+            fill_lock = threading.Lock()
+            _frontier_fill_locks[key] = fill_lock
+    with fill_lock:
+        now = time.monotonic()
+        with _frontier_cache_guard:
+            hit = _cached_frontier_ids(key, now)
+            if hit is not None:
+                return hit
+        computed = _compute_active_cohort_paper_ids(session, settings)
+        stored = tuple(computed)
+        with _frontier_cache_guard:
+            _frontier_cache[key] = (time.monotonic() + ttl, stored)
+        return list(stored)
 
 
 def _active_frontier_papers(

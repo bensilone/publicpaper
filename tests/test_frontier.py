@@ -1,11 +1,12 @@
 """Active working cohort assignment and the lower corpus open rate."""
 
+import threading
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import event, select, text
 
 from publicpapers.config import CLEAN_PASS_WEIGHT, FLAG_WEIGHT, Settings
-from publicpapers.db import init_db
+from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.discovery import AGREE_TO_QUEUE
 from publicpapers.models import Contributor, Item, Lease, Paper, Submission
 from publicpapers.scoring import touch_weight
@@ -14,6 +15,7 @@ from publicpapers.service import (
     _choose_frontier_item,
     _effective_corpus_open_rate,
     new_id,
+    reset_frontier_cache,
     utcnow,
 )
 from tests.test_api import MEAN_OK, add_paper, auth, lease_and_submit, make_user
@@ -68,6 +70,7 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     monkeypatch.delenv("PUBLICPAPERS_CORPUS_OPEN_RATE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FRONTIER_ASSIGNMENT_RATE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_ACTIVE_FRONTIER_SIZE", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_FRONTIER_CACHE_TTL_SECONDS", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
@@ -78,6 +81,7 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     assert settings.corpus_open_rate == 0.05
     assert settings.frontier_assignment_rate == 1.0
     assert settings.active_frontier_size == 25
+    assert settings.frontier_cache_ttl_seconds == 60.0
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 5
     assert settings.min_model_families == 2
@@ -1089,3 +1093,330 @@ def test_second_boot_does_not_rebuild_frontier_indexes(client):
         )
     ]
     assert created == []
+
+
+def _enable_frontier_cache(client, ttl: float = 60.0) -> None:
+    client.app.state.settings.frontier_cache_ttl_seconds = ttl
+    reset_frontier_cache()
+
+
+def _progress_calls(monkeypatch) -> list[int]:
+    from publicpapers import service as service_mod
+
+    calls = {"n": 0}
+    original = service_mod._open_paper_progress
+
+    def wrapped(session):
+        calls["n"] += 1
+        return original(session)
+
+    monkeypatch.setattr(service_mod, "_open_paper_progress", wrapped)
+    return calls
+
+
+def test_frontier_cache_hit_skips_the_progress_aggregates(client, monkeypatch):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.active_frontier_size = 25
+    _enable_frontier_cache(client, 60.0)
+    item_id = add_paper(
+        client,
+        doi="10.9/frontier-cache-hit",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "cache-hit-seed")
+    _seed_touch(client, "cache-hit-seed", item_id)
+    calls = _progress_calls(monkeypatch)
+    session = client.app.state.Session()
+    try:
+        first = _active_cohort_paper_ids(session, settings)
+        second = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert first
+    assert second == first
+    assert calls["n"] == 1
+    second.append("mutated")
+    session = client.app.state.Session()
+    try:
+        third = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert third == first
+    assert "mutated" not in third
+    assert calls["n"] == 1
+
+
+def test_frontier_cache_expires_after_ttl(client, monkeypatch):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.active_frontier_size = 25
+    _enable_frontier_cache(client, 60.0)
+    first_item = add_paper(
+        client,
+        doi="10.9/frontier-cache-ttl-a",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "cache-ttl-seed")
+    _seed_touch(client, "cache-ttl-seed", first_item)
+    clock = {"now": 1_000.0}
+
+    def fake_monotonic():
+        return clock["now"]
+
+    monkeypatch.setattr("publicpapers.service.time.monotonic", fake_monotonic)
+    session = client.app.state.Session()
+    try:
+        before = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    second_item = add_paper(
+        client,
+        doi="10.9/frontier-cache-ttl-b",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _seed_touch(client, "cache-ttl-seed", second_item)
+    session = client.app.state.Session()
+    try:
+        stale = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert stale == before
+    clock["now"] = 1_060.0
+    session = client.app.state.Session()
+    try:
+        after = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert _paper_id(client, first_item) in after
+    assert _paper_id(client, second_item) in after
+    assert len(after) == 2
+
+
+def test_frontier_cache_is_isolated_per_bind(client, tmp_path):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.active_frontier_size = 25
+    _enable_frontier_cache(client, 60.0)
+    item_id = add_paper(
+        client,
+        doi="10.9/frontier-cache-bind-a",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "cache-bind-seed")
+    _seed_touch(client, "cache-bind-seed", item_id)
+    session = client.app.state.Session()
+    try:
+        first = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert first == [_paper_id(client, item_id)]
+
+    other_url = f"sqlite+pysqlite:///{tmp_path / 'other-frontier.db'}"
+    other_engine = make_engine(other_url)
+    init_db(other_engine)
+    OtherSession = make_session_factory(other_engine)
+    other = OtherSession()
+    try:
+        paper = Paper(
+            id=new_id(),
+            pmcid=None,
+            doi="10.9/frontier-cache-bind-b",
+            title="Other bind paper",
+            authors=["Ada Smith"],
+            year=2019,
+            field="biology",
+            source="pmc_oa",
+            public=True,
+            content_hash="sha256:test",
+            storage_key="",
+            byte_size=1,
+            created_at=utcnow(),
+        )
+        other.add(paper)
+        other.flush()
+        item = Item(
+            id=new_id(),
+            paper_id=paper.id,
+            kind="statistic",
+            position=0,
+            text=MEAN_OK,
+            is_hidden_test=False,
+        )
+        other.add(item)
+        other.flush()
+        person = Contributor(
+            id=new_id(),
+            github_id="other-bind",
+            github_login="other-bind",
+            github_created_at=OLD,
+            created_at=utcnow(),
+        )
+        other.add(person)
+        other.flush()
+        now = utcnow()
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=item.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=30),
+            submitted_at=now,
+        )
+        other.add(lease)
+        other.flush()
+        other.add(
+            Submission(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=item.id,
+                lease_id=lease.id,
+                model="cohort-seed",
+                quote=MEAN_OK,
+                extraction={"check": "grim", "mean": "5.20", "n": 10},
+                bot_label="consistent",
+                server_label="consistent",
+                server_evidence={},
+                fingerprint=new_id(),
+                in_confirmed_result=False,
+                created_at=now,
+                touched_at=now,
+            )
+        )
+        other.commit()
+        other_ids = _active_cohort_paper_ids(other, settings)
+        assert other_ids == [paper.id]
+        assert other_ids != first
+    finally:
+        other.close()
+        other_engine.dispose()
+
+    session = client.app.state.Session()
+    try:
+        again = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert again == first
+
+
+def test_frontier_cache_disabled_when_ttl_is_not_positive(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.active_frontier_size = 25
+    first_item = add_paper(
+        client,
+        doi="10.9/frontier-cache-off-a",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "cache-off-seed")
+    _seed_touch(client, "cache-off-seed", first_item)
+    for ttl in (0, -1):
+        settings.frontier_cache_ttl_seconds = ttl
+        reset_frontier_cache()
+        session = client.app.state.Session()
+        try:
+            before = _active_cohort_paper_ids(session, settings)
+        finally:
+            session.close()
+        extra = add_paper(
+            client,
+            doi=f"10.9/frontier-cache-off-{ttl}",
+            field="biology",
+            texts=[("statistic", MEAN_OK)],
+        )[0]
+        _seed_touch(client, "cache-off-seed", extra)
+        session = client.app.state.Session()
+        try:
+            after = _active_cohort_paper_ids(session, settings)
+        finally:
+            session.close()
+        assert _paper_id(client, extra) in after
+        assert len(after) == len(before) + 1
+
+
+def test_frontier_cache_single_flight_fills_once(client, monkeypatch):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.active_frontier_size = 25
+    _enable_frontier_cache(client, 60.0)
+    item_id = add_paper(
+        client,
+        doi="10.9/frontier-cache-flight",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    make_user(client, "cache-flight-seed")
+    _seed_touch(client, "cache-flight-seed", item_id)
+
+    from publicpapers import service as service_mod
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+    original = service_mod._open_paper_progress
+
+    def slow(session):
+        calls["n"] += 1
+        started.set()
+        assert release.wait(timeout=5)
+        return original(session)
+
+    monkeypatch.setattr(service_mod, "_open_paper_progress", slow)
+    results: list[list[str]] = []
+    errors: list[BaseException] = []
+
+    def worker():
+        session = client.app.state.Session()
+        try:
+            results.append(_active_cohort_paper_ids(session, settings))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            session.close()
+
+    first = threading.Thread(target=worker)
+    second = threading.Thread(target=worker)
+    first.start()
+    assert started.wait(timeout=5)
+    second.start()
+    release.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+    assert errors == []
+    assert len(results) == 2
+    assert results[0] == results[1]
+    assert calls["n"] == 1
+
+
+def test_frontier_cache_key_includes_frontier_size(client, monkeypatch):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    _enable_frontier_cache(client, 60.0)
+    make_user(client, "cache-size-seed")
+    for index in range(3):
+        item_id = add_paper(
+            client,
+            doi=f"10.9/frontier-cache-size-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK)],
+        )[0]
+        _seed_touch(client, "cache-size-seed", item_id)
+    calls = _progress_calls(monkeypatch)
+    settings.active_frontier_size = 1
+    session = client.app.state.Session()
+    try:
+        small = _active_cohort_paper_ids(session, settings)
+        settings.active_frontier_size = 3
+        large = _active_cohort_paper_ids(session, settings)
+        again = _active_cohort_paper_ids(session, settings)
+    finally:
+        session.close()
+    assert len(small) == 1
+    assert len(large) == 3
+    assert again == large
+    assert calls["n"] == 2

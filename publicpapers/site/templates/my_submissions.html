@@ -11,15 +11,45 @@
   <li><strong>{{ "{:,}".format(pending_count) }}</strong><span>Pending</span></li>
   <li><strong>{{ "{:,}".format(confirmed_count) }}</strong><span>Confirmed</span></li>
 </ul>
+{% if filters_active %}
+<p class="muted submission-match-count">{{ "{:,}".format(total) }} matching</p>
+{% endif %}
+<p class="submission-share">
+  <a href="{{ share_url }}" target="_blank" rel="noopener noreferrer">Share stats on X</a>
+  <button type="button" class="ghost" id="copy-stats" data-share-text="{{ share_text }}">Copy stats</button>
+  <span id="copy-stats-status" class="copied" hidden>Copied</span>
+</p>
 <form class="search filters" action="/my-submissions" method="get">
   <label for="status">Status
     <select id="status" name="status">
       <option value="" {% if not status %}selected{% endif %}>All</option>
       <option value="pending" {% if status == "pending" %}selected{% endif %}>Pending</option>
-      <option value="confirmed" {% if status == "confirmed" %}selected{% endif %}>Confirmed</option>
+      <option value="confirmed" {% if status == "confirmed" %}selected{% endif %}>Confirmed (all)</option>
+      <option value="confirmed_consistent" {% if status == "confirmed_consistent" %}selected{% endif %}>Confirmed — consistent</option>
+      <option value="confirmed_inconsistent" {% if status == "confirmed_inconsistent" %}selected{% endif %}>Confirmed — inconsistent</option>
+      <option value="confirmed_not_applicable" {% if status == "confirmed_not_applicable" %}selected{% endif %}>Confirmed — not applicable</option>
+    </select>
+  </label>
+  <label for="kind">Check kind
+    <select id="kind" name="kind">
+      <option value="" {% if not kind %}selected{% endif %}>All</option>
+      {% for value, label in kinds %}
+      <option value="{{ value }}" {% if kind == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label for="verdict">Agent verdict
+    <select id="verdict" name="verdict">
+      <option value="" {% if not verdict %}selected{% endif %}>All</option>
+      {% for value, label in verdicts %}
+      <option value="{{ value }}" {% if verdict == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
     </select>
   </label>
   <button type="submit">Filter</button>
+  {% if filters_active %}
+  <a href="/my-submissions">Clear</a>
+  {% endif %}
 </form>
 {% if submissions %}
 <ul class="paper-list">
@@ -39,6 +69,8 @@
       <span class="chip chip-progress">{{ row.consensus_label }}</span>
       {% elif row.consensus_status == "confirmed_inconsistent" %}
       <span class="chip chip-flagged">{{ row.consensus_label }}</span>
+      {% elif row.consensus_status == "confirmed_not_applicable" %}
+      <span class="chip chip-open">{{ row.consensus_label }}</span>
       {% else %}
       <span class="chip chip-consistent">{{ row.consensus_label }}</span>
       {% endif %}
@@ -67,11 +99,11 @@
 </ul>
 <nav class="pager" aria-label="Pages">
   {% if page > 1 %}
-  <a href="/my-submissions?page={{ page - 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Previous</a>
+  <a href="/my-submissions?page={{ page - 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}{% if verdict %}&amp;verdict={{ verdict }}{% endif %}">Previous</a>
   {% endif %}
   <span>Page {{ page }} of {{ page_count }}</span>
   {% if page < page_count %}
-  <a href="/my-submissions?page={{ page + 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Next</a>
+  <a href="/my-submissions?page={{ page + 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}{% if verdict %}&amp;verdict={{ verdict }}{% endif %}">Next</a>
   {% endif %}
 </nav>
 {% else %}
@@ -81,7 +113,7 @@
     <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
     <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
-  {% if status %}
+  {% if filters_active %}
   <p>No submissions match this filter.</p>
   {% else %}
   <p>No submissions yet.</p>
@@ -89,4 +121,25 @@
   {% endif %}
 </div>
 {% endif %}
+<script>
+(function () {
+  var button = document.getElementById("copy-stats");
+  var status = document.getElementById("copy-stats-status");
+  if (!button) return;
+  button.addEventListener("click", function () {
+    var text = button.getAttribute("data-share-text") || "";
+    function copied() {
+      if (!status) return;
+      status.hidden = false;
+      status.textContent = "Copied";
+      window.setTimeout(function () { status.hidden = true; }, 2000);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(copied).catch(copied);
+      return;
+    }
+    copied();
+  });
+})();
+</script>
 {% endblock %}

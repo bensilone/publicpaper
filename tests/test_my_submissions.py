@@ -1,11 +1,13 @@
 """Signed-in contributors see only their own submissions, in plain English."""
 
 from datetime import timedelta
+from html import unescape
+from urllib.parse import parse_qs, unquote, urlparse
 
 from sqlalchemy import select
 
 from publicpapers.models import Contributor, CorpusPaper, Paper, Submission
-from publicpapers.service import issue_token, new_id, utcnow
+from publicpapers.service import issue_token, new_id, own_submission_share_text, utcnow
 from tests.test_api import auth, make_user
 from tests.test_findings import _contributor, _item, _paper, _touch
 
@@ -473,3 +475,373 @@ def test_empty_state_stays_private(client):
     payload = client.get("/api/me/submissions", headers=auth(EMPTY)).json()
     assert payload["summary_total"] == 0
     assert payload["submissions"] == []
+
+
+FILTER_LOGIN = "filter-subs"
+PENDING_ONLY = "pending-only-subs"
+PAGE_FILTER = "page-filter-subs"
+
+
+def _set_own_label(session, contributor_id: str, item_id: str, label: str) -> None:
+    row = session.scalar(
+        select(Submission).where(
+            Submission.contributor_id == contributor_id,
+            Submission.item_id == item_id,
+        )
+    )
+    row.server_label = label
+    row.bot_label = label
+
+
+def _add_own_row(
+    session,
+    owner,
+    *,
+    doi: str,
+    title: str,
+    kind: str,
+    own_label: str,
+    confirmed_label: str | None,
+    when,
+    confirmed: bool,
+):
+    paper = _paper(session, doi=doi, title=title, confirmed=confirmed, year=2019)
+    if confirmed:
+        paper.confirmed_at = when
+    item = _item(
+        session,
+        paper,
+        text=f"{title} sentence.",
+        label=confirmed_label,
+        quote=f"{title} sentence." if confirmed_label else None,
+        evidence={"check": "grim", "consistent": confirmed_label == "consistent"} if confirmed_label else None,
+        when=when if confirmed_label else None,
+        kind=kind,
+    )
+    _touch(session, owner, item, agreed=bool(confirmed_label), when=when)
+    session.flush()
+    _set_own_label(session, owner.id, item.id, own_label)
+    return item
+
+
+def _seed_filters(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        owner = _contributor(session, FILTER_LOGIN)
+        rows = (
+            ("10.9/filter-pending-stat", "FILTER-TITLE pending statistic", "statistic", "consistent", None, False),
+            ("10.9/filter-pending-table", "FILTER-TITLE pending table", "table", "statistically_impossible", None, False),
+            ("10.9/filter-pending-ref", "FILTER-TITLE pending reference", "reference", "not_applicable", None, False),
+            ("10.9/filter-pending-code", "FILTER-TITLE pending code", "code_consistency", "rng_match_disclosed", None, False),
+            ("10.9/filter-pending-meta", "FILTER-TITLE pending metadata", "metadata_check", "no_match", None, False),
+            ("10.9/filter-confirmed-stat", "FILTER-TITLE confirmed statistic", "statistic", "consistent", "consistent", True),
+            ("10.9/filter-confirmed-table", "FILTER-TITLE confirmed table", "table", "inconsistent", "inconsistent", True),
+            ("10.9/filter-confirmed-ref", "FILTER-TITLE confirmed reference", "reference", "not_applicable", "not_applicable", True),
+            ("10.9/filter-confirmed-code", "FILTER-TITLE confirmed code", "code_consistency", "consistent", "rng_match_disclosed", True),
+        )
+        for index, (doi, title, kind, own_label, confirmed_label, confirmed) in enumerate(rows):
+            _add_own_row(
+                session,
+                owner,
+                doi=doi,
+                title=title,
+                kind=kind,
+                own_label=own_label,
+                confirmed_label=confirmed_label,
+                when=now - timedelta(hours=index + 1),
+                confirmed=confirmed,
+            )
+        session.commit()
+    finally:
+        session.close()
+    make_user(client, FILTER_LOGIN)
+
+
+def _payload(client, **params):
+    response = client.get("/api/me/submissions", headers=auth(FILTER_LOGIN), params=params)
+    assert response.status_code == 200, response.text
+    _assert_private_headers(response)
+    return response.json()
+
+
+def _dois(payload) -> set[str]:
+    return {row["doi"] for row in payload["submissions"]}
+
+
+def test_expanded_status_kind_and_verdict_filters(client):
+    _seed_filters(client)
+    all_rows = _payload(client)
+    assert all_rows["summary_total"] == 9
+    assert all_rows["pending_count"] == 5
+    assert all_rows["confirmed_count"] == 4
+    assert all_rows["status"] == ""
+    assert all_rows["kind"] == ""
+    assert all_rows["verdict"] == ""
+    assert all_rows["total"] == 9
+
+    pending = _payload(client, status="pending")
+    confirmed = _payload(client, status="confirmed")
+    assert pending["total"] == 5
+    assert confirmed["total"] == 4
+    assert pending["summary_total"] == 9
+    assert confirmed["pending_count"] == 5
+    assert all(row["consensus_status"] == "pending" for row in pending["submissions"])
+    assert all(row["consensus_status"].startswith("confirmed_") for row in confirmed["submissions"])
+
+    consistent = _payload(client, status="confirmed_consistent")
+    inconsistent = _payload(client, status="confirmed_inconsistent")
+    not_applicable = _payload(client, status="confirmed_not_applicable")
+    assert _dois(consistent) == {"10.9/filter-confirmed-stat", "10.9/filter-confirmed-code"}
+    assert _dois(inconsistent) == {"10.9/filter-confirmed-table"}
+    assert _dois(not_applicable) == {"10.9/filter-confirmed-ref"}
+    assert {row["consensus_status"] for row in consistent["submissions"]} == {"confirmed_consistent"}
+    assert {row["consensus_status"] for row in inconsistent["submissions"]} == {"confirmed_inconsistent"}
+    assert {row["consensus_status"] for row in not_applicable["submissions"]} == {"confirmed_not_applicable"}
+
+    for kind, doi in (
+        ("statistic", {"10.9/filter-pending-stat", "10.9/filter-confirmed-stat"}),
+        ("table", {"10.9/filter-pending-table", "10.9/filter-confirmed-table"}),
+        ("reference", {"10.9/filter-pending-ref", "10.9/filter-confirmed-ref"}),
+        ("code_consistency", {"10.9/filter-pending-code", "10.9/filter-confirmed-code"}),
+        ("metadata_check", {"10.9/filter-pending-meta"}),
+    ):
+        filtered = _payload(client, kind=kind)
+        assert _dois(filtered) == doi
+        assert filtered["kind"] == kind
+        assert filtered["summary_total"] == 9
+
+    own_consistent = _payload(client, verdict="consistent")
+    own_inconsistent = _payload(client, verdict="inconsistent")
+    own_na = _payload(client, verdict="not_applicable")
+    assert _dois(own_consistent) == {
+        "10.9/filter-pending-stat",
+        "10.9/filter-pending-code",
+        "10.9/filter-pending-meta",
+        "10.9/filter-confirmed-stat",
+        "10.9/filter-confirmed-code",
+    }
+    assert _dois(own_inconsistent) == {
+        "10.9/filter-pending-table",
+        "10.9/filter-confirmed-table",
+    }
+    assert _dois(own_na) == {
+        "10.9/filter-pending-ref",
+        "10.9/filter-confirmed-ref",
+    }
+
+    combined = _payload(
+        client,
+        status="pending",
+        kind="statistic",
+        verdict="consistent",
+    )
+    assert _dois(combined) == {"10.9/filter-pending-stat"}
+    assert combined["total"] == 1
+    assert combined["summary_total"] == 9
+    assert combined["confirmed_count"] == 4
+
+    combined_confirmed = _payload(
+        client,
+        status="confirmed_inconsistent",
+        kind="table",
+        verdict="inconsistent",
+    )
+    assert _dois(combined_confirmed) == {"10.9/filter-confirmed-table"}
+
+    page = client.get(
+        "/my-submissions",
+        headers=auth(FILTER_LOGIN),
+        params={"status": "confirmed_not_applicable", "kind": "reference", "verdict": "not_applicable"},
+    )
+    assert page.status_code == 200
+    _assert_private_headers(page)
+    assert "FILTER-TITLE confirmed reference" in page.text
+    assert "FILTER-TITLE pending statistic" not in page.text
+    assert "Confirmed — not applicable" in page.text
+    assert "Check kind" in page.text
+    assert "Agent verdict" in page.text
+    assert "Confirmed (all)" in page.text
+    assert "1 matching" in page.text
+    assert 'href="/my-submissions"' in page.text
+    assert ">Clear</a>" in page.text
+    assert "9" in page.text
+    folded = page.text.casefold()
+    assert "fraud" not in folded
+    assert "prize" not in folded
+
+
+def test_invalid_submission_filters_return_422(client):
+    _seed_filters(client)
+    cases = (
+        {"status": "closed"},
+        {"kind": "grim"},
+        {"verdict": "flagged"},
+        {"status": "confirmed_consistent", "kind": "unknown"},
+        {"status": "pending", "verdict": "maybe"},
+    )
+    for params in cases:
+        api = client.get("/api/me/submissions", headers=auth(FILTER_LOGIN), params=params)
+        page = client.get("/my-submissions", headers=auth(FILTER_LOGIN), params=params)
+        assert api.status_code == 422, params
+        assert page.status_code == 422, params
+        _assert_private_headers(api)
+        _assert_private_headers(page)
+        assert api.json()["error"] in {"bad_status", "bad_kind", "bad_verdict"}
+
+
+def test_pagination_preserves_active_filters(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        owner = _contributor(session, PAGE_FILTER)
+        for index in range(21):
+            _add_own_row(
+                session,
+                owner,
+                doi=f"10.9/page-filter-{index}",
+                title=f"PAGE-FILTER title {index}",
+                kind="statistic" if index < 21 else "table",
+                own_label="consistent",
+                confirmed_label=None,
+                when=now - timedelta(minutes=index),
+                confirmed=False,
+            )
+        session.commit()
+    finally:
+        session.close()
+    make_user(client, PAGE_FILTER)
+    first = client.get(
+        "/api/me/submissions",
+        headers=auth(PAGE_FILTER),
+        params={"status": "pending", "kind": "statistic", "verdict": "consistent", "limit": 20, "page": 1},
+    ).json()
+    second = client.get(
+        "/api/me/submissions",
+        headers=auth(PAGE_FILTER),
+        params={"status": "pending", "kind": "statistic", "verdict": "consistent", "limit": 20, "page": 2},
+    ).json()
+    assert first["total"] == 21
+    assert len(first["submissions"]) == 20
+    assert len(second["submissions"]) == 1
+    html = client.get(
+        "/my-submissions",
+        headers=auth(PAGE_FILTER),
+        params={"status": "pending", "kind": "statistic", "verdict": "consistent"},
+    )
+    assert html.status_code == 200
+    assert "Page 1 of 2" in html.text
+    assert 'href="/my-submissions?page=2&amp;status=pending&amp;kind=statistic&amp;verdict=consistent"' in html.text
+    next_page = client.get(
+        "/my-submissions",
+        headers=auth(PAGE_FILTER),
+        params={"page": 2, "status": "pending", "kind": "statistic", "verdict": "consistent"},
+    )
+    assert "Page 2 of 2" in next_page.text
+    assert 'href="/my-submissions?page=1&amp;status=pending&amp;kind=statistic&amp;verdict=consistent"' in next_page.text
+    assert ">Clear</a>" in next_page.text
+    assert "21 matching" in next_page.text
+
+
+def _share_bits(page_text: str) -> tuple[str, str]:
+    marker = 'data-share-text="'
+    start = page_text.index(marker) + len(marker)
+    end = page_text.index('"', start)
+    copy_text = unescape(page_text[start:end])
+    href_marker = 'href="https://x.com/intent/tweet?text='
+    href_start = page_text.index(href_marker) + len('href="')
+    href_end = page_text.index('"', href_start)
+    share_url = unescape(page_text[href_start:href_end])
+    query = parse_qs(urlparse(share_url).query)
+    tweet = unquote(query["text"][0])
+    return copy_text, tweet
+
+
+def test_share_stats_use_aggregate_counts_only(client):
+    _seed(client)
+    page = client.get("/my-submissions", headers=auth(OWNER))
+    assert page.status_code == 200
+    _assert_private_headers(page)
+    assert "Share stats on X" in page.text
+    assert 'target="_blank"' in page.text
+    assert 'rel="noopener noreferrer"' in page.text
+    assert "Copy stats" in page.text
+    assert 'id="copy-stats"' in page.text
+    copy_text, tweet = _share_bits(page.text)
+    expected = own_submission_share_text(6, 2)
+    assert copy_text == expected
+    assert tweet == expected
+    assert expected == (
+        "I've contributed 6 automated checks (2 confirmed) on scientific papers "
+        "at Public Paper: https://publicpaper.org"
+    )
+    for secret in (
+        OWNER_TITLE,
+        OWNER_DOI,
+        CONFIRMED_TITLE,
+        CONFIRMED_DOI,
+        FLAG_TITLE,
+        FLAG_DOI,
+        OTHER_TITLE,
+        OTHER_DOI,
+        "OWNER-TITLE-subs table paper",
+        "10.9/owner-subs-table",
+        "inconsistent",
+        "pending",
+    ):
+        assert secret not in copy_text
+        assert secret not in tweet
+    folded = page.text.casefold()
+    assert "fraud" not in folded
+    assert "prize" not in folded
+    assert "prizes" not in folded
+
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        owner = _contributor(session, PENDING_ONLY)
+        _add_own_row(
+            session,
+            owner,
+            doi="10.9/pending-only-share",
+            title="PENDING-ONLY secret title",
+            kind="statistic",
+            own_label="consistent",
+            confirmed_label=None,
+            when=now,
+            confirmed=False,
+        )
+        session.commit()
+    finally:
+        session.close()
+    make_user(client, PENDING_ONLY)
+    pending_page = client.get("/my-submissions", headers=auth(PENDING_ONLY))
+    pending_copy, pending_tweet = _share_bits(pending_page.text)
+    pending_expected = own_submission_share_text(1, 0)
+    assert pending_copy == pending_expected
+    assert pending_tweet == pending_expected
+    assert pending_expected == (
+        "I've contributed 1 automated check on scientific papers at Public Paper: "
+        "https://publicpaper.org"
+    )
+    assert "PENDING-ONLY secret title" not in pending_copy
+    assert "10.9/pending-only-share" not in pending_copy
+    assert "(0 confirmed)" not in pending_copy
+
+    empty_page = client.get("/my-submissions", headers=auth(EMPTY))
+    empty_copy, empty_tweet = _share_bits(empty_page.text)
+    empty_expected = own_submission_share_text(0, 0)
+    assert empty_copy == empty_expected
+    assert empty_tweet == empty_expected
+    assert "https://publicpaper.org" in empty_copy
+    assert "fraud" not in empty_copy.casefold()
+    assert "prize" not in empty_copy.casefold()
+
+
+def test_share_text_helper_stays_neutral():
+    assert "fraud" not in own_submission_share_text(12, 3).casefold()
+    assert "prize" not in own_submission_share_text(12, 3).casefold()
+    assert own_submission_share_text(1200, 34) == (
+        "I've contributed 1,200 automated checks (34 confirmed) on scientific papers "
+        "at Public Paper: https://publicpaper.org"
+    )

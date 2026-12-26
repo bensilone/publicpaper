@@ -845,6 +845,16 @@ select { min-width: 11rem; }
 
 .submission-verdict { margin: 0.55rem 0 0.2rem; }
 
+.submission-share {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  align-items: center;
+  margin: 0.8rem 0 0;
+}
+
+.submission-match-count { margin: 0.55rem 0 0; }
+
 .citations-intro h1 { max-width: 18ch; }
 
 .citations-intro p { max-width: 62ch; }

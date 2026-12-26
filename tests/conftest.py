@@ -46,6 +46,7 @@ def client(tmp_path: Path):
         discovery_rate=0,
         recency_cutoff_year=2015,
         stats_cache_seconds=0,
+        frontier_cache_ttl_seconds=0,
         lookup_notices=False,
         citation_expand_per_consensus=0,
         citation_assignment_rate=0,
@@ -53,9 +54,22 @@ def client(tmp_path: Path):
         github_client_secret="",
     )
     from publicpapers.assignment_filters import reset_filter_pool_cache
+    from publicpapers.service import reset_frontier_cache
 
     reset_filter_pool_cache()
+    reset_frontier_cache()
     application = create_app(settings)
     with TestClient(application) as test_client:
         yield test_client
     reset_filter_pool_cache()
+    reset_frontier_cache()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_frontier_cache():
+    """Keep a cached cohort from one test out of the next, including tests that build their own app."""
+    from publicpapers.service import reset_frontier_cache
+
+    reset_frontier_cache()
+    yield
+    reset_frontier_cache()

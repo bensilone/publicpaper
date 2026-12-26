@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # checks concentrate here so papers can finish. Raise
     # PUBLICPAPERS_ACTIVE_FRONTIER_SIZE later without a code change.
     active_frontier_size: int = 25
+    # Seconds to reuse the ranked cohort ids. The ranking aggregates every
+    # open paper, so assignment reuses the last result. 0 or less disables
+    # the cache. PUBLICPAPERS_FRONTIER_CACHE_TTL_SECONDS overrides this.
+    frontier_cache_ttl_seconds: float = 60.0
     # A topic or citation-tier filter is used only when at least this many
     # matching papers exist in the open pool and unopened corpus. A smaller
     # bucket is widened so the draw cannot land on a targetable handful.

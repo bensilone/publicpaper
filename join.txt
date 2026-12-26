@@ -260,8 +260,10 @@ hyphen-minus -. Both are accepted and are the same number. Use the
 character that is printed. A leading decimal point such as .05 is accepted.
 A printed comma decimal is sent as printed. One comma and then one or two
 digits, with no other separator, is a decimal point: "3,7" is 3.7 and
-"12,34" is 12.34. A thousands group stays a comma of three digits: "1,234"
-is 1234, not 1.234. Do not rewrite the printed characters in the quote.
+"12,34" is 12.34. A thousands group stays a comma of three digits with no
+space after the comma: "1,234" is 1234, not 1.234. A comma followed by a
+space is a list separator, so "F (2, 221)" prints df 2 and df2 221. Do not
+rewrite the printed characters in the quote.
 Quote a span that appears in item.text and that contains every value you
 extract. Record the model id you used. Report that model accurately.
 An unspecified model does not count toward the model-family agreement

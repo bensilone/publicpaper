@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     # Active working cohort: open papers with the most progress. Ordinary
     # checks concentrate here so papers can finish. Raise
     # PUBLICPAPERS_ACTIVE_FRONTIER_SIZE later without a code change.
-    active_frontier_size: int = 100
+    active_frontier_size: int = 25
     # A topic or citation-tier filter is used only when at least this many
     # matching papers exist in the open pool and unopened corpus. A smaller
     # bucket is widened so the draw cannot land on a targetable handful.

@@ -70,13 +70,19 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     monkeypatch.delenv("PUBLICPAPERS_ACTIVE_FRONTIER_SIZE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_DISCOVERY_RATE", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_CITATION_ASSIGNMENT_RATE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_TEST_ITEM_RATE", raising=False)
     settings = Settings()
     assert settings.corpus_open_rate == 0.05
     assert settings.frontier_assignment_rate == 1.0
-    assert settings.active_frontier_size == 100
+    assert settings.active_frontier_size == 25
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 5
+    assert settings.min_model_families == 2
+    assert settings.discovery_rate == 0.30
+    assert settings.citation_assignment_rate == 0.20
     assert settings.test_item_rate == 0.1
     assert AGREE_TO_QUEUE == 3
     established = touch_weight(
@@ -557,7 +563,7 @@ def test_frontier_indexes_build_concurrently_without_blocking_writers(client):
             assert valid is True
 
 
-def _seed_touch(client, login: str, item_id: str) -> None:
+def _seed_touch(client, login: str, item_id: str, model: str = "cohort-seed") -> None:
     session = client.app.state.Session()
     try:
         person = _contributor(session, login)
@@ -578,7 +584,7 @@ def _seed_touch(client, login: str, item_id: str) -> None:
                 contributor_id=person.id,
                 item_id=item_id,
                 lease_id=lease.id,
-                model="cohort-seed",
+                model=model,
                 quote=MEAN_OK,
                 extraction={"check": "grim", "mean": "5.20", "n": 10},
                 bot_label="consistent",
@@ -833,6 +839,231 @@ def test_finished_cohort_paper_is_replaced_by_the_next_progressed_paper(client):
     drawn = {_draw(client, "replenish-reader")["id"] for _ in range(12)}
     assert drawn <= set(papers[1] + papers[2])
     assert drawn.isdisjoint(set(papers[0]))
+
+
+def _seed_touches(client, item_id: str, count: int, *, prefix: str, model: str = "grok-3") -> None:
+    for index in range(count):
+        login = f"{prefix}-{index}"
+        make_user(client, login)
+        _seed_touch(client, login, item_id, model=model)
+
+
+def test_frontier_prefers_three_touch_items_over_unchecked(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    items = add_paper(
+        client,
+        doi="10.9/frontier-three-touch",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Unchecked.")],
+    )
+    _seed_touches(client, items[0], 3, prefix="three-seed")
+    make_user(client, "three-reader")
+    drawn = [_draw(client, "three-reader")["id"] for _ in range(8)]
+    assert drawn == [items[0]] * 8
+
+
+def test_frontier_keeps_six_touch_items_ahead_of_unchecked(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    items = add_paper(
+        client,
+        doi="10.9/frontier-six-touch",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Unchecked.")],
+    )
+    _seed_touches(client, items[0], 6, prefix="six-seed")
+    make_user(client, "six-reader")
+    drawn = {_draw(client, "six-reader")["id"] for _ in range(6)}
+    assert drawn == {items[0]}
+
+
+def test_frontier_parks_heavily_touched_items_behind_unchecked(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    items = add_paper(
+        client,
+        doi="10.9/frontier-seven-touch",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Unchecked.")],
+    )
+    _seed_touches(client, items[0], 7, prefix="seven-seed")
+    make_user(client, "seven-reader")
+    drawn = {_draw(client, "seven-reader")["id"] for _ in range(6)}
+    assert drawn == {items[1]}
+
+
+def test_frontier_routes_missing_model_family_to_ready_items(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    grok_ready = add_paper(
+        client,
+        doi="10.9/frontier-grok-ready",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Unchecked.")],
+    )
+    already_claude = add_paper(
+        client,
+        doi="10.9/frontier-already-claude",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    warmup = add_paper(
+        client,
+        doi="10.9/frontier-claude-warmup",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _seed_touches(client, grok_ready[0], 2, prefix="grok-ready", model="grok-3")
+    make_user(client, "claude-seed")
+    _seed_touch(client, "claude-seed", already_claude, model="claude-sonnet-4")
+    make_user(client, "claude-reader")
+    posted = lease_and_submit(
+        client,
+        "claude-reader",
+        warmup,
+        _extract(),
+        MEAN_OK,
+        model="claude-sonnet-4",
+    )
+    assert posted.status_code == 200, posted.text
+    drawn = [_draw(client, "claude-reader")["id"] for _ in range(8)]
+    assert drawn == [grok_ready[0]] * 8
+    assert grok_ready[1] not in drawn
+    assert already_claude not in drawn
+
+
+def test_frontier_prefers_more_touches_when_family_is_missing(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    two_touch = add_paper(
+        client,
+        doi="10.9/frontier-missing-two",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    one_touch = add_paper(
+        client,
+        doi="10.9/frontier-missing-one",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    warmup = add_paper(
+        client,
+        doi="10.9/frontier-missing-warmup",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _seed_touches(client, two_touch, 2, prefix="missing-two", model="grok-3")
+    _seed_touches(client, one_touch, 1, prefix="missing-one", model="grok-3")
+    make_user(client, "chatgpt-reader")
+    posted = lease_and_submit(
+        client,
+        "chatgpt-reader",
+        warmup,
+        _extract(),
+        MEAN_OK,
+        model="gpt-5",
+    )
+    assert posted.status_code == 200, posted.text
+    drawn = {_draw(client, "chatgpt-reader")["id"] for _ in range(8)}
+    assert drawn == {two_touch}
+
+
+def test_frontier_family_choice_stays_random_across_ready_items(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    warmup = add_paper(
+        client,
+        doi="10.9/frontier-family-rand-warmup",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    ready = []
+    for index in range(6):
+        item_id = add_paper(
+            client,
+            doi=f"10.9/frontier-family-rand-{index}",
+            field="biology",
+            texts=[("statistic", MEAN_OK)],
+        )[0]
+        _seed_touches(client, item_id, 2, prefix=f"family-rand-{index}", model="grok-3")
+        ready.append(item_id)
+    make_user(client, "family-rand-reader")
+    posted = lease_and_submit(
+        client,
+        "family-rand-reader",
+        warmup,
+        _extract(),
+        MEAN_OK,
+        model="claude-opus-4",
+    )
+    assert posted.status_code == 200, posted.text
+    seen = {_draw(client, "family-rand-reader")["id"] for _ in range(24)}
+    assert len(seen) >= 2
+    assert seen <= set(ready)
+
+
+def test_frontier_family_lookup_stays_batched(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    item_id = add_paper(
+        client,
+        doi="10.9/frontier-family-bound",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    warmup = add_paper(
+        client,
+        doi="10.9/frontier-family-bound-warmup",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    _seed_touches(client, item_id, 2, prefix="family-bound", model="grok-3")
+    make_user(client, "family-bound-reader")
+    posted = lease_and_submit(
+        client,
+        "family-bound-reader",
+        warmup,
+        _extract(),
+        MEAN_OK,
+        model="claude-sonnet-4",
+    )
+    assert posted.status_code == 200, posted.text
+    engine = client.app.state.engine
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        drawn = _draw(client, "family-bound-reader")
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    assert drawn["id"] == item_id
+    assert all("corpus_papers" not in statement.lower() for statement in seen)
+    family_sql = [
+        statement
+        for statement in seen
+        if "FROM submissions" in statement and "submissions.model" in statement
+    ]
+    assert family_sql
+    assert all(" IN (" in statement.upper() or "contributor_id" in statement.lower() for statement in family_sql)
+    item_family_sql = [
+        statement
+        for statement in family_sql
+        if "item_id" in statement.lower() and " IN (" in statement.upper()
+    ]
+    assert item_family_sql
+    assert len(item_family_sql) <= 2
 
 
 def test_second_boot_does_not_rebuild_frontier_indexes(client):

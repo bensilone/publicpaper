@@ -515,7 +515,6 @@ def test_international_number_formats_ground_against_printed_quotes():
     _grim("1.91", 10, "The mean score was 1,91 (N = 10) on the integer scale.")
     _grim("2.68", 10, "The mean score was 2·68 (N = 10) on the integer scale.")
     _grim("2·68", 10, "The mean score was 2·68 (N = 10) on the integer scale.")
-    _grim("5.20", "1854", "The sample was N = 1, 854 and the mean score was 5.20.")
     _grim("5.20", "1854", "The sample was N = 1 854 and the mean score was 5.20.")
     _grim("5.20", 1854, "The sample was N = 1,854 and the mean score was 5.20.")
     _grim("477696.09", 10, "The total was 477.696,09 and the mean score was 5.20 (N = 10).")
@@ -534,12 +533,12 @@ def test_international_formats_still_reject_the_wrong_number():
         ("78.80", "The mean score was 78,79 (N = 10) on the integer scale."),
         ("1.92", "The mean score was 1,91 (N = 10) on the integer scale."),
         ("2.69", "The mean score was 2·68 (N = 10) on the integer scale."),
-        ("5.20", "The sample was N = 1, 854 and the mean score was 5.21."),
+        ("5.20", "The sample was N = 1,854 and the mean score was 5.21."),
         ("477696.08", "The total was 477.696,09 and the mean score was 5.20 (N = 10)."),
         ("5.20", "The sample was N = 2,09,266 and the mean score was 5.21."),
     ]
     for mean, quote in cases:
-        n = 10 if "N = 10" in quote else (1854 if "1, 854" in quote else 209266)
+        n = 10 if "N = 10" in quote else (1854 if "1,854" in quote else 209266)
         try:
             _grim(mean, n, quote)
         except ExtractionError as exc:
@@ -547,11 +546,11 @@ def test_international_formats_still_reject_the_wrong_number():
         else:
             raise AssertionError(f"{mean!r} matched {quote!r}")
     try:
-        _grim("5.20", 1855, "The sample was N = 1, 854 and the mean score was 5.20.")
+        _grim("5.20", 1855, "The sample was N = 1,854 and the mean score was 5.20.")
     except ExtractionError as exc:
         assert exc.code == "number_not_in_quote"
     else:
-        raise AssertionError("1855 matched 1, 854")
+        raise AssertionError("1855 matched 1,854")
     try:
         _grim("5.20", 209267, "The sample was N = 2,09,266 and the mean score was 5.20.")
     except ExtractionError as exc:

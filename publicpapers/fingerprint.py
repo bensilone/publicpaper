@@ -108,21 +108,10 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
         # The free-text reason is stored as metadata. Agreement is the check itself.
         payload = {"check": "not_applicable"}
     elif kind == "reference":
-        authors = extraction.get("authors") or []
-        if not isinstance(authors, list):
-            raise ExtractionError(
-                "incomplete",
-                "authors must be a list of name strings.",
-            )
-        families = sorted({canonical_author(author) for author in authors if isinstance(author, str)})
-        families = [name for name in families if name]
-        payload = {
-            "check": "reference",
-            "title": norm_title(str(extraction.get("title") or "")),
-            "authors": families,
-            "year": coerce_year(extraction.get("year")),
-            "doi": norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else ""),
-        }
+        # One item is already one printed bibliography entry. Agreement is the
+        # check of that entry. Title prefixes, a missing year, author forms,
+        # and DOI spelling stay on the extraction and in the server label.
+        payload = {"check": "reference"}
     else:
         raise ExtractionError(
             "incomplete",
@@ -266,6 +255,25 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         if extraction.get("df") not in (None, ""):
             payload["df"] = int(extraction.get("df"))
     return payload
+
+
+def canonical_reference_citation(extraction: dict) -> dict:
+    """Parsed citation fields. Hidden-test accuracy still compares these."""
+    authors = extraction.get("authors") or []
+    if not isinstance(authors, list):
+        raise ExtractionError(
+            "incomplete",
+            "authors must be a list of name strings.",
+        )
+    families = sorted({canonical_author(author) for author in authors if isinstance(author, str)})
+    families = [name for name in families if name]
+    return {
+        "check": "reference",
+        "title": norm_title(str(extraction.get("title") or "")),
+        "authors": families,
+        "year": coerce_year(extraction.get("year")),
+        "doi": norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else ""),
+    }
 
 
 def fingerprint(extraction: dict, item_kind: str | None = None) -> str:

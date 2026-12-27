@@ -107,10 +107,19 @@ def _is_credit_conflict(exc: IntegrityError) -> bool:
 
 
 def _lock_seq_append(session: Session) -> None:
-    """Serialize seq allocation for this transaction on Postgres."""
+    """Serialize seq allocation for this transaction on Postgres.
+
+    The wait is bounded by lock_timeout. A caller that has not set one gets 3s
+    so boot and request paths cannot sit on this lock until Cloud Run gives up.
+    """
     bind = session.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
         return
+    current = str(session.scalar(text("SHOW lock_timeout")) or "0")
+    if current in {"0", "0ms"}:
+        from publicpapers.db import set_lock_timeout
+
+        set_lock_timeout(session, "3s")
     session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SEQ_LOCK})
 
 

@@ -302,11 +302,27 @@ def private_log(
     )
     session.add(row)
     session.flush()
-    storage.put_bytes(
-        f"private-logs/{row.id}.json",
-        json.dumps(payload, default=str, sort_keys=True).encode(),
-        "application/json",
-    )
+    blob = json.dumps(payload, default=str, sort_keys=True).encode()
+    key = f"private-logs/{row.id}.json"
+    pending = session.info.get("defer_storage")
+    if pending is not None:
+        pending.append((storage, key, blob, "application/json"))
+        return
+    storage.put_bytes(key, blob, "application/json")
+
+
+def flush_deferred_storage(session: Session) -> None:
+    """Upload private-log copies after the request transaction commits.
+
+    Row locks are released by that commit, so a slow GCS write cannot hold
+    the contributor or the lease.
+    """
+    pending = session.info.pop("defer_storage", None) or []
+    for storage, key, blob, content_type in pending:
+        try:
+            storage.put_bytes(key, blob, content_type)
+        except Exception:
+            logger.warning("private_log upload failed key=%s", key)
 
 
 def _public_float(value: float) -> float:
@@ -711,6 +727,7 @@ def release_stale_open_lease(
     """
     now = now or utcnow()
     released_id = None
+    _lock_contributor(session, contributor)
     for lease in _open_leases(session, contributor, now):
         if lease_matches_preferences(session, contributor, lease, settings):
             continue
@@ -2058,8 +2075,22 @@ def release_lease(
             "bad_release_reason",
             "reason must be skip or cannot_process, or omitted.",
         )
-    lease, _item = require_active_lease(session, contributor, lease_id)
-    lease.released_at = utcnow()
+    # Same order as submission: contributor first, then the lease row.
+    _lock_contributor(session, contributor)
+    lease = session.scalar(select(Lease).where(Lease.id == lease_id).with_for_update())
+    if lease is None or lease.contributor_id != contributor.id:
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    if lease.submitted_at is not None:
+        raise ApiError(409, "lease_already_submitted", "This lease was already submitted.")
+    if lease.released_at is not None:
+        raise ApiError(409, "lease_already_released", "This lease was already released.")
+    now = utcnow()
+    if as_utc(lease.expires_at) <= now:
+        raise ApiError(409, "lease_expired", "This lease has expired.")
+    item = session.get(Item, lease.item_id)
+    if item is None:
+        raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
+    lease.released_at = now
     lease.release_reason = reason
     session.flush()
     return {"released": True, "lease_id": lease.id, "reason": reason}
@@ -2640,10 +2671,15 @@ def _evaluate_rows(
             "sheet_pattern",
         }:
             needs_record = False
+        paper = session.get(Paper, item.paper_id) if check_name == "editorial_notice" else None
+        paper_doi = paper.doi if paper is not None else None
+        # End the read transaction before Crossref, the public file fetch, or
+        # any other network call. Row locks are not held yet; this also keeps
+        # the connection from sitting idle-in-transaction during that I/O.
+        session.commit()
         work = None
         if needs_record and not item.is_hidden_test:
             work = resolver.resolve(normalized)
-        paper = session.get(Paper, item.paper_id) if check_name == "editorial_notice" else None
         label, evidence = run_check(
             normalized,
             item_kind=item.kind,
@@ -2651,12 +2687,8 @@ def _evaluate_rows(
             quote=quote,
             item_text=item.text,
             client=getattr(resolver, "client", None),
-            paper_doi=paper.doi if paper is not None else None,
+            paper_doi=paper_doi,
         )
-        if paper is not None and evidence.get("lookup") == "ok":
-            from publicpapers.notices import replace_paper_notices
-
-            replace_paper_notices(session, paper, list(evidence.get("notices") or []))
         evaluated.append(
             {
                 "check": check_name,
@@ -2669,39 +2701,19 @@ def _evaluate_rows(
     return evaluated
 
 
-def accept_submission(
+def _require_submission_lease(
     session: Session,
-    storage: Storage,
-    settings: Settings,
     contributor: Contributor,
-    resolver: WorkResolver,
-    *,
     lease_id: str,
-    model: str,
-    quote: str,
-    extraction: dict | None = None,
-    extractions: list | None = None,
-    bot_label: str,
-    benign_explanations_checked: list | None = None,
-    disproval_note: str | None = None,
-) -> Submission:
-    if not isinstance(model, str) or not model.strip() or len(model) > 200:
-        raise ApiError(422, "bad_model", "model must be a non-empty string of at most 200 characters.")
-    from publicpapers.benign import parse_benign_submission
-
-    checked, note = parse_benign_submission(benign_explanations_checked, disproval_note)
-    payloads = list(extractions) if extractions else ([extraction] if isinstance(extraction, dict) else [])
-    if not payloads:
-        raise ApiError(
-            422,
-            "bad_extraction",
-            "Send extraction, or extractions as a list of rows for the same check.",
-        )
-    if len(json.dumps(payloads)) > 20_000:
-        raise ApiError(422, "bad_extraction", "extraction must be a JSON object.")
-    now = utcnow()
-    _lock_contributor(session, contributor)
-    lease = session.scalar(select(Lease).where(Lease.id == lease_id).with_for_update())
+    now: datetime,
+    *,
+    for_update: bool,
+) -> tuple[Lease, Item]:
+    """The caller's lease and item, checked again after evaluation when locking."""
+    if for_update:
+        lease = session.scalar(select(Lease).where(Lease.id == lease_id).with_for_update())
+    else:
+        lease = session.get(Lease, lease_id)
     if lease is None or lease.contributor_id != contributor.id:
         raise ApiError(404, "lease_not_found", "That lease is not open for this account.")
     if lease.submitted_at is not None:
@@ -2738,6 +2750,57 @@ def accept_submission(
             "not_a_metadata_check",
             "This lease is a metadata check. Vote with POST /api/metadata-votes. It is not a submission.",
         )
+    return lease, item
+
+
+def _store_evaluated_notices(session: Session, item: Item, evaluated: list[dict]) -> None:
+    """Write publisher notices after the contributor and lease rows are locked."""
+    paper = None
+    for row in evaluated:
+        evidence = row.get("evidence") or {}
+        if evidence.get("lookup") != "ok" or "notices" not in evidence:
+            continue
+        if paper is None:
+            paper = session.get(Paper, item.paper_id)
+        if paper is None:
+            return
+        from publicpapers.notices import replace_paper_notices
+
+        replace_paper_notices(session, paper, list(evidence.get("notices") or []))
+
+
+def accept_submission(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    contributor: Contributor,
+    resolver: WorkResolver,
+    *,
+    lease_id: str,
+    model: str,
+    quote: str,
+    extraction: dict | None = None,
+    extractions: list | None = None,
+    bot_label: str,
+    benign_explanations_checked: list | None = None,
+    disproval_note: str | None = None,
+) -> Submission:
+    if not isinstance(model, str) or not model.strip() or len(model) > 200:
+        raise ApiError(422, "bad_model", "model must be a non-empty string of at most 200 characters.")
+    from publicpapers.benign import parse_benign_submission
+
+    checked, note = parse_benign_submission(benign_explanations_checked, disproval_note)
+    payloads = list(extractions) if extractions else ([extraction] if isinstance(extraction, dict) else [])
+    if not payloads:
+        raise ApiError(
+            422,
+            "bad_extraction",
+            "Send extraction, or extractions as a list of rows for the same check.",
+        )
+    if len(json.dumps(payloads)) > 20_000:
+        raise ApiError(422, "bad_extraction", "extraction must be a JSON object.")
+    now = utcnow()
+    lease, item = _require_submission_lease(session, contributor, lease_id, now, for_update=False)
     from publicpapers.discovery import DISCOVERY_KINDS, reproduction_blocked
 
     if item.kind == "reproduction":
@@ -2752,6 +2815,7 @@ def accept_submission(
     if bot_label not in allowed:
         names = ", ".join(label_list_for_kind(item.kind))
         raise ApiError(422, "bad_label", f"label must be one of: {names}.")
+    session.commit()
     try:
         evaluated = _evaluate_rows(session, resolver, item, quote, payloads)
         label, evidence, digest, extraction = _pack_rows(evaluated)
@@ -2775,6 +2839,22 @@ def accept_submission(
             "upstream_unavailable",
             "Crossref or OpenAlex did not answer. The lease is still open; try again.",
         ) from exc
+    session.commit()
+    from publicpapers.db import apply_request_timeouts
+
+    apply_request_timeouts(session)
+    now = utcnow()
+    _lock_contributor(session, contributor)
+    lease, item = _require_submission_lease(session, contributor, lease_id, now, for_update=True)
+    if item.kind == "reproduction":
+        blocked = reproduction_blocked(session, item, contributor)
+        if blocked:
+            raise ApiError(
+                422,
+                "not_a_reproducer",
+                "This account cannot reproduce this lead.",
+            )
+    _store_evaluated_notices(session, item, evaluated)
     submission = Submission(
         id=new_id(),
         contributor_id=contributor.id,

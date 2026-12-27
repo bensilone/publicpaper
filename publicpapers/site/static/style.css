@@ -1161,16 +1161,40 @@ select { min-width: 11rem; }
 }
 
 .finding-fold summary {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.25rem 0.55rem;
-  align-items: start;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
   cursor: pointer;
   padding: 0.7rem 0.8rem;
   list-style: none;
 }
 
 .finding-fold summary::-webkit-details-marker { display: none; }
+
+.finding-fold-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 0.55rem;
+  align-items: start;
+}
+
+.finding-fold summary::after {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: 0.4rem;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg);
+}
+
+.finding-fold[open] summary::after {
+  margin-top: 0.55rem;
+  transform: rotate(225deg);
+}
 
 .finding-fold-check {
   font-weight: 600;
@@ -1551,7 +1575,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .submission-card .paper-meta { flex-wrap: wrap; }
   .submission-summary { grid-template-columns: 1fr; }
   .paper-detail .paper-title { max-width: none; }
-  .finding-fold summary { grid-template-columns: minmax(0, 1fr); }
+  .finding-fold-main { grid-template-columns: minmax(0, 1fr); }
   .findings-filters label,
   .findings-filters input,
   .findings-filters select,

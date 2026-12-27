@@ -1760,17 +1760,42 @@ def create_app(settings: Settings) -> FastAPI:
     return app
 
 
+_EVIDENCE_LABELS = {
+    "check": "Check",
+    "consistent": "Agrees with the printed values",
+    "mean": "Mean",
+    "n": "N",
+    "sd": "SD",
+    "p_reported": "Reported p-value",
+    "p_recomputed": "Recomputed p-value",
+    "statistic": "Test statistic",
+    "df": "Degrees of freedom",
+    "test": "Test",
+    "resolved": "Resolved",
+    "retracted": "Retracted",
+    "doi": "DOI",
+    "record_year": "Record year",
+    "record_title": "Record title",
+    "summary": "Summary",
+}
+
+
 def evidence_rows(evidence: dict) -> list[tuple[str, str]]:
     rows = []
     for key, value in evidence.items():
+        if key in {"summary", "permalink"}:
+            continue
         if isinstance(value, list):
             if value and isinstance(value[0], dict):
                 shown = "; ".join(str(item.get("summary") or item) for item in value)
             else:
                 shown = ", ".join(str(item) for item in value)
+        elif isinstance(value, bool):
+            shown = "Yes" if value else "No"
         else:
             shown = str(value)
-        rows.append((key.replace("_", " "), shown))
+        label = _EVIDENCE_LABELS.get(key, key.replace("_", " "))
+        rows.append((label, shown))
     return rows
 
 

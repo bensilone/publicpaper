@@ -85,6 +85,7 @@ def test_readable_article_formats_jats_headings_and_tables():
     table = next(block for block in results["blocks"] if block["kind"] == "table")
     assert table["headers"] == ["Group", "Mean"]
     assert table["rows"] == [["Treated", "5.20"]]
+    assert table["caption"].startswith("Table 1")
 
 
 def test_paper_page_wraps_sha256_and_collapses_findings(client):
@@ -226,6 +227,7 @@ def test_paper_page_renders_stored_full_text(client):
     assert "The introduction explains why the printed mean needs a check." in html
     assert "Results" in html
     assert "Scores by group" in html
+    assert "Agrees with the printed values" in html
     assert "Treated" in html
     assert "Sleep and serotonin in healthy adults" in html
     assert "does not include the full text" not in html

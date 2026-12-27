@@ -1,34 +1,27 @@
 <details class="finding-fold{% if is_flag(finding.label) %} finding-fold-flagged{% endif %}">
   <summary>
-    {% if finding.label == "not_applicable" %}
-    <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
-    {% elif is_flag(finding.label) %}
-    <span class="chip chip-flagged">Flagged</span>
-    {% elif finding.label == "no_match" %}
-    <span class="chip chip-consistent">No seeded generator match</span>
-    {% else %}
-    <span class="chip chip-consistent">Consistent</span>
-    {% endif %}
-    <span class="finding-fold-check">{{ finding.check_label or finding.kind }}</span>
-    {% if finding.label_text and finding.label != "consistent" %}
-    <span class="finding-fold-label">{{ finding.label_text }}</span>
-    {% endif %}
-    {% if finding.snippet %}
-    <span class="finding-fold-snippet">{{ finding.snippet }}</span>
-    {% endif %}
+    <span class="finding-fold-main">
+      {% if finding.label == "not_applicable" %}
+      <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
+      {% elif is_flag(finding.label) %}
+      <span class="chip chip-flagged">Flagged</span>
+      {% elif finding.label == "no_match" %}
+      <span class="chip chip-consistent">No seeded generator match</span>
+      {% else %}
+      <span class="chip chip-consistent">Consistent</span>
+      {% endif %}
+      <span class="finding-fold-check">{{ finding.check_label or finding.kind }}</span>
+      {% if finding.label_text and finding.label != "consistent" %}
+      <span class="finding-fold-label">{{ finding.label_text }}</span>
+      {% endif %}
+      {% if finding.snippet %}
+      <span class="finding-fold-snippet">{{ finding.snippet }}</span>
+      {% endif %}
+    </span>
   </summary>
   <div class="finding-fold-body">
-    {% if finding.label == "not_applicable" %}
-    <p class="chip chip-na">{{ finding.label_text }}</p>
-    {% elif is_flag(finding.label) %}
-    <p class="chip chip-flagged">Flagged for review</p>
-    {% if finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
+    {% if is_flag(finding.label) and finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
     <p class="chip-note">Inconsistent with printed values</p>
-    {% endif %}
-    {% elif finding.label == "no_match" %}
-    <p class="chip chip-consistent">No seeded generator match</p>
-    {% else %}
-    <p class="chip chip-consistent">Consistent</p>
     {% endif %}
     <h3>{{ finding.label_text }}</h3>
     <p>{{ finding.summary or (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>

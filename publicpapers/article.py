@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
-from publicpapers.intake.jats import _table_text, _text, local, norm_ws
+from publicpapers.intake.jats import _table_label, _table_text, _text, local, norm_ws
 from publicpapers.textrepair import prepare_xml_bytes, repair_text
 
 # A stored JATS file can be large. Keep one page parse bounded on a 1-vCPU host.
@@ -214,7 +214,7 @@ def _table_block(element: ET.Element) -> dict:
         for child in list(element):
             tag = local(child.tag)
             if tag == "label" and not caption:
-                caption = repair_text(_text(child))
+                caption = _table_label(repair_text(_text(child)))
             elif tag == "caption":
                 piece = repair_text(_text(child))
                 caption = f"{caption}. {piece}".strip(". ") if caption else piece

@@ -2,9 +2,9 @@
 
 A clean label needs the clean-pass weight (default 3). A flag label needs the
 flag weight (default 5, inside the 4–7 band). Both are sums of touch weights
-from distinct accounts, and the leading extraction has to outweigh every
-other extraction. Confirmation also needs at least two distinct model
-families in that winning extraction. Unspecified models do not count as a
+from distinct accounts, and the leading extraction-and-label group has to
+outweigh every other group. Confirmation also needs at least two distinct
+model families in that winning group. Unspecified models do not count as a
 family. Weights use GitHub account age on a five-tier schedule and
 accuracy on hidden test items. A cluster of new accounts on one paper
 contributes weight 0.
@@ -166,10 +166,12 @@ def decide(
     flag_weight: float,
     min_model_families: int = 2,
 ) -> Decision | None:
-    """Confirm the leading extraction when it clears its threshold alone.
+    """Confirm the leading extraction and label when it clears its threshold alone.
 
-    Non-positive weights do not enter a group. A tie between two extractions
-    confirms nothing. ``not_applicable`` uses the clean-pass weight.
+    Non-positive weights do not enter a group. Touches are grouped by
+    extraction fingerprint and label, so one disagreeing label does not
+    discard the rest of that extraction. A tie between two groups confirms
+    nothing. ``not_applicable`` uses the clean-pass weight.
     The winning group also needs ``min_model_families`` distinct model
     families. Unspecified models add weight and do not count as a family.
     """
@@ -183,25 +185,21 @@ def decide(
         if previous is None or touch.created_at >= previous.created_at:
             latest[touch.contributor_id] = touch
 
-    groups: dict[str, list[Touch]] = {}
+    groups: dict[tuple[str, str], list[Touch]] = {}
     for touch in latest.values():
         if touch.label not in CONFIRMING_LABELS:
             continue
         if touch.weight <= 0:
             continue
-        groups.setdefault(touch.fingerprint, []).append(touch)
+        groups.setdefault((touch.fingerprint, touch.label), []).append(touch)
 
     ranked: list[tuple[float, str, str, list[Touch]]] = []
-    for fingerprint, group in groups.items():
-        labels = {touch.label for touch in group}
-        if len(labels) != 1:
-            continue
-        label = next(iter(labels))
+    for (fingerprint, label), group in groups.items():
         total = sum(touch.weight for touch in group)
         ranked.append((total, fingerprint, label, group))
     if not ranked:
         return None
-    ranked.sort(key=lambda row: (-row[0], row[1]))
+    ranked.sort(key=lambda row: (-row[0], row[1], row[2]))
     best_weight, fingerprint, label, group = ranked[0]
     second = ranked[1][0] if len(ranked) > 1 else 0.0
     if label in FLAG_LABELS:

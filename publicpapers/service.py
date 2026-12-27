@@ -18,10 +18,11 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import case, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from publicpapers.calibration import calibration_specs
 from publicpapers.checks.coerce import normalize_extraction
@@ -3086,29 +3087,218 @@ def normalized_stored_fingerprint(submission: Submission, item: Item) -> str | N
     return None
 
 
-def backfill_normalized_fingerprints(session: Session) -> set[str]:
+_FINGERPRINT_BACKFILL_BATCH = 400
+_MIXED_LABEL_SCAN_BATCH = 400
+_COUNTED_SKIP_KINDS = (
+    "metadata_check",
+    "question_extraction",
+    "discovery",
+    "reproduction",
+)
+
+
+def _fingerprint_backfill_candidate(extraction: object, server_label: str | None) -> bool:
+    """True when a stored row can still need not_applicable or multi-row rewriting."""
+    if not isinstance(extraction, dict):
+        return False
+    if _packed_rows(extraction) is not None:
+        return True
+    check = extraction.get("check")
+    if check == "not_applicable":
+        return True
+    return server_label == NOT_APPLICABLE and check in {None, "", "none"}
+
+
+def backfill_normalized_fingerprints(
+    session: Session,
+    *,
+    batch_size: int = _FINGERPRINT_BACKFILL_BATCH,
+    commit_batches: bool = False,
+    max_batches: int | None = None,
+    deadline: float | None = None,
+) -> set[str]:
     """Rewrite legacy not_applicable and multi-row fingerprints. Safe to repeat.
 
+    Submissions are read in keyset batches ordered by id. Only extraction,
+    label, and fingerprint columns are loaded, and each batch is expired
+    afterwards so a full table of JSON rows never sits in memory. Rows whose
+    stored fingerprint already matches the canonical digest are left alone.
     Returns the item ids whose stored submission fingerprints changed.
     """
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
     changed_items: set[str] = set()
-    submissions = list(
-        session.scalars(select(Submission).where(Submission.voided_at.is_(None)))
+    last_id = ""
+    batches = 0
+    rewritten = 0
+    while True:
+        if max_batches is not None and batches >= max_batches:
+            break
+        if deadline is not None and time.perf_counter() >= deadline:
+            logger.info(
+                "normalized_fingerprints paused batches=%s rewritten=%s items=%s",
+                batches,
+                rewritten,
+                len(changed_items),
+            )
+            break
+        rows = list(
+            session.scalars(
+                select(Submission)
+                .options(
+                    load_only(
+                        Submission.id,
+                        Submission.item_id,
+                        Submission.fingerprint,
+                        Submission.extraction,
+                        Submission.server_label,
+                        Submission.touched_at,
+                        Submission.voided_at,
+                    )
+                )
+                .where(Submission.voided_at.is_(None), Submission.id > last_id)
+                .order_by(Submission.id)
+                .limit(batch_size)
+            )
+        )
+        if not rows:
+            break
+        last_id = rows[-1].id
+        batches += 1
+        candidates = [
+            submission
+            for submission in rows
+            if _fingerprint_backfill_candidate(submission.extraction, submission.server_label)
+        ]
+        item_ids = {submission.item_id for submission in candidates}
+        items = {}
+        if item_ids:
+            items = {
+                item.id: item
+                for item in session.scalars(
+                    select(Item)
+                    .options(load_only(Item.id, Item.kind))
+                    .where(Item.id.in_(item_ids))
+                )
+            }
+        batch_changed: set[str] = set()
+        now = utcnow()
+        for submission in candidates:
+            item = items.get(submission.item_id)
+            if item is None:
+                continue
+            digest = normalized_stored_fingerprint(submission, item)
+            if digest is None or digest == submission.fingerprint:
+                continue
+            submission.fingerprint = digest
+            submission.touched_at = now
+            batch_changed.add(item.id)
+            rewritten += 1
+        if batch_changed:
+            session.flush()
+            changed_items.update(batch_changed)
+        if commit_batches:
+            session.commit()
+        session.expire_all()
+    logger.info(
+        "normalized_fingerprints items=%s rewritten=%s batches=%s",
+        len(changed_items),
+        rewritten,
+        batches,
     )
-    for submission in submissions:
-        item = session.get(Item, submission.item_id)
-        if item is None:
-            continue
-        digest = normalized_stored_fingerprint(submission, item)
-        if digest is None or digest == submission.fingerprint:
-            continue
-        submission.fingerprint = digest
-        submission.touched_at = utcnow()
-        changed_items.add(item.id)
-    if changed_items:
-        session.flush()
-    logger.info("normalized_fingerprints items=%s", len(changed_items))
     return changed_items
+
+
+def paper_ids_for_item_ids(session: Session, item_ids: set[str] | list[str]) -> list[str]:
+    """Distinct paper ids for these items, in a stable order."""
+    ids = [item_id for item_id in item_ids if item_id]
+    if not ids:
+        return []
+    return list(
+        session.scalars(select(Item.paper_id).where(Item.id.in_(ids)).distinct().order_by(Item.paper_id))
+    )
+
+
+def mixed_label_unconfirmed_paper_ids(
+    session: Session,
+    *,
+    batch_size: int = _MIXED_LABEL_SCAN_BATCH,
+) -> list[str]:
+    """Public papers with an unconfirmed item whose latest labels disagree on one extraction.
+
+    Each account still contributes only its latest non-voided submission. The
+    scan loads a bounded slice of unconfirmed items at a time.
+    """
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
+    paper_ids: set[str] = set()
+    last_id = ""
+    while True:
+        items = list(
+            session.execute(
+                select(Item.id, Item.paper_id, Item.kind)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(
+                    Item.confirmed_at.is_(None),
+                    Item.is_hidden_test.is_(False),
+                    Item.retired_at.is_(None),
+                    Item.kind.not_in(_COUNTED_SKIP_KINDS),
+                    Paper.public.is_(True),
+                    Item.id > last_id,
+                )
+                .order_by(Item.id)
+                .limit(batch_size)
+            )
+        )
+        if not items:
+            break
+        last_id = items[-1].id
+        item_ids = [row.id for row in items]
+        kind_by_item = {row.id: row.kind for row in items}
+        paper_by_item = {row.id: row.paper_id for row in items}
+        submissions = list(
+            session.scalars(
+                select(Submission)
+                .options(
+                    load_only(
+                        Submission.id,
+                        Submission.item_id,
+                        Submission.contributor_id,
+                        Submission.fingerprint,
+                        Submission.server_label,
+                        Submission.extraction,
+                        Submission.created_at,
+                        Submission.voided_at,
+                        Submission.bot_label,
+                        Submission.label_amendments,
+                    )
+                )
+                .where(
+                    Submission.item_id.in_(item_ids),
+                    Submission.voided_at.is_(None),
+                )
+            )
+        )
+        by_item: dict[str, list[Submission]] = {}
+        for submission in submissions:
+            by_item.setdefault(submission.item_id, []).append(submission)
+        for item_id, rows in by_item.items():
+            latest: dict[str, Submission] = {}
+            for submission in rows:
+                previous = latest.get(submission.contributor_id)
+                created = as_utc(submission.created_at)
+                if previous is None or created >= as_utc(previous.created_at):
+                    latest[submission.contributor_id] = submission
+            labels_by_fingerprint: dict[str, set[str]] = {}
+            item_view = SimpleNamespace(kind=kind_by_item[item_id])
+            for submission in latest.values():
+                fingerprint_value = consensus_fingerprint(submission)
+                label = consensus_label(submission, item_view)
+                labels_by_fingerprint.setdefault(fingerprint_value, set()).add(label)
+            if any(len(labels) > 1 for labels in labels_by_fingerprint.values()):
+                paper_ids.add(paper_by_item[item_id])
+        session.expire_all()
+    return sorted(paper_ids)
 
 
 def reevaluate_submissions(

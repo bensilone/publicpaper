@@ -68,6 +68,7 @@ from publicpapers.service import (
     list_confirmed_papers,
     parse_leaderboard_window,
     public_paper,
+    paper_page,
     pie_wedges,
     public_stats,
     recent_confirmed,
@@ -870,7 +871,7 @@ def create_app(settings: Settings) -> FastAPI:
             return templates.TemplateResponse(request, "lookup.html", {"result": None})
         _refresh_paper_notices(session, doi)
         try:
-            result = public_paper(session, doi)
+            result = paper_page(session, request.app.state.storage, doi)
         except ApiError as exc:
             return templates.TemplateResponse(
                 request,

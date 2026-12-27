@@ -1,0 +1,60 @@
+<details class="finding-fold{% if is_flag(finding.label) %} finding-fold-flagged{% endif %}">
+  <summary>
+    {% if finding.label == "not_applicable" %}
+    <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
+    {% elif is_flag(finding.label) %}
+    <span class="chip chip-flagged">Flagged</span>
+    {% elif finding.label == "no_match" %}
+    <span class="chip chip-consistent">No seeded generator match</span>
+    {% else %}
+    <span class="chip chip-consistent">Consistent</span>
+    {% endif %}
+    <span class="finding-fold-check">{{ finding.check_label or finding.kind }}</span>
+    {% if finding.label_text and finding.label != "consistent" %}
+    <span class="finding-fold-label">{{ finding.label_text }}</span>
+    {% endif %}
+    {% if finding.snippet %}
+    <span class="finding-fold-snippet">{{ finding.snippet }}</span>
+    {% endif %}
+  </summary>
+  <div class="finding-fold-body">
+    {% if finding.label == "not_applicable" %}
+    <p class="chip chip-na">{{ finding.label_text }}</p>
+    {% elif is_flag(finding.label) %}
+    <p class="chip chip-flagged">Flagged for review</p>
+    {% if finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
+    <p class="chip-note">Inconsistent with printed values</p>
+    {% endif %}
+    {% elif finding.label == "no_match" %}
+    <p class="chip chip-consistent">No seeded generator match</p>
+    {% else %}
+    <p class="chip chip-consistent">Consistent</p>
+    {% endif %}
+    <h3>{{ finding.label_text }}</h3>
+    <p>{{ finding.summary or (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
+    <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
+    {% if finding.benign_explanations_checked or finding.disproval_notes %}
+    <p class="muted">Checked before reporting a mismatch:</p>
+    {% if finding.benign_explanations_checked %}
+    <ul>
+      {% for key in finding.benign_explanations_checked %}
+      <li>{{ benign_text(key) }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% for note in finding.disproval_notes %}
+    <p>{{ note }}</p>
+    {% endfor %}
+    {% endif %}
+    {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+    {% if finding.evidence and finding.evidence.permalink %}
+    <p><a href="{{ finding.evidence.permalink }}">Pinned file and lines</a></p>
+    {% endif %}
+    <dl>
+      {% for name, value in evidence_rows(finding.evidence or {}) %}
+      <dt>{{ name }}</dt>
+      <dd>{{ value }}</dd>
+      {% endfor %}
+    </dl>
+  </div>
+</details>

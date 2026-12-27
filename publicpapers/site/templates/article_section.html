@@ -1,0 +1,57 @@
+<section class="article-section">
+  {% if section.heading %}
+  {% if section.level >= 4 %}
+  <h4>{{ section.heading }}</h4>
+  {% elif section.level == 3 %}
+  <h3>{{ section.heading }}</h3>
+  {% else %}
+  <h2>{{ section.heading }}</h2>
+  {% endif %}
+  {% endif %}
+  {% for block in section.blocks %}
+  {% if block.kind == "p" %}
+  <p>{{ block.text }}</p>
+  {% elif block.kind == "list" %}
+  <ul>
+    {% for item in block.entries %}
+    <li>{{ item }}</li>
+    {% endfor %}
+  </ul>
+  {% elif block.kind == "table" %}
+  <figure class="article-table">
+    {% if block.caption %}<figcaption>{{ block.caption }}</figcaption>{% endif %}
+    {% if block.headers or block.rows %}
+    <div class="table-wrap">
+      <table>
+        {% if block.headers %}
+        <thead>
+          <tr>
+            {% for cell in block.headers %}
+            <th>{{ cell }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        {% endif %}
+        <tbody>
+          {% for row in block.rows %}
+          <tr>
+            {% for cell in row %}
+            <td>{{ cell }}</td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif block.text %}
+    <pre class="article-table-text">{{ block.text }}</pre>
+    {% endif %}
+  </figure>
+  {% endif %}
+  {% endfor %}
+  {% for child in section.sections %}
+  {% with section = child %}
+  {% include "article_section.html" %}
+  {% endwith %}
+  {% endfor %}
+</section>

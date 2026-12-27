@@ -24,23 +24,6 @@
     {% endfor %}
   </p>
   {% endif %}
-  <p class="paper-meta">
-    <span class="chip chip-open">{{ finding.check_label }}</span>
-    {% if finding.label == "not_applicable" %}
-    <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
-    {% elif finding.tier == "citation_note" or is_citation_note(finding.label) %}
-    <span class="chip chip-citation">Citation note</span>
-    {% elif is_substantive_flag(finding.label) %}
-    <span class="chip chip-flagged">Flagged for review</span>
-    {% elif finding.label == "no_match" %}
-    <span class="chip chip-consistent">No seeded generator match</span>
-    {% else %}
-    <span class="chip chip-consistent">Consistent</span>
-    {% endif %}
-  </p>
-  {% if finding.quote %}
-  <blockquote>{{ finding.quote }}</blockquote>
-  {% endif %}
-  <p class="recomputed">{{ finding.recomputed }}</p>
-  <p class="muted"><time datetime="{{ finding.confirmed_at }}">Confirmed {{ finding.confirmed_on }}</time></p>
+  {% set grouped_findings = false %}
+  {% include "paper_finding.html" %}
 </article>

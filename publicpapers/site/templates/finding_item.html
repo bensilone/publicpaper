@@ -18,9 +18,7 @@
     <span class="finding-row-label">{{ finding.label_text }}</span>
     {% endif %}
   </p>
-  {% if finding.quote %}
-  <blockquote>{{ finding.quote }}</blockquote>
-  {% endif %}
+  {% include "finding_quote.html" %}
   <p class="recomputed">{{ finding.recomputed }}</p>
   <p class="muted"><time datetime="{{ finding.confirmed_at }}">Confirmed {{ finding.confirmed_on }}</time></p>
 </article>

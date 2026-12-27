@@ -58,7 +58,12 @@ from publicpapers.labels import (
     label_text,
     labels_for_kind,
 )
-from publicpapers.presentation import present_findings, strip_leading_abstract_heading
+from publicpapers.presentation import (
+    decorate_finding_display,
+    present_findings,
+    quote_snippet,
+    strip_leading_abstract_heading,
+)
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
 from publicpapers.models import (
     ApiToken,
@@ -4312,7 +4317,7 @@ def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
             finding.get("label") or "", ""
         )
         row["tier"] = finding_tier(finding.get("label") or "")
-        findings.append(row)
+        findings.append(decorate_finding_display(row))
     presented = present_findings(findings)
     flagged = [row for row in presented["findings"] if is_flag(row.get("label") or "")]
     consistent = [
@@ -4357,11 +4362,7 @@ def _stored_article(storage: Storage | None, paper: Paper) -> dict | None:
 
 
 def _finding_snippet(text: str, limit: int = 140) -> str:
-    cleaned = " ".join((text or "").split())
-    if len(cleaned) <= limit:
-        return cleaned
-    clipped = cleaned[: limit - 1].rsplit(" ", 1)[0].rstrip()
-    return (clipped or cleaned[: limit - 1]) + "…"
+    return quote_snippet(text, limit)
 
 
 def _public_paper_filter():
@@ -5596,7 +5597,7 @@ def _public_finding(item: Item, paper: Paper) -> dict:
     check_name = check if isinstance(check, str) else None
     confirmed = as_utc(item.confirmed_at)
     field = paper.field or "other"
-    return {
+    row = {
         "doi": paper.doi,
         "paper_id": paper.id,
         "title": _display_text(paper.title) or paper.doi,
@@ -5618,9 +5619,11 @@ def _public_finding(item: Item, paper: Paper) -> dict:
         "quote": _display_text(item.confirmed_quote),
         "evidence": evidence,
         "recomputed": recomputed_text(evidence),
+        "supporters": item.supporter_count,
         "confirmed_at": confirmed.isoformat(),
         "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0"),
     }
+    return decorate_finding_display(row)
 
 
 def recent_findings(

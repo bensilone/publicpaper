@@ -1,5 +1,9 @@
 """Contributor visibility, CORS origins, fingerprints, and ledger seq handling."""
 
+import hashlib
+import json
+from datetime import timedelta
+
 from sqlalchemy import func, select
 
 from publicpapers.fingerprint import fingerprint
@@ -9,9 +13,17 @@ from publicpapers.ledger import (
     backfill_confirmed_checks,
     verify_chain,
 )
-from publicpapers.models import Contribution, Contributor, Item, Paper
-from publicpapers.service import _pack_rows, new_id, utcnow
-from tests.test_api import add_paper, confirm_model, lease_and_submit, make_user
+from publicpapers.models import Contribution, Contributor, Item, Lease, Paper, Submission
+from publicpapers.service import (
+    _pack_rows,
+    backfill_normalized_fingerprints,
+    canonical_not_applicable_fingerprint,
+    new_id,
+    recompute_item,
+    reevaluate_submissions,
+    utcnow,
+)
+from tests.test_api import add_paper, auth, confirm_model, lease_and_submit, make_user
 
 TABLE = "Model fit\nRMSE | 0.42\nR² | 0.81"
 QUOTE = "Model fit"
@@ -254,6 +266,269 @@ def test_duplicate_credit_is_ignored_and_seq_collision_is_retried(client, monkey
             )
             is not None
         )
+    finally:
+        session.close()
+
+
+def _legacy_not_applicable_fingerprint(reason: str) -> str:
+    payload = {"check": "not_applicable", "reason": reason.strip()}
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _store_submission(
+    session,
+    *,
+    login: str,
+    item_id: str,
+    extraction: dict,
+    quote: str,
+    label: str,
+    fingerprint_value: str,
+    model: str,
+    evidence: dict | None = None,
+) -> Submission:
+    person = session.scalar(select(Contributor).where(Contributor.github_login == login))
+    now = utcnow()
+    lease = Lease(
+        id=new_id(),
+        contributor_id=person.id,
+        item_id=item_id,
+        created_at=now,
+        expires_at=now + timedelta(minutes=30),
+        submitted_at=now,
+    )
+    session.add(lease)
+    session.flush()
+    row = Submission(
+        id=new_id(),
+        contributor_id=person.id,
+        item_id=item_id,
+        lease_id=lease.id,
+        model=model,
+        quote=quote,
+        extraction=extraction,
+        bot_label=label,
+        server_label=label,
+        server_evidence=evidence or dict(extraction),
+        fingerprint=fingerprint_value,
+        created_at=now,
+        touched_at=now,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def test_legacy_not_applicable_fingerprint_agrees_and_backfill_rewrites_it(client):
+    table_id = add_paper(
+        client,
+        doi="10.9/na-legacy",
+        field="biology",
+        texts=[("table", TABLE)],
+    )[0]
+    reasons = [
+        "no n or df printed",
+        "sample size not reported",
+        "The table prints RMSE and R² only.",
+        "nothing checkable in this table",
+    ]
+    session = client.app.state.Session()
+    try:
+        for index, reason in enumerate(reasons):
+            name = f"na-legacy-{index}"
+            make_user(client, name)
+            extraction = {"check": "not_applicable", "reason": reason}
+            _store_submission(
+                session,
+                login=name,
+                item_id=table_id,
+                extraction=extraction,
+                quote=QUOTE,
+                label="not_applicable",
+                fingerprint_value=_legacy_not_applicable_fingerprint(reason),
+                model=confirm_model(index),
+                evidence=extraction,
+            )
+        session.commit()
+        stored = list(session.scalars(select(Submission).where(Submission.item_id == table_id)))
+        assert {row.fingerprint for row in stored} != {canonical_not_applicable_fingerprint()}
+        assert session.get(Item, table_id).confirmed_at is None
+    finally:
+        session.close()
+
+    make_user(client, "na-legacy-new")
+    response = lease_and_submit(
+        client,
+        "na-legacy-new",
+        table_id,
+        {"check": "not_applicable", "reason": "no integer mean with N"},
+        QUOTE,
+        label="not_applicable",
+        model=confirm_model(4),
+    )
+    assert response.status_code == 200, response.text
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, table_id)
+        assert item.confirmed_at is not None
+        assert item.confirmed_label == "not_applicable"
+        assert item.confirmed_fingerprint == canonical_not_applicable_fingerprint()
+        changed = backfill_normalized_fingerprints(session)
+        session.commit()
+        assert table_id in changed
+        stored = list(session.scalars(select(Submission).where(Submission.item_id == table_id)))
+        assert {row.fingerprint for row in stored} == {canonical_not_applicable_fingerprint()}
+        assert backfill_normalized_fingerprints(session) == set()
+    finally:
+        session.close()
+
+
+def test_legacy_multi_row_fingerprint_backfill_agrees_with_reversed_rows(client):
+    text = "Treated mean 5.20 (N = 10). Control mean 4.10 (N = 10)."
+    item_id = add_paper(
+        client,
+        doi="10.9/rows-legacy",
+        field="biology",
+        texts=[("table", text)],
+    )[0]
+    first = {"check": "grim", "mean": "5.20", "n": 10}
+    second = {"check": "grim", "mean": "4.10", "n": 10}
+    first_fp = fingerprint(first, "table")
+    second_fp = fingerprint(second, "table")
+    ordered = sorted([first_fp, second_fp])
+    unsorted = hashlib.sha256(
+        json.dumps(list(reversed(ordered)), separators=(",", ":")).encode()
+    ).hexdigest()
+    sorted_digest = hashlib.sha256(
+        json.dumps(ordered, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert unsorted != sorted_digest
+    packed_rows = [second, first] if second_fp == ordered[-1] else [first, second]
+    packed = {"check": "grim", "rows": packed_rows}
+    session = client.app.state.Session()
+    try:
+        for index in range(4):
+            name = f"rows-legacy-{index}"
+            make_user(client, name)
+            _store_submission(
+                session,
+                login=name,
+                item_id=item_id,
+                extraction=packed,
+                quote=text,
+                label="consistent",
+                fingerprint_value=unsorted,
+                model=confirm_model(index),
+                evidence={"check": "grim", "rows": []},
+            )
+        session.commit()
+    finally:
+        session.close()
+
+    session = client.app.state.Session()
+    try:
+        changed = backfill_normalized_fingerprints(session)
+        session.commit()
+        assert item_id in changed
+        stored = list(session.scalars(select(Submission).where(Submission.item_id == item_id)))
+        assert {row.fingerprint for row in stored} == {sorted_digest}
+        recompute_item(session, client.app.state.storage, session.get(Item, item_id), client.app.state.settings)
+        session.commit()
+        assert backfill_normalized_fingerprints(session) == set()
+    finally:
+        session.close()
+
+    make_user(client, "rows-legacy-new")
+    posted = client.post(
+        "/api/submissions",
+        headers=auth("rows-legacy-new"),
+        json={
+            "lease_id": _open_lease(client, "rows-legacy-new", item_id),
+            "model": confirm_model(4),
+            "quote": text,
+            "extractions": [first, second],
+            "label": "consistent",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, item_id)
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/rows-legacy"))
+        assert item.confirmed_at is not None
+        assert item.confirmed_fingerprint == sorted_digest
+        assert paper.confirmed_at is not None
+        newest = session.scalar(
+            select(Submission).where(
+                Submission.item_id == item_id,
+                Submission.fingerprint == sorted_digest,
+            )
+        )
+        assert newest is not None
+    finally:
+        session.close()
+
+
+def _open_lease(client, name: str, item_id: str) -> str:
+    session = client.app.state.Session()
+    try:
+        person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=person.id,
+            item_id=item_id,
+            created_at=utcnow(),
+            expires_at=utcnow() + timedelta(minutes=30),
+        )
+        session.add(lease)
+        session.commit()
+        return lease.id
+    finally:
+        session.close()
+
+
+def test_reevaluate_persists_updated_fingerprints(client):
+    table_id = add_paper(
+        client,
+        doi="10.9/reeval-fp",
+        field="biology",
+        texts=[("table", TABLE)],
+    )[0]
+    make_user(client, "reeval-fp")
+    extraction = {"check": "not_applicable", "reason": "The table prints RMSE and R² only."}
+    session = client.app.state.Session()
+    try:
+        row = _store_submission(
+            session,
+            login="reeval-fp",
+            item_id=table_id,
+            extraction=extraction,
+            quote=QUOTE,
+            label="not_applicable",
+            fingerprint_value=_legacy_not_applicable_fingerprint(extraction["reason"]),
+            model="test-model",
+            evidence=extraction,
+        )
+        session.commit()
+        changed = reevaluate_submissions(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            check="all",
+        )
+        session.commit()
+        stored = session.get(Submission, row.id)
+        assert changed >= 1
+        assert stored.fingerprint == canonical_not_applicable_fingerprint()
+        again = reevaluate_submissions(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            check="all",
+        )
+        assert again == 0
+        assert session.get(Submission, row.id).fingerprint == canonical_not_applicable_fingerprint()
     finally:
         session.close()
 

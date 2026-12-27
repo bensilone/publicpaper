@@ -270,7 +270,12 @@ class PoliteClient:
         response = self.get(url)
         if response.status_code != 200:
             raise UpstreamError(f"status_{response.status_code}")
-        return response.text
+        raw = response.content
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            encoding = response.encoding or "utf-8"
+            return raw.decode(encoding, errors="replace")
 
     def _limiter(self, url: str) -> Limiter:
         host = _host(url)

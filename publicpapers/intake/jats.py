@@ -468,6 +468,8 @@ def _year(root: ET.Element) -> int | None:
 
 
 def _authors(root: ET.Element) -> list[str]:
+    from publicpapers.textrepair import repair_text
+
     names: list[str] = []
     for element in root.iter():
         if local(element.tag) != "contrib":
@@ -482,12 +484,14 @@ def _authors(root: ET.Element) -> list[str]:
             elif local(child.tag) == "given-names" and child.text:
                 given = child.text.strip()
         if surname or given:
-            names.append(norm_ws(f"{given} {surname}"))
+            names.append(repair_text(norm_ws(f"{given} {surname}")))
     return names
 
 
 def _abstract(root: ET.Element) -> str:
     """Plain abstract text. Graphical and teaser abstracts are left out."""
+    from publicpapers.textrepair import repair_text
+
     chunks: list[str] = []
     for element in root.iter():
         if local(element.tag) != "abstract":
@@ -495,7 +499,7 @@ def _abstract(root: ET.Element) -> str:
         kind = str(element.attrib.get("abstract-type") or "").casefold()
         if kind in {"graphical", "toc", "teaser"}:
             continue
-        text = _text(element)
+        text = repair_text(_text(element))
         if text:
             chunks.append(text)
     return norm_ws(" ".join(chunks))[:3000]

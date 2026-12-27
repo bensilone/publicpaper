@@ -246,7 +246,7 @@ def test_signed_in_contributor_sees_confirmed_public_studies(client):
     assert "2 items you checked" in page.text
     assert "Confirmed" in page.text
     assert "Biology" in page.text
-    assert 'href="/me/confirmed"' in page.text
+    assert ">Confirmed studies</h1>" in page.text
     folded = page.text.casefold()
     assert "fraud" not in folded
     assert "prize" not in folded
@@ -315,8 +315,10 @@ def test_unauthenticated_api_is_401_and_page_requires_sign_in(client):
     assert 'href="/me/confirmed"' not in home.text
     make_user(client, HELPER)
     signed = client.get("/", headers=auth(HELPER))
-    assert 'href="/me/confirmed"' in signed.text
+    assert 'href="/me/confirmed"' not in signed.text
     assert 'href="/me"' in signed.text
+    account = client.get("/me", headers=auth(HELPER))
+    assert 'href="/me/confirmed"' in account.text
 
 
 def test_cookie_session_can_read_confirmed_history(client):

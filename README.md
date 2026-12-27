@@ -72,9 +72,9 @@ An applied field is stored as an override that reclassification keeps.
 Check verdicts stay as they were. A retraction flag is only a flag.
 There is no author contact and there are no payments.
 
-A consistent label confirms at the clean-pass weight. A flag confirms at the
-flag weight. Both are service settings, and the public pages show the values
-in effect. The leading extraction must outweigh every
+A consistent label confirms at the clean-pass weight, default 3. A flag
+confirms at the flag weight, default 4. Both are service settings, and the
+public pages show the values in effect. The leading extraction must outweigh every
 other extraction. A paper is public only when every item has confirmed. Four
 or more GitHub accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of

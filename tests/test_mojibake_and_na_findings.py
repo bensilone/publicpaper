@@ -8,16 +8,18 @@ from sqlalchemy.dialects import postgresql, sqlite
 from publicpapers.article import readable_article
 from publicpapers.intake.jats import parse_jats
 from publicpapers.labels import NOT_APPLICABLE
-from publicpapers.models import Item, Paper
+from publicpapers.models import Contributor, Item, Lease, Paper, Submission
 from publicpapers.service import (
     _public_confirmed_paper_filter,
+    leaderboard_rows,
+    new_id,
     pool_block_reason,
     recent_finding_papers,
     recent_findings,
     utcnow,
 )
 from publicpapers.textrepair import prepare_xml_bytes, repair_text
-from tests.test_findings import _item, _paper
+from tests.test_findings import _contributor, _item, _paper, _touch
 
 
 def _latin1(text: str) -> str:
@@ -266,3 +268,108 @@ def test_stored_mojibake_abstract_renders_cleanly_on_lookup(client):
     assert "one’s" in html or "one's" in html
     assert "â" not in html
     assert "\x80" not in html
+
+
+def test_leaderboard_excludes_not_applicable_only_confirmed_papers(client):
+    now = utcnow()
+    session = client.app.state.Session()
+    try:
+        helper = _contributor(session, "na-board-helper")
+        na_paper = _paper(
+            session,
+            doi="10.9/na-board",
+            title="Not applicable only board paper",
+            confirmed=False,
+        )
+        na_item = _item(
+            session,
+            na_paper,
+            text="Isolation was higher among those who considered leaving (p=.001).",
+            label=None,
+            quote=None,
+            evidence=None,
+            when=now,
+        )
+        _confirm(
+            session,
+            na_paper,
+            na_item,
+            NOT_APPLICABLE,
+            "Isolation was higher among those who considered leaving (p=.001).",
+        )
+        clean = _paper(session, doi="10.9/clean-board", title="Clean board paper", confirmed=False)
+        clean_item = _item(
+            session,
+            clean,
+            text="The treated group had a mean score of 5.20 (N = 10).",
+            label=None,
+            quote=None,
+            evidence=None,
+            when=now,
+        )
+        _confirm(
+            session,
+            clean,
+            clean_item,
+            "consistent",
+            "The treated group had a mean score of 5.20 (N = 10).",
+        )
+        mixed = _paper(session, doi="10.9/mixed-board", title="Mixed board paper", confirmed=False)
+        mixed_clean = _item(
+            session,
+            mixed,
+            text="The mixed mean is 4.50 (N = 10).",
+            label=None,
+            quote=None,
+            evidence=None,
+            when=now,
+        )
+        mixed_na = _item(
+            session,
+            mixed,
+            text="RMSE only table.",
+            label=None,
+            quote=None,
+            evidence=None,
+            when=now,
+        )
+        mixed_na.position = 1
+        mixed.confirmed_at = now
+        mixed_clean.confirmed_label = "consistent"
+        mixed_clean.confirmed_quote = mixed_clean.text
+        mixed_clean.confirmed_evidence = {"check": "grim"}
+        mixed_clean.confirmed_at = now
+        mixed_na.confirmed_label = NOT_APPLICABLE
+        mixed_na.confirmed_quote = mixed_na.text
+        mixed_na.confirmed_evidence = {"check": "not_applicable"}
+        mixed_na.confirmed_at = now
+        session.flush()
+        _touch(session, helper, na_item, agreed=True, when=now)
+        _touch(session, helper, clean_item, agreed=True, when=now)
+        _touch(session, helper, mixed_clean, agreed=True, when=now)
+        session.commit()
+        for dialect in (sqlite.dialect(), postgresql.dialect()):
+            sql = str(
+                select(Paper.id)
+                .where(*_public_confirmed_paper_filter())
+                .compile(dialect=dialect, compile_kwargs={"literal_binds": False})
+            )
+            assert "EXISTS" in sql.upper()
+        rows = leaderboard_rows(session, cache_seconds=0)
+        assert rows[0]["login"] == "na-board-helper"
+        assert rows[0]["submissions"] == 3
+        assert rows[0]["confirmed_checks"] == 3
+        assert rows[0]["papers_helped"] == 2
+        assert rows[0]["score"] == 3 + 30 + 50
+    finally:
+        session.close()
+
+    api = client.get("/api/leaderboard").json()["contributors"]
+    assert api[0]["login"] == "na-board-helper"
+    assert api[0]["papers_helped"] == 2
+    page = client.get("/leaderboard")
+    assert page.status_code == 200
+    assert "na-board-helper" in page.text
+    home = client.get("/")
+    assert "2 papers confirmed" in home.text
+    assert "3 papers confirmed" not in home.text

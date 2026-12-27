@@ -200,7 +200,7 @@ def test_join_file_matches_the_localhost_renderer():
     assert "Authorization: Bearer" in expected
     assert "prize" not in expected.casefold()
     assert "needs 3 full-weight accounts" in expected
-    assert "needs 5 full-weight accounts" in expected
+    assert "needs 4 full-weight accounts" in expected
     assert "under 30" in expected
     assert "days counts as 0.2" in expected
     assert "30–89 days as 0.4" in expected

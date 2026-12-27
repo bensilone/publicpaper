@@ -279,6 +279,36 @@ def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
     assert "Citation note" in items.text
 
 
+def test_homepage_lists_a_confirmed_study_once_when_it_has_many_items(client):
+    session = client.app.state.Session()
+    try:
+        paper = _paper(session, doi="10.9/many-items-home", title="Many items confirmed study", confirmed=True)
+        when = utcnow() - timedelta(hours=1)
+        for index in range(12):
+            _confirm_item(
+                session,
+                paper,
+                text=f"Confirmed item {index} on the many-items study.",
+                label="consistent",
+                quote=f"Confirmed item {index} on the many-items study.",
+                evidence={"check": "grim", "consistent": True, "mean": "4.50", "n": 10},
+                when=when + timedelta(minutes=index),
+                position=index,
+            )
+        session.commit()
+    finally:
+        session.close()
+
+    home = client.get("/")
+    assert home.status_code == 200
+    recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
+    assert recent.count("Many items confirmed study") == 1
+    assert "12 items" in recent
+    assert home.text.count("Many items confirmed study") < 10
+    findings = client.get("/findings")
+    assert findings.text.count("Many items confirmed study") == 1
+
+
 def test_findings_filter_sql_still_compiles_for_sqlite_and_postgres():
     author = finding_author_clause("Ada_Lovelace%")
     category = finding_category_clauses("Genetics lab")

@@ -46,7 +46,7 @@ def _legacy_reference_fingerprint(extraction: dict) -> str:
 
 def _use_launch_bars(client) -> None:
     client.app.state.settings.clean_pass_weight = 3
-    client.app.state.settings.flag_weight = 5
+    client.app.state.settings.flag_weight = 4
 
 
 def test_reference_parses_share_one_fingerprint():

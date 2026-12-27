@@ -18,11 +18,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # under 30 days 0.2, 30–89 days 0.4, 90–179 days 0.6, 180–364 days 0.8,
 # and 1 year or older 1.0.
 # A flag needs more agreement than a clean pass. The flag default sits
-# inside the band around that higher bar.
+# at the floor of the 4–7 band.
 CLEAN_PASS_WEIGHT = 3.0
 FLAG_WEIGHT_MIN = 4.0
 FLAG_WEIGHT_MAX = 7.0
-FLAG_WEIGHT = 5.0
+FLAG_WEIGHT = 4.0
 
 assert FLAG_WEIGHT_MIN <= FLAG_WEIGHT <= FLAG_WEIGHT_MAX
 
@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     lookup_notices: bool = True
     retraction_watch_csv: str = ""
 
-    # A clean pass is 3 full-weight touches. A flag is 5, inside the 4–7 band.
+    # A clean pass is 3 full-weight touches. A flag is 4, inside the 4–7 band.
     # PUBLICPAPERS_CLEAN_PASS_WEIGHT and PUBLICPAPERS_FLAG_WEIGHT override
     # these. Unset, the code defaults apply. No deploy env change is required.
     clean_pass_weight: float = CLEAN_PASS_WEIGHT

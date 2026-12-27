@@ -463,6 +463,20 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   padding: 0.85rem 0.9rem;
 }
 
+.stats .stat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.stats .stat-grid li {
+  flex: none;
+  min-width: 0;
+  min-height: 9.6rem;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
 .stat-grid strong {
   display: block;
   width: max-content;
@@ -475,6 +489,7 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .stat-grid li span {
   display: block;
+  margin-top: 0.35rem;
   overflow-wrap: anywhere;
 }
 
@@ -674,6 +689,20 @@ select { min-width: 11rem; }
 }
 
 .prompt-row { margin-top: 0.9rem; align-items: stretch; }
+
+.prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.prompt-actions .button,
+.prompt-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
 #agent-prompt, .mono, .token, code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1600,6 +1629,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   }
   .site-nav a { padding: 0.5rem 0.15rem; }
   .header-bar { position: relative; }
+}
+
+@media (max-width: 1100px) {
+  .stats .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats .stat-grid li { min-height: 12.2rem; }
 }
 
 @media (max-width: 800px) {

@@ -723,9 +723,9 @@ def test_a_public_result_below_the_launch_bar_returns_to_review(client):
     assert client.get("/lookup", params={"doi": "10.2/demote-flag"}).status_code == 200
 
 
-def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
+def test_launch_bar_confirms_three_clean_passes_and_four_flags(client):
     client.app.state.settings.clean_pass_weight = 3
-    client.app.state.settings.flag_weight = 5
+    client.app.state.settings.flag_weight = 4
     clean_id = add_paper(client, doi="10.2/bar-clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
     extraction = {"check": "grim", "mean": "5.20", "n": 10}
     for index in range(2):
@@ -775,7 +775,7 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
 
     flag_id = add_paper(client, doi="10.2/bar-flag", field="biology", texts=[("statistic", MEAN_BAD)])[0]
     flag_extraction = {"check": "grim", "mean": "5.23", "n": 10}
-    for index in range(4):
+    for index in range(3):
         name = f"bar-flag-{index}"
         make_user(client, name)
         response = lease_and_submit(
@@ -789,15 +789,15 @@ def test_launch_bar_confirms_three_clean_passes_and_five_flags(client):
         )
         assert response.status_code == 200, response.text
     assert client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()["status"] == "unconfirmed"
-    make_user(client, "bar-flag-4")
+    make_user(client, "bar-flag-3")
     response = lease_and_submit(
         client,
-        "bar-flag-4",
+        "bar-flag-3",
         flag_id,
         flag_extraction,
         MEAN_BAD,
         label="statistically_impossible",
-        model=confirm_model(4),
+        model=confirm_model(3),
     )
     assert response.status_code == 200, response.text
     flag = client.get("/api/papers", params={"doi": "10.2/bar-flag"}).json()

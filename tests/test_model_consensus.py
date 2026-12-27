@@ -32,7 +32,7 @@ def test_same_claude_family_does_not_confirm_even_when_weight_clears():
         _touch(1, family="claude-opus-4"),
         _touch(2, family="claude-3-5-haiku"),
     ]
-    assert decide(clean, clean_weight=3, flag_weight=5) is None
+    assert decide(clean, clean_weight=3, flag_weight=4) is None
     flags = [
         _touch(i, family=family, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag")
         for i, family in enumerate(
@@ -45,7 +45,7 @@ def test_same_claude_family_does_not_confirm_even_when_weight_clears():
             )
         )
     ]
-    assert decide(flags, clean_weight=3, flag_weight=5) is None
+    assert decide(flags, clean_weight=3, flag_weight=4) is None
 
 
 def test_two_distinct_families_confirm_when_weight_clears():
@@ -54,7 +54,7 @@ def test_two_distinct_families_confirm_when_weight_clears():
         _touch(1, family="claude-opus-4"),
         _touch(2, family="gpt-5"),
     ]
-    decision = decide(clean, clean_weight=3, flag_weight=5)
+    decision = decide(clean, clean_weight=3, flag_weight=4)
     assert decision is not None
     assert decision.label == CONSISTENT
     grok = [
@@ -62,7 +62,7 @@ def test_two_distinct_families_confirm_when_weight_clears():
         _touch(1, family="grok-3"),
         _touch(2, family="claude-3-5-haiku"),
     ]
-    assert decide(grok, clean_weight=3, flag_weight=5) is not None
+    assert decide(grok, clean_weight=3, flag_weight=4) is not None
     flags = [
         _touch(0, family="claude-sonnet-4", label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"),
         _touch(1, family="claude-opus-4", label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"),
@@ -70,7 +70,7 @@ def test_two_distinct_families_confirm_when_weight_clears():
         _touch(3, family="claude-sonnet-4", label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"),
         _touch(4, family="gpt-5", label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"),
     ]
-    flagged = decide(flags, clean_weight=3, flag_weight=5)
+    flagged = decide(flags, clean_weight=3, flag_weight=4)
     assert flagged is not None
     assert flagged.label == STATISTICALLY_IMPOSSIBLE
 
@@ -82,7 +82,7 @@ def test_unspecified_models_do_not_count_as_a_family():
             _touch(1, family="claude-opus-4"),
             _touch(2, family=missing),
         ]
-        assert decide(touches, clean_weight=3, flag_weight=5) is None, missing
+        assert decide(touches, clean_weight=3, flag_weight=4) is None, missing
     omitted = [
         _touch(0, family="claude-sonnet-4"),
         _touch(1, family="claude-opus-4"),
@@ -96,7 +96,7 @@ def test_unspecified_models_do_not_count_as_a_family():
             created_at=NOW + timedelta(minutes=2),
         ),
     ]
-    assert decide(omitted, clean_weight=3, flag_weight=5) is None
+    assert decide(omitted, clean_weight=3, flag_weight=4) is None
 
 
 def test_other_is_one_family_bucket():
@@ -105,13 +105,13 @@ def test_other_is_one_family_bucket():
         _touch(1, family="other"),
         _touch(2, family="other"),
     ]
-    assert decide(same_other, clean_weight=3, flag_weight=5) is None
+    assert decide(same_other, clean_weight=3, flag_weight=4) is None
     mixed = [
         _touch(0, family="claude-sonnet-4"),
         _touch(1, family="claude-opus-4"),
         _touch(2, family="other"),
     ]
-    assert decide(mixed, clean_weight=3, flag_weight=5) is not None
+    assert decide(mixed, clean_weight=3, flag_weight=4) is not None
 
 
 def test_zero_weight_touch_cannot_supply_the_second_family():
@@ -121,7 +121,7 @@ def test_zero_weight_touch_cannot_supply_the_second_family():
         _touch(2, family="claude-3-5-haiku"),
         _touch(3, family="gpt-5", weight=0.0),
     ]
-    assert decide(touches, clean_weight=3, flag_weight=5) is None
+    assert decide(touches, clean_weight=3, flag_weight=4) is None
 
 
 def test_dissenting_extraction_cannot_supply_the_second_family():
@@ -131,7 +131,7 @@ def test_dissenting_extraction_cannot_supply_the_second_family():
         _touch(2, family="claude-3-5-haiku", fingerprint="win"),
         _touch(3, family="gpt-5", fingerprint="other", weight=1.0),
     ]
-    assert decide(touches, clean_weight=3, flag_weight=5) is None
+    assert decide(touches, clean_weight=3, flag_weight=4) is None
 
 
 def _confirm_same_family(client, item_id, extraction, quote, *, count, label="consistent", prefix="same"):
@@ -152,7 +152,7 @@ def _confirm_same_family(client, item_id, extraction, quote, *, count, label="co
 
 def test_same_family_accounts_leave_the_item_unconfirmed(client):
     client.app.state.settings.clean_pass_weight = 3
-    client.app.state.settings.flag_weight = 5
+    client.app.state.settings.flag_weight = 4
     clean_id = add_paper(client, doi="10.2/family-clean", field="biology", texts=[("statistic", MEAN_OK)])[0]
     extraction = {"check": "grim", "mean": "5.20", "n": 10}
     _confirm_same_family(client, clean_id, extraction, MEAN_OK, count=3, prefix="family-clean")
@@ -165,7 +165,7 @@ def test_same_family_accounts_leave_the_item_unconfirmed(client):
         flag_id,
         flag_extraction,
         MEAN_BAD,
-        count=5,
+        count=4,
         label="statistically_impossible",
         prefix="family-flag",
     )

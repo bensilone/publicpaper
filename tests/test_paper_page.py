@@ -168,6 +168,7 @@ def test_paper_page_wraps_sha256_and_collapses_findings(client):
     assert "Flagged quote on the paper page." in html
     assert "Consistent quote on the paper page." in html
     assert "Statistically impossible" in html
+    assert "Flagged for review" in html
     assert "Consistent" in html
     assert "PMC article" in html
     assert "Download PDF" in html

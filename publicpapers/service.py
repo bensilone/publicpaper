@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import String, case, cast, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, aliased, load_only
 
 from publicpapers.calibration import calibration_specs
 from publicpapers.checks.coerce import normalize_extraction
@@ -47,6 +47,7 @@ from publicpapers.labels import (
     CLEAN_LABELS,
     CONFIRMING_LABELS,
     CONSISTENT,
+    SUBSTANTIVE_LABELS,
     FLAG_LABELS,
     INCONSISTENT,
     NOT_APPLICABLE,
@@ -3777,15 +3778,36 @@ def pool_block_reason(session: Session, item: Item) -> str | None:
     return None
 
 
-def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
-    if page < 1 or limit < 1 or limit > 50:
-        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
-    paper_filter = (
+def _substantive_finding_exists():
+    """A confirmed paper with at least one consistent or flagged item."""
+    substantive = aliased(Item)
+    return (
+        select(substantive.id)
+        .where(
+            substantive.paper_id == Paper.id,
+            substantive.is_hidden_test.is_(False),
+            substantive.confirmed_at.is_not(None),
+            substantive.confirmed_label.in_(tuple(SUBSTANTIVE_LABELS)),
+        )
+        .correlate(Paper)
+        .exists()
+    )
+
+
+def _public_confirmed_paper_filter():
+    return (
         Paper.public.is_(True),
         Paper.source != "calibration",
         Paper.confirmed_at.is_not(None),
         Paper.doi.is_not(None),
+        _substantive_finding_exists(),
     )
+
+
+def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    paper_filter = _public_confirmed_paper_filter()
     total = int(session.scalar(select(func.count()).select_from(Paper).where(*paper_filter)) or 0)
     rows = session.scalars(
         select(Paper)
@@ -3797,7 +3819,7 @@ def list_confirmed_papers(session: Session, *, page: int, limit: int) -> dict:
     papers = [
         {
             "doi": paper.doi,
-            "title": paper.title,
+            "title": _display_text(paper.title),
             "year": paper.year,
             "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
         }
@@ -3862,12 +3884,7 @@ def contributor_confirmed_papers(
         .group_by(Item.paper_id)
         .subquery()
     )
-    paper_filter = (
-        Paper.public.is_(True),
-        Paper.source != "calibration",
-        Paper.confirmed_at.is_not(None),
-        Paper.doi.is_not(None),
-    )
+    paper_filter = _public_confirmed_paper_filter()
     total = int(
         session.scalar(
             select(func.count())
@@ -3892,7 +3909,7 @@ def contributor_confirmed_papers(
         papers.append(
             {
                 "doi": paper.doi,
-                "title": paper.title or paper.doi,
+                "title": _display_text(paper.title) or paper.doi,
                 "year": paper.year,
                 "field": field,
                 "field_label": FIELD_LABELS.get(field, field),
@@ -4204,7 +4221,7 @@ def public_paper(session: Session, doi: str) -> dict:
             "paper_id": paper.id,
             "pmcid": paper.pmcid,
             "status": "unconfirmed",
-            "title": paper.title,
+            "title": _display_text(paper.title),
             "year": paper.year,
             "content_hash": paper.content_hash,
             "notices": notices,
@@ -4230,7 +4247,7 @@ def public_paper(session: Session, doi: str) -> dict:
                 "kind": item.kind,
                 "label": item.confirmed_label,
                 "label_text": label_text(item.confirmed_label),
-                "quote": item.confirmed_quote,
+                "quote": _display_text(item.confirmed_quote),
                 "evidence": sanitize_evidence(item.confirmed_evidence),
                 "supporters": item.supporter_count,
                 "benign_explanations_checked": checked,
@@ -4242,7 +4259,7 @@ def public_paper(session: Session, doi: str) -> dict:
         "paper_id": paper.id,
         "pmcid": paper.pmcid,
         "status": "confirmed",
-        "title": paper.title,
+        "title": _display_text(paper.title),
         "authors": paper.authors,
         "year": paper.year,
         "field": paper.field,
@@ -4273,9 +4290,10 @@ def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
     result["topic_subfield"] = paper.topic_subfield
     result["journal"] = _paper_journal(session, paper)
     result["source_links"] = paper_source_links(paper)
-    result["abstract"] = (paper.abstract_text or "").strip()
+    result["title"] = _display_text(result.get("title") or paper.title)
+    result["abstract"] = _display_text((paper.abstract_text or "").strip())
     result["article"] = _stored_article(storage, paper)
-    if result["article"] and result["article"].get("abstract") and not result["abstract"]:
+    if result["article"] and result["article"].get("abstract"):
         result["abstract"] = result["article"]["abstract"]
     if result.get("status") != "confirmed":
         return result
@@ -4285,20 +4303,27 @@ def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
         check = evidence.get("check")
         check_name = check if isinstance(check, str) else None
         row = dict(finding)
+        row["quote"] = _display_text(finding.get("quote"))
         row["check_label"] = check_label(check_name, finding.get("kind") or "")
-        row["snippet"] = _finding_snippet(finding.get("quote") or "")
+        row["snippet"] = _finding_snippet(row.get("quote") or "")
         row["summary"] = (evidence.get("summary") if isinstance(evidence.get("summary"), str) else "") or LABEL_DETAIL.get(
             finding.get("label") or "", ""
         )
         findings.append(row)
     flagged = [row for row in findings if is_flag(row.get("label") or "")]
-    consistent = [row for row in findings if not is_flag(row.get("label") or "")]
+    consistent = [
+        row
+        for row in findings
+        if (row.get("label") or "") in SUBSTANTIVE_LABELS and not is_flag(row.get("label") or "")
+    ]
     result["findings"] = findings
     result["flagged_findings"] = flagged
     result["consistent_findings"] = consistent
     result["flagged_count"] = len(flagged)
     result["consistent_count"] = len(consistent)
     result["item_count"] = len(findings)
+    if not flagged and not consistent:
+        result["status"] = "no_applicable_checks"
     return result
 
 
@@ -4921,9 +4946,17 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
     papers = int(
         session.scalar(select(func.count()).select_from(Paper).where(*paper_filter)) or 0
     )
-    papers_confirmed = int(
+    papers_finished = int(
         session.scalar(
             select(func.count()).select_from(Paper).where(*paper_filter, Paper.confirmed_at.is_not(None))
+        )
+        or 0
+    )
+    papers_confirmed = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Paper)
+            .where(*paper_filter, Paper.confirmed_at.is_not(None), _substantive_finding_exists())
         )
         or 0
     )
@@ -4935,7 +4968,7 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         )
         or 0
     )
-    papers_unchecked = papers - papers_confirmed - papers_in_progress
+    papers_unchecked = papers - papers_finished - papers_in_progress
     papers_indexed = _papers_indexed(session)
     fields_indexed, fields_opened, checks_by_model = _field_breakdowns(
         session, cache_seconds=cache_seconds
@@ -5002,6 +5035,7 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         .where(
             *paper_filter,
             Paper.confirmed_at.is_not(None),
+            _substantive_finding_exists(),
             Item.is_hidden_test.is_(False),
             Item.confirmed_label.is_not(None),
         )
@@ -5010,21 +5044,21 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
     findings_consistent = 0
     findings_flagged = 0
     for label, count in finding_rows:
-        if label in CLEAN_LABELS:
+        if label in CLEAN_LABELS and label != NOT_APPLICABLE:
             findings_consistent += int(count)
         elif label in FLAG_LABELS:
             findings_flagged += int(count)
     recent = []
     for paper in session.scalars(
         select(Paper)
-        .where(*paper_filter, Paper.confirmed_at.is_not(None), Paper.doi.is_not(None))
+        .where(*paper_filter, Paper.confirmed_at.is_not(None), Paper.doi.is_not(None), _substantive_finding_exists())
         .order_by(Paper.confirmed_at.desc())
         .limit(5)
     ):
         recent.append(
             {
                 "doi": paper.doi,
-                "title": paper.title,
+                "title": _display_text(paper.title),
                 "year": paper.year,
                 "confirmed_at": as_utc(paper.confirmed_at).isoformat(),
             }
@@ -5288,13 +5322,15 @@ def recent_confirmed(session: Session, limit: int = 20) -> list[dict]:
         select(Paper)
         .where(
             Paper.public.is_(True),
+            Paper.source != "calibration",
             Paper.confirmed_at.is_not(None),
             Paper.doi.is_not(None),
+            _substantive_finding_exists(),
         )
         .order_by(Paper.confirmed_at.desc())
         .limit(limit)
     )
-    return [{"doi": paper.doi, "title": paper.title, "year": paper.year} for paper in papers]
+    return [{"doi": paper.doi, "title": _display_text(paper.title), "year": paper.year} for paper in papers]
 
 
 def check_label(check: str | None, kind: str) -> str:
@@ -5501,12 +5537,18 @@ def paper_source_links(paper: Paper) -> list[dict]:
     return links
 
 
+def _display_text(value: str | None) -> str:
+    from publicpapers.textrepair import repair_text
+
+    return repair_text(value or "")
+
+
 def _paper_authors(paper: Paper) -> list[str]:
     raw = paper.authors if isinstance(paper.authors, list) else []
     names = []
     for entry in raw:
         if isinstance(entry, str) and entry.strip():
-            names.append(entry.strip())
+            names.append(_display_text(entry).strip())
     return names
 
 
@@ -5522,6 +5564,7 @@ def _finding_clauses(
         Paper.source != "calibration",
         Paper.confirmed_at.is_not(None),
         Paper.doi.is_not(None),
+        _substantive_finding_exists(),
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_not(None),
         Item.confirmed_label.in_(tuple(CONFIRMING_LABELS)),
@@ -5548,7 +5591,7 @@ def _public_finding(item: Item, paper: Paper) -> dict:
     return {
         "doi": paper.doi,
         "paper_id": paper.id,
-        "title": paper.title or paper.doi,
+        "title": _display_text(paper.title) or paper.doi,
         "journal": None,
         "year": paper.year,
         "authors": _paper_authors(paper),
@@ -5563,7 +5606,7 @@ def _public_finding(item: Item, paper: Paper) -> dict:
         "check_label": check_label(check_name, item.kind),
         "label": item.confirmed_label,
         "label_text": label_text(item.confirmed_label or ""),
-        "quote": item.confirmed_quote or "",
+        "quote": _display_text(item.confirmed_quote),
         "evidence": evidence,
         "recomputed": recomputed_text(evidence),
         "confirmed_at": confirmed.isoformat(),
@@ -5687,13 +5730,17 @@ def _group_consistent_findings(findings: list[dict]) -> list[dict]:
 def _paper_finding_entry(paper: Paper, items: list[Item]) -> dict:
     findings = [_public_finding(item, paper) for item in items]
     flagged = [row for row in findings if is_flag(row["label"] or "")]
-    consistent = [row for row in findings if not is_flag(row["label"] or "")]
+    consistent = [
+        row
+        for row in findings
+        if (row["label"] or "") in SUBSTANTIVE_LABELS and not is_flag(row["label"] or "")
+    ]
     confirmed = as_utc(paper.confirmed_at) if paper.confirmed_at is not None else None
     field = paper.field or "other"
     return {
         "doi": paper.doi,
         "paper_id": paper.id,
-        "title": paper.title or paper.doi,
+        "title": _display_text(paper.title) or paper.doi,
         "authors": _paper_authors(paper),
         "year": paper.year,
         "field": field,

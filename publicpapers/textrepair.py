@@ -114,6 +114,68 @@ def repair_cp1252_utf8(text: str) -> str | None:
     return fixed
 
 
+def _mojibake_byte(char: str) -> int | None:
+    """One Latin-1 or cp1252 byte, including the C1 bytes Latin-1 leaves in place."""
+    code = ord(char)
+    if code <= 0xFF:
+        return code
+    try:
+        raw = char.encode("cp1252")
+    except UnicodeEncodeError:
+        return None
+    if len(raw) == 1:
+        return raw[0]
+    return None
+
+
+def _utf8_sequence_length(lead: int) -> int:
+    if 0xC2 <= lead <= 0xDF:
+        return 2
+    if 0xE0 <= lead <= 0xEF:
+        return 3
+    if 0xF0 <= lead <= 0xF4:
+        return 4
+    return 0
+
+
+def repair_utf8_mojibake_runs(text: str) -> str:
+    """Repair UTF-8 sequences that were decoded as Latin-1 or cp1252, one run at a time.
+
+    A whole-string round trip fails when the same paragraph also has a real
+    accented letter such as é. Scanning for a lead byte plus continuation
+    bytes leaves José, Müller, and a bare â in château unchanged.
+    """
+    if not text:
+        return text
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        lead = _mojibake_byte(text[index])
+        size = _utf8_sequence_length(lead) if lead is not None else 0
+        if size and index + size <= length:
+            raw = bytearray()
+            ok = True
+            for offset in range(size):
+                value = _mojibake_byte(text[index + offset])
+                if value is None or (offset and not 0x80 <= value <= 0xBF):
+                    ok = False
+                    break
+                raw.append(value)
+            if ok:
+                try:
+                    decoded = bytes(raw).decode("utf-8")
+                except UnicodeDecodeError:
+                    decoded = ""
+                if decoded and decoded != text[index : index + size]:
+                    out.append(decoded)
+                    index += size
+                    continue
+        out.append(text[index])
+        index += 1
+    return "".join(out)
+
+
 # One cp1252 byte, so a subscript elsewhere in the string can still round-trip.
 # repair_text puts an en dash back in its place.
 _DASH_MARK = "\x1e"
@@ -141,6 +203,7 @@ def repair_text(text: str) -> str:
     """Repair mojibake. A second call returns the same string."""
     prepared = _prepare_truncated_dash(text)
     current = repair_cp1252_utf8(prepared) or repair_latin1_utf8(prepared) or prepared
+    current = repair_utf8_mojibake_runs(current)
     current = current.replace(_DASH_MARK, "–")
     try:
         import ftfy
@@ -193,7 +256,7 @@ def prepare_xml_bytes(payload: bytes) -> bytes:
     """
     if not payload:
         return payload
-    match = _ENCODING.search(payload[:400])
+    match = _ENCODING.search(payload[:2000])
     if match is None:
         return payload
     declared = match.group(2).decode("ascii", "ignore").lower().replace("_", "-")

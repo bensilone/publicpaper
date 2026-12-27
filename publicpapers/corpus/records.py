@@ -10,7 +10,9 @@ ABSTRACT_CAP = 3000
 
 def cap_abstract(text: str | None) -> str | None:
     """Plain abstract text, capped so a corpus row cannot store a full paper."""
-    cleaned = " ".join((text or "").split())
+    from publicpapers.textrepair import repair_text
+
+    cleaned = " ".join(repair_text(text or "").split())
     if not cleaned:
         return None
     return cleaned[:ABSTRACT_CAP]

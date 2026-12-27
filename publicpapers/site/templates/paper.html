@@ -43,8 +43,13 @@
     </ul>
   </section>
   {% endif %}
-  {% elif result.status == "confirmed" %}
+  {% elif result.status in ["confirmed", "no_applicable_checks"] %}
+  {% if result.status == "confirmed" %}
   <p class="chip chip-consistent">Confirmed</p>
+  {% else %}
+  <p class="chip chip-na">No applicable checks</p>
+  <p>No applicable checks were found on this study.</p>
+  {% endif %}
   {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
   <p class="paper-meta venue">
     {% if result.journal %}<span>{{ result.journal }}</span>{% endif %}
@@ -84,9 +89,12 @@
   </section>
   {% endif %}
   <nav class="paper-jump" aria-label="On this page">
+    {% if result.status == "confirmed" %}
     <a href="#findings">Findings</a>
+    {% endif %}
     <a href="#full-paper">Full paper</a>
   </nav>
+  {% if result.status == "confirmed" %}
   <section id="findings" class="paper-findings" aria-labelledby="findings-heading">
     <div class="section-head">
       <h2 id="findings-heading">Findings</h2>
@@ -112,9 +120,10 @@
     </section>
     {% endif %}
   </section>
+  {% endif %}
   <section id="full-paper" class="article-body" aria-labelledby="full-paper-heading">
     <h2 id="full-paper-heading">Full paper</h2>
-    {% if result.article and result.article.sections %}
+    {% if result.article and (result.article.sections or result.article.abstract) %}
     {% if result.article.abstract %}
     <section class="article-section">
       <h3>Abstract</h3>

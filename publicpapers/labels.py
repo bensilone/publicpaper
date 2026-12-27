@@ -269,6 +269,9 @@ FLAG_LABELS = frozenset(
 )
 CLEAN_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH, NOT_APPLICABLE})
 CONFIRMING_LABELS = FLAG_LABELS | CLEAN_LABELS
+# Public findings need a check that actually ran. not_applicable only records
+# that nothing on the item could be checked.
+SUBSTANTIVE_LABELS = CONFIRMING_LABELS - {NOT_APPLICABLE}
 
 
 def label_text(label: str) -> str:

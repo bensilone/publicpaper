@@ -159,24 +159,36 @@ def assignment_benign(kind: str, prior_label: str | None) -> dict | None:
 
 def confirmed_disproval(session, item_id: str) -> tuple[list[str], list[str]]:
     """Checked keys and notes from the submissions that formed the public result."""
+    grouped = confirmed_disprovals(session, [item_id])
+    return grouped.get(item_id, ([], []))
+
+
+def confirmed_disprovals(session, item_ids: list[str]) -> dict[str, tuple[list[str], list[str]]]:
+    """Same notes as ``confirmed_disproval``, loaded for many items in one query."""
     from sqlalchemy import select
 
     from publicpapers.models import Submission
 
+    ids = [item_id for item_id in item_ids if item_id]
+    empty = {item_id: ([], []) for item_id in ids}
+    if not ids:
+        return empty
     rows = session.scalars(
         select(Submission).where(
-            Submission.item_id == item_id,
+            Submission.item_id.in_(ids),
             Submission.voided_at.is_(None),
             Submission.in_confirmed_result.is_(True),
         )
     ).all()
-    checked: list[str] = []
-    notes: list[str] = []
+    checked_for: dict[str, list[str]] = {item_id: [] for item_id in ids}
+    notes_for: dict[str, list[str]] = {item_id: [] for item_id in ids}
     for row in rows:
+        checked = checked_for.setdefault(row.item_id, [])
+        notes = notes_for.setdefault(row.item_id, [])
         for key in row.benign_explanations_checked or []:
             if key in BENIGN_KEYS and key not in checked:
                 checked.append(key)
         note = (row.disproval_note or "").strip()
         if note and note not in notes:
             notes.append(note)
-    return checked, notes
+    return {item_id: (checked_for.get(item_id, []), notes_for.get(item_id, [])) for item_id in ids}

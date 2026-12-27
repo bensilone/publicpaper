@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ result.doi }} · Public Paper{% endblock %}
 {% block body %}
-<article class="record">
-  <p class="eyebrow">DOI <span class="mono">{{ result.doi }}</span></p>
+<article class="record paper-detail">
+  <p class="eyebrow">DOI <span class="mono wrap-anywhere">{{ result.doi }}</span></p>
   <h1 class="paper-title">{{ result.title or result.doi }}</h1>
   {% if result.status == "unknown" %}
   <p class="chip chip-open">Not in the corpus</p>
@@ -10,9 +10,29 @@
   {% elif result.status == "unconfirmed" %}
   <p class="chip chip-progress">No confirmed findings</p>
   <p>This paper is in the corpus. It has no confirmed findings.</p>
-  {% if result.year %}<p class="muted">{{ result.year }}</p>{% endif %}
-  <p class="muted">Snapshot <span class="mono">{{ result.content_hash }}</span></p>
+  {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
+  <p class="paper-meta venue">
+    {% if result.journal %}<span>{{ result.journal }}</span>{% endif %}
+    {% if result.journal and result.year %}<span aria-hidden="true">·</span>{% endif %}
+    {% if result.year %}<span>{{ result.year }}</span>{% endif %}
+  </p>
+  {% if result.source_links %}
+  <p class="study-links">
+    {% if result.paper_id %}
+    <a href="/papers/{{ result.paper_id }}/citations">Citation web</a>
+    {% else %}
+    <a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>
+    {% endif %}
+    {% for link in result.source_links %}
+    <a href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
+    {% endfor %}
+  </p>
+  {% else %}
   <p>{% if result.paper_id %}<a href="/papers/{{ result.paper_id }}/citations">Citation web</a>{% else %}<a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>{% endif %}</p>
+  {% endif %}
+  {% if result.content_hash %}
+  <p class="muted snapshot-line">Snapshot <span class="mono snapshot-hash">{{ result.content_hash }}</span></p>
+  {% endif %}
   {% if result.notices %}
   <section class="notices">
     <h2>Publisher notices</h2>
@@ -26,8 +46,33 @@
   {% elif result.status == "confirmed" %}
   <p class="chip chip-consistent">Confirmed</p>
   {% if result.authors %}<p class="authors">{{ result.authors | join(", ") }}</p>{% endif %}
-  <p class="muted">{{ result.year }} · <span class="chip field-tag field-{{ result.field }}">{{ result.field }}</span> · snapshot <span class="mono">{{ result.content_hash }}</span></p>
-  <p><a href="https://doi.org/{{ result.doi }}">doi.org</a>{% if result.paper_id %} · <a href="/papers/{{ result.paper_id }}/citations">Citation web</a>{% else %} · <a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>{% endif %}</p>
+  <p class="paper-meta venue">
+    {% if result.journal %}<span>{{ result.journal }}</span>{% endif %}
+    {% if result.journal and result.year %}<span aria-hidden="true">·</span>{% endif %}
+    {% if result.year %}<span>{{ result.year }}</span>{% endif %}
+    {% if result.year or result.journal %}{% if result.field_label %}<span aria-hidden="true">·</span>{% endif %}{% endif %}
+    {% if result.field_label %}<span class="chip field-tag field-{{ result.field }}">{{ result.field_label }}</span>{% elif result.field %}<span class="chip field-tag field-{{ result.field }}">{{ result.field }}</span>{% endif %}
+    {% if result.topic_subfield %}
+    <span aria-hidden="true">·</span>
+    <span>{{ result.topic_subfield }}</span>
+    {% elif result.topic_field %}
+    <span aria-hidden="true">·</span>
+    <span>{{ result.topic_field }}</span>
+    {% endif %}
+  </p>
+  <p class="study-links">
+    {% if result.paper_id %}
+    <a href="/papers/{{ result.paper_id }}/citations">Citation web</a>
+    {% else %}
+    <a href="/citations?doi={{ result.doi | urlencode }}">Citation web</a>
+    {% endif %}
+    {% for link in result.source_links %}
+    <a href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
+    {% endfor %}
+  </p>
+  {% if result.content_hash %}
+  <p class="muted snapshot-line">Snapshot <span class="mono snapshot-hash">{{ result.content_hash }}</span></p>
+  {% endif %}
   {% if result.notices %}
   <section class="notices">
     <h2>Publisher notices</h2>
@@ -38,48 +83,57 @@
     </ul>
   </section>
   {% endif %}
-  {% for finding in result.findings %}
-  <section class="finding">
-    {% if finding.label == "not_applicable" %}
-    <p class="chip chip-na">{{ finding.label_text }}</p>
-    {% elif is_flag(finding.label) %}
-    <p class="chip chip-flagged">Flagged for review</p>
-    {% if finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
-    <p class="chip-note">Inconsistent with printed values</p>
-    {% endif %}
-    {% elif finding.label == "no_match" %}
-    <p class="chip chip-consistent">No seeded generator match</p>
-    {% else %}
-    <p class="chip chip-consistent">Consistent</p>
-    {% endif %}
-    <h2>{{ finding.label_text }}</h2>
-    <p>{{ (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
-    <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
-    {% if finding.benign_explanations_checked or finding.disproval_notes %}
-    <p class="muted">Checked before reporting a mismatch:</p>
-    {% if finding.benign_explanations_checked %}
-    <ul>
-      {% for key in finding.benign_explanations_checked %}
-      <li>{{ benign_text(key) }}</li>
+  <nav class="paper-jump" aria-label="On this page">
+    <a href="#findings">Findings</a>
+    <a href="#full-paper">Full paper</a>
+  </nav>
+  <section id="findings" class="paper-findings" aria-labelledby="findings-heading">
+    <div class="section-head">
+      <h2 id="findings-heading">Findings</h2>
+      <p class="muted finding-counts">
+        {{ result.flagged_count or 0 }} flagged · {{ result.consistent_count or 0 }} consistent
+      </p>
+    </div>
+    <p class="muted">Open a finding to read the quote, the check, and the recorded evidence.</p>
+    {% if result.flagged_findings %}
+    <section class="finding-group finding-group-flagged" aria-label="Flagged items">
+      <h3>Flagged items</h3>
+      {% for finding in result.flagged_findings %}
+      {% include "paper_finding.html" %}
       {% endfor %}
-    </ul>
+    </section>
     {% endif %}
-    {% for note in finding.disproval_notes %}
-    <p>{{ note }}</p>
-    {% endfor %}
-    {% endif %}
-    {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
-    {% if finding.evidence.permalink %}
-    <p><a href="{{ finding.evidence.permalink }}">Pinned file and lines</a></p>
-    {% endif %}
-    <dl>
-      {% for name, value in evidence_rows(finding.evidence) %}
-      <dt>{{ name }}</dt>
-      <dd>{{ value }}</dd>
+    {% if result.consistent_findings %}
+    <section class="finding-group" aria-label="Consistent items">
+      <h3>Consistent items</h3>
+      {% for finding in result.consistent_findings %}
+      {% include "paper_finding.html" %}
       {% endfor %}
-    </dl>
+    </section>
+    {% endif %}
   </section>
-  {% endfor %}
+  <section id="full-paper" class="article-body" aria-labelledby="full-paper-heading">
+    <h2 id="full-paper-heading">Full paper</h2>
+    {% if result.article and result.article.sections %}
+    {% if result.article.abstract %}
+    <section class="article-section">
+      <h3>Abstract</h3>
+      <p>{{ result.article.abstract }}</p>
+    </section>
+    {% endif %}
+    {% for section in result.article.sections %}
+    {% include "article_section.html" %}
+    {% endfor %}
+    {% elif result.abstract %}
+    <section class="article-section">
+      <h3>Abstract</h3>
+      <p>{{ result.abstract }}</p>
+    </section>
+    <p class="muted">The stored snapshot does not include the full text. Use the original-paper links above to read or download it.</p>
+    {% else %}
+    <p class="muted">The full text is not stored on this page. Use the original-paper links above to read or download it.</p>
+    {% endif %}
+  </section>
   {% endif %}
 </article>
 {% endblock %}

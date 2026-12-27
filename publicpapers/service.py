@@ -4209,18 +4209,22 @@ def public_paper(session: Session, doi: str) -> dict:
             "content_hash": paper.content_hash,
             "notices": notices,
         }
-    items = session.scalars(
-        select(Item)
-        .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
-        .order_by(Item.position)
+    items = list(
+        session.scalars(
+            select(Item)
+            .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
+            .order_by(Item.position)
+        )
     )
+    from publicpapers.benign import confirmed_disprovals
+
+    confirmed_ids = [item.id for item in items if item.confirmed_label]
+    notes_for = confirmed_disprovals(session, confirmed_ids)
     findings = []
     for item in items:
         if not item.confirmed_label:
             continue
-        from publicpapers.benign import confirmed_disproval
-
-        checked, notes = confirmed_disproval(session, item.id)
+        checked, notes = notes_for.get(item.id, ([], []))
         findings.append(
             {
                 "kind": item.kind,
@@ -4247,6 +4251,84 @@ def public_paper(session: Session, doi: str) -> dict:
         "notices": notices,
         "findings": findings,
     }
+
+
+def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
+    """Public paper JSON plus the fields the HTML paper page needs.
+
+    Full text comes from the snapshot stored at intake. Restricted licenses
+    keep only the abstract, so this never fetches a publisher or PMC URL.
+    """
+    result = public_paper(session, doi)
+    if result.get("status") == "unknown":
+        return result
+    paper = session.scalar(select(Paper).where(Paper.id == result.get("paper_id"), Paper.public.is_(True)))
+    if paper is None:
+        return result
+    field = paper.field or "other"
+    result["authors"] = _paper_authors(paper)
+    result["field"] = field
+    result["field_label"] = FIELD_LABELS.get(field, field)
+    result["topic_field"] = paper.topic_field
+    result["topic_subfield"] = paper.topic_subfield
+    result["journal"] = _paper_journal(session, paper)
+    result["source_links"] = paper_source_links(paper)
+    result["abstract"] = (paper.abstract_text or "").strip()
+    result["article"] = _stored_article(storage, paper)
+    if result["article"] and result["article"].get("abstract") and not result["abstract"]:
+        result["abstract"] = result["article"]["abstract"]
+    if result.get("status") != "confirmed":
+        return result
+    findings = []
+    for finding in result.get("findings") or []:
+        evidence = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
+        check = evidence.get("check")
+        check_name = check if isinstance(check, str) else None
+        row = dict(finding)
+        row["check_label"] = check_label(check_name, finding.get("kind") or "")
+        row["snippet"] = _finding_snippet(finding.get("quote") or "")
+        row["summary"] = (evidence.get("summary") if isinstance(evidence.get("summary"), str) else "") or LABEL_DETAIL.get(
+            finding.get("label") or "", ""
+        )
+        findings.append(row)
+    flagged = [row for row in findings if is_flag(row.get("label") or "")]
+    consistent = [row for row in findings if not is_flag(row.get("label") or "")]
+    result["findings"] = findings
+    result["flagged_findings"] = flagged
+    result["consistent_findings"] = consistent
+    result["flagged_count"] = len(flagged)
+    result["consistent_count"] = len(consistent)
+    result["item_count"] = len(findings)
+    return result
+
+
+def _paper_journal(session: Session, paper: Paper) -> str | None:
+    clauses = [CorpusPaper.paper_id == paper.id]
+    if paper.doi:
+        clauses.append(CorpusPaper.doi == paper.doi)
+    if paper.pmcid:
+        clauses.append(CorpusPaper.pmcid == paper.pmcid)
+    journal = session.scalar(select(CorpusPaper.journal).where(or_(*clauses)).limit(1))
+    cleaned = (journal or "").strip()
+    return cleaned or None
+
+
+def _stored_article(storage: Storage | None, paper: Paper) -> dict | None:
+    from publicpapers.article import readable_article
+    from publicpapers.context import snapshot_bytes
+
+    raw = snapshot_bytes(storage, paper)
+    if not raw:
+        return None
+    return readable_article(raw)
+
+
+def _finding_snippet(text: str, limit: int = 140) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    clipped = cleaned[: limit - 1].rsplit(" ", 1)[0].rstrip()
+    return (clipped or cleaned[: limit - 1]) + "…"
 
 
 def _public_paper_filter():

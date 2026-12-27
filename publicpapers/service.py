@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import case, delete, func, or_, select, text
+from sqlalchemy import String, case, cast, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
@@ -28,7 +28,7 @@ from publicpapers.calibration import calibration_specs
 from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
 from publicpapers.checks.runner import infer_check, run_check
-from publicpapers.assignment_filters import paper_filter_clauses, row_matches_filter
+from publicpapers.assignment_filters import AssignmentFilter, paper_filter_clauses, row_matches_filter
 from publicpapers.config import Settings
 from publicpapers.fields import ANY, FIELD_LABELS, FIELDS
 from publicpapers.fingerprint import canonical_reference_citation, fingerprint
@@ -51,6 +51,7 @@ from publicpapers.labels import (
     INCONSISTENT,
     NOT_APPLICABLE,
     LABEL_DETAIL,
+    is_flag,
     label_list_for_kind,
     label_text,
     labels_for_kind,
@@ -73,6 +74,7 @@ from publicpapers.resolver import WorkResolver
 from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
 from publicpapers.suggestions import METADATA_CHECK_KIND, suggester_blocked_item_ids, voted_check_item_ids
 from publicpapers.storage import Storage
+from publicpapers.topics import SUBCATEGORIES, resolve_topic_name
 
 logger = logging.getLogger("publicpapers")
 # Exact text returned by GET. Restore and reevaluate leave this void in place.
@@ -133,6 +135,12 @@ FINDING_KINDS = (
 _FINDING_KIND_LABELS = dict(FINDING_KINDS)
 _FINDING_KIND_VALUES = frozenset(_FINDING_KIND_LABELS)
 _LEADERBOARD_WINDOWS = {"30d": 30, "7d": 7}
+FINDINGS_ITEM_PAGE_SIZE = 20
+FINDINGS_PAPER_PAGE_SIZE = 10
+_FINDINGS_AUTHOR_LIMIT = 120
+_FINDINGS_CATEGORY_LIMIT = 80
+# Collapse the consistent-item list once a paper has more than a handful.
+_FINDINGS_COLLAPSE_AFTER = 4
 
 _DEV_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}$")
 _PUBLIC_EVIDENCE = {
@@ -5340,7 +5348,92 @@ def _reason_line(name: str, evidence: dict) -> str:
     return f"Recomputed {name} from the printed values."
 
 
-def _finding_clauses(status: str | None, kind: str | None) -> list:
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _clean_findings_text(value: str | None, limit: int) -> str | None:
+    text_value = " ".join((value or "").split())
+    if not text_value:
+        return None
+    return text_value[:limit]
+
+
+def finding_author_clause(author: str | None):
+    """Case-insensitive author substring. Cast keeps SQLite JSON and Postgres JSONB aligned."""
+    needle = _clean_findings_text(author, _FINDINGS_AUTHOR_LIMIT)
+    if needle is None:
+        return None
+    pattern = f"%{_like_escape(needle)}%"
+    return cast(Paper.authors, String).ilike(pattern, escape="\\")
+
+
+def finding_category_clauses(category: str | None) -> list:
+    """Broad field, assignment sub-category, or a stored topic name."""
+    raw = _clean_findings_text(category, _FINDINGS_CATEGORY_LIMIT)
+    if raw is None:
+        return []
+    try:
+        topic = resolve_topic_name(raw)
+    except ValueError:
+        topic = None
+    if topic:
+        return paper_filter_clauses(Paper, AssignmentFilter(topic=topic))
+    pattern = f"%{_like_escape(raw)}%"
+    return [
+        or_(
+            Paper.field.ilike(pattern, escape="\\"),
+            Paper.topic_field.ilike(pattern, escape="\\"),
+            Paper.topic_subfield.ilike(pattern, escape="\\"),
+        )
+    ]
+
+
+def findings_category_choices() -> list[tuple[str, str]]:
+    """Dropdown values for the findings category filter."""
+    choices = [(field, FIELD_LABELS[field]) for field in FIELDS]
+    for key, spec in SUBCATEGORIES.items():
+        choices.append((key, str(spec["label"])))
+    return choices
+
+
+def paper_source_links(paper: Paper) -> list[dict]:
+    """Direct reading and download links for the original paper."""
+    links: list[dict] = []
+    pmc_url = _pmc_article_url(paper.pmcid)
+    if pmc_url:
+        links.append({"label": "PMC article", "url": pmc_url, "kind": "pmc"})
+        links.append({"label": "Download PDF", "url": pmc_url.rstrip("/") + "/pdf/", "kind": "pdf"})
+    if paper.doi:
+        links.append({"label": "DOI", "url": f"https://doi.org/{paper.doi}", "kind": "doi"})
+    openalex = (paper.openalex_id or "").strip()
+    if openalex:
+        if openalex.startswith("https://"):
+            href = openalex
+        elif openalex.startswith("W"):
+            href = f"https://openalex.org/{openalex}"
+        else:
+            href = ""
+        if href:
+            links.append({"label": "OpenAlex", "url": href, "kind": "openalex"})
+    return links
+
+
+def _paper_authors(paper: Paper) -> list[str]:
+    raw = paper.authors if isinstance(paper.authors, list) else []
+    names = []
+    for entry in raw:
+        if isinstance(entry, str) and entry.strip():
+            names.append(entry.strip())
+    return names
+
+
+def _finding_clauses(
+    status: str | None,
+    kind: str | None,
+    author: str | None = None,
+    category: str | None = None,
+) -> list:
     """Same bar as a paper page: the paper is public and every item cleared."""
     clauses = [
         Paper.public.is_(True),
@@ -5357,6 +5450,10 @@ def _finding_clauses(status: str | None, kind: str | None) -> list:
         clauses.append(Item.confirmed_label.in_(tuple(FLAG_LABELS)))
     if kind:
         clauses.append(Item.confirmed_evidence["check"].as_string() == kind)
+    author_clause = finding_author_clause(author)
+    if author_clause is not None:
+        clauses.append(author_clause)
+    clauses.extend(finding_category_clauses(category))
     return clauses
 
 
@@ -5365,12 +5462,20 @@ def _public_finding(item: Item, paper: Paper) -> dict:
     check = evidence.get("check")
     check_name = check if isinstance(check, str) else None
     confirmed = as_utc(item.confirmed_at)
+    field = paper.field or "other"
     return {
         "doi": paper.doi,
         "paper_id": paper.id,
         "title": paper.title or paper.doi,
         "journal": None,
         "year": paper.year,
+        "authors": _paper_authors(paper),
+        "field": field,
+        "field_label": FIELD_LABELS.get(field, field),
+        "topic_field": paper.topic_field,
+        "topic_subfield": paper.topic_subfield,
+        "pmcid": paper.pmcid,
+        "source_links": paper_source_links(paper),
         "kind": item.kind,
         "check": check_name or item.kind,
         "check_label": check_label(check_name, item.kind),
@@ -5391,6 +5496,8 @@ def recent_findings(
     page: int = 1,
     status: str | None = None,
     kind: str | None = None,
+    author: str | None = None,
+    category: str | None = None,
     cache_seconds: int = 0,
 ) -> dict:
     """Confirmed findings only, newest first.
@@ -5401,14 +5508,32 @@ def recent_findings(
     global _findings_cached_at, _findings_cached
     status = status or None
     kind = kind or None
-    cacheable = cache_seconds > 0 and page == 1 and status is None and kind is None and limit == 10
+    author = _clean_findings_text(author, _FINDINGS_AUTHOR_LIMIT)
+    category = _clean_findings_text(category, _FINDINGS_CATEGORY_LIMIT)
+    cacheable = (
+        cache_seconds > 0
+        and page == 1
+        and status is None
+        and kind is None
+        and author is None
+        and category is None
+        and limit == 10
+    )
     if cacheable:
         with _findings_lock:
             if _findings_cached is not None and _findings_cached_at is not None:
                 age = (utcnow() - _findings_cached_at).total_seconds()
                 if age < cache_seconds:
                     return copy.deepcopy(_findings_cached)
-    payload = _recent_findings(session, limit=limit, page=page, status=status, kind=kind)
+    payload = _recent_findings(
+        session,
+        limit=limit,
+        page=page,
+        status=status,
+        kind=kind,
+        author=author,
+        category=category,
+    )
     if cacheable:
         with _findings_lock:
             _findings_cached = copy.deepcopy(payload)
@@ -5423,6 +5548,8 @@ def _recent_findings(
     page: int,
     status: str | None,
     kind: str | None,
+    author: str | None = None,
+    category: str | None = None,
 ) -> dict:
     if page < 1 or limit < 1 or limit > 50:
         raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
@@ -5431,7 +5558,7 @@ def _recent_findings(
     if kind is not None and kind not in _FINDING_KIND_VALUES:
         names = ", ".join(name for name, _label in FINDING_KINDS)
         raise ApiError(422, "bad_filter", f"kind is {names}.")
-    clauses = _finding_clauses(status, kind)
+    clauses = _finding_clauses(status, kind, author, category)
     total = int(
         session.scalar(
             select(func.count())
@@ -5455,7 +5582,125 @@ def _recent_findings(
         "total": total,
         "status": status or "",
         "kind": kind or "",
+        "author": author or "",
+        "category": category or "",
         "findings": [_public_finding(item, paper) for item, paper in rows],
+    }
+
+
+def _group_consistent_findings(findings: list[dict]) -> list[dict]:
+    groups: list[dict] = []
+    index: dict[str, dict] = {}
+    for finding in findings:
+        key = finding.get("check_label") or finding.get("check") or "Check"
+        group = index.get(key)
+        if group is None:
+            group = {"check_label": key, "findings": []}
+            index[key] = group
+            groups.append(group)
+        group["findings"].append(finding)
+    return groups
+
+
+def _paper_finding_entry(paper: Paper, items: list[Item]) -> dict:
+    findings = [_public_finding(item, paper) for item in items]
+    flagged = [row for row in findings if is_flag(row["label"] or "")]
+    consistent = [row for row in findings if not is_flag(row["label"] or "")]
+    confirmed = as_utc(paper.confirmed_at) if paper.confirmed_at is not None else None
+    field = paper.field or "other"
+    return {
+        "doi": paper.doi,
+        "paper_id": paper.id,
+        "title": paper.title or paper.doi,
+        "authors": _paper_authors(paper),
+        "year": paper.year,
+        "field": field,
+        "field_label": FIELD_LABELS.get(field, field),
+        "topic_field": paper.topic_field,
+        "topic_subfield": paper.topic_subfield,
+        "pmcid": paper.pmcid,
+        "source_links": paper_source_links(paper),
+        "confirmed_at": confirmed.isoformat() if confirmed is not None else "",
+        "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0") if confirmed is not None else "",
+        "item_count": len(findings),
+        "flagged_count": len(flagged),
+        "consistent_count": len(consistent),
+        "flagged": flagged,
+        "consistent": consistent,
+        "consistent_groups": _group_consistent_findings(consistent),
+        "collapse_consistent": len(consistent) > _FINDINGS_COLLAPSE_AFTER,
+    }
+
+
+def recent_finding_papers(
+    session: Session,
+    *,
+    limit: int = FINDINGS_PAPER_PAGE_SIZE,
+    page: int = 1,
+    status: str | None = None,
+    kind: str | None = None,
+    author: str | None = None,
+    category: str | None = None,
+) -> dict:
+    """Confirmed studies, newest paper first, with the matching items on each paper.
+
+    Papers are paged first. Items for that page load in one query so a paper
+    with hundreds of items does not become one query per row.
+    """
+    if page < 1 or limit < 1 or limit > 50:
+        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    if status is not None and status not in {"consistent", "flagged"}:
+        raise ApiError(422, "bad_filter", "status is consistent or flagged.")
+    if kind is not None and kind not in _FINDING_KIND_VALUES:
+        names = ", ".join(name for name, _label in FINDING_KINDS)
+        raise ApiError(422, "bad_filter", f"kind is {names}.")
+    author = _clean_findings_text(author, _FINDINGS_AUTHOR_LIMIT)
+    category = _clean_findings_text(category, _FINDINGS_CATEGORY_LIMIT)
+    clauses = _finding_clauses(status, kind, author, category)
+    matched = (
+        select(Paper.id.label("paper_id"), Paper.confirmed_at.label("confirmed_at"))
+        .join(Item, Item.paper_id == Paper.id)
+        .where(*clauses)
+        .distinct()
+        .subquery()
+    )
+    total = int(session.scalar(select(func.count()).select_from(matched)) or 0)
+    paper_ids = list(
+        session.scalars(
+            select(matched.c.paper_id)
+            .order_by(matched.c.confirmed_at.desc(), matched.c.paper_id)
+            .offset((page - 1) * limit)
+            .limit(limit)
+        ).all()
+    )
+    papers_by_id: dict[str, Paper] = {}
+    items_by_paper: dict[str, list[Item]] = {paper_id: [] for paper_id in paper_ids}
+    if paper_ids:
+        for paper in session.scalars(select(Paper).where(Paper.id.in_(paper_ids))).all():
+            papers_by_id[paper.id] = paper
+        item_rows = session.scalars(
+            select(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(Item.paper_id.in_(paper_ids), *clauses)
+            .order_by(Item.position, Item.id)
+        ).all()
+        for item in item_rows:
+            items_by_paper.setdefault(item.paper_id, []).append(item)
+    papers = []
+    for paper_id in paper_ids:
+        paper = papers_by_id.get(paper_id)
+        if paper is None:
+            continue
+        papers.append(_paper_finding_entry(paper, items_by_paper.get(paper_id, [])))
+    return {
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "status": status or "",
+        "kind": kind or "",
+        "author": author or "",
+        "category": category or "",
+        "papers": papers,
     }
 
 

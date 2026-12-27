@@ -696,6 +696,17 @@ select { min-width: 11rem; }
 
 .search input { flex: 1 1 20rem; font-size: 1.15rem; min-height: 3.2rem; }
 
+.findings-intro h1 { max-width: none; }
+
+.findings-filters { margin-top: 0.4rem; }
+
+.findings-filters input[type="search"] {
+  flex: 1 1 12rem;
+  min-width: min(12rem, 100%);
+  font-size: 1rem;
+  min-height: 2.6rem;
+}
+
 .paper-list { display: grid; gap: 0.8rem; }
 
 .paper-card a {
@@ -706,6 +717,63 @@ select { min-width: 11rem; }
 }
 
 .paper-card a:hover { color: var(--accent); }
+
+.paper-card .paper-meta a,
+.paper-card .study-links a,
+.finding-item a {
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.finding-paper .authors,
+.finding-card .authors {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+}
+
+.finding-breakout { margin-top: 0.95rem; }
+
+.finding-group { margin-top: 0.85rem; }
+
+.finding-group h2,
+.finding-group h3 {
+  margin: 0 0 0.45rem;
+  font-size: 1.02rem;
+}
+
+.finding-group-flagged {
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--flagged);
+  border-radius: var(--radius);
+  background: var(--flagged-bg);
+}
+
+.finding-item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.finding-item {
+  padding: 0.65rem 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.finding-item:first-child { border-top: 0; padding-top: 0; }
+
+.finding-item blockquote { margin: 0.4rem 0; }
+
+.finding-consistent { margin-top: 0.35rem; }
+
+.finding-consistent summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.finding-consistent h3 { margin-top: 0.8rem; }
 
 .paper-meta { display: flex; gap: 0.6rem; align-items: center; margin: 0.45rem 0 0; }
 
@@ -1337,6 +1405,12 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   h1 { max-width: none; }
   .submission-card .paper-meta { flex-wrap: wrap; }
   .submission-summary { grid-template-columns: 1fr; }
+  .findings-filters label,
+  .findings-filters input,
+  .findings-filters select,
+  .findings-filters button { width: 100%; }
+  .finding-paper .paper-meta,
+  .finding-card .paper-meta { flex-wrap: wrap; }
 }
 
 .prose { max-width: 42rem; }

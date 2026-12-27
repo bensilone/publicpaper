@@ -7,7 +7,7 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Request
@@ -56,6 +56,9 @@ from publicpapers.service import (
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
+    FINDINGS_ITEM_PAGE_SIZE,
+    FINDINGS_PAPER_PAGE_SIZE,
+    findings_category_choices,
     OWN_SUBMISSION_KINDS,
     OWN_SUBMISSION_VERDICT_OPTIONS,
     own_submission_share_text,
@@ -68,6 +71,7 @@ from publicpapers.service import (
     pie_wedges,
     public_stats,
     recent_confirmed,
+    recent_finding_papers,
     recent_findings,
     release_lease,
     amend_own_submission_label,
@@ -78,6 +82,7 @@ from publicpapers.service import (
     upsert_github_contributor,
 )
 from publicpapers.storage import build_storage
+from publicpapers.topics import resolve_topic_name
 
 _SITE = Path(__file__).resolve().parent / "site"
 
@@ -631,37 +636,104 @@ def create_app(settings: Settings) -> FastAPI:
             cache_seconds=settings.stats_cache_seconds if cached else 0,
         )
 
+    def _findings_href(
+        *,
+        view: str,
+        status: str = "",
+        kind: str = "",
+        author: str = "",
+        category: str = "",
+        page: int | None = None,
+    ) -> str:
+        params: list[tuple[str, str]] = [("view", view)]
+        if status:
+            params.append(("status", status))
+        if kind:
+            params.append(("kind", kind))
+        if author:
+            params.append(("author", author))
+        if category:
+            params.append(("category", category))
+        if page is not None and page > 1:
+            params.append(("page", str(page)))
+        return "/findings?" + urlencode(params)
+
     @app.get("/findings", response_class=HTMLResponse)
     def findings_page(
         request: Request,
         page: int = 1,
         status: str = "",
         kind: str = "",
+        author: str = "",
+        category: str = "",
+        view: str = "",
         session: Session = Depends(db_session),
     ):
         status = status if status in {"consistent", "flagged"} else ""
         kind = kind if kind in {value for value, _label in FINDING_KINDS} else ""
+        view = "items" if view == "items" else "papers"
+        author = " ".join(author.split())[:120]
+        category = " ".join(category.split())[:80]
+        if category:
+            try:
+                category = resolve_topic_name(category) or ""
+            except ValueError:
+                pass
         if page < 1:
             page = 1
-        payload = recent_findings(
-            session,
-            limit=20,
-            page=page,
-            status=status or None,
-            kind=kind or None,
-        )
+        if view == "items":
+            payload = recent_findings(
+                session,
+                limit=FINDINGS_ITEM_PAGE_SIZE,
+                page=page,
+                status=status or None,
+                kind=kind or None,
+                author=author or None,
+                category=category or None,
+            )
+            papers = []
+            findings = payload["findings"]
+        else:
+            payload = recent_finding_papers(
+                session,
+                limit=FINDINGS_PAPER_PAGE_SIZE,
+                page=page,
+                status=status or None,
+                kind=kind or None,
+                author=author or None,
+                category=category or None,
+            )
+            papers = payload["papers"]
+            findings = []
+        page_count = max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"])
+        href_args = {
+            "status": status,
+            "kind": kind,
+            "author": author,
+            "category": category,
+        }
         return templates.TemplateResponse(
             request,
             "findings.html",
             {
-                "findings": payload["findings"],
+                "view": view,
+                "papers": papers,
+                "findings": findings,
                 "page": payload["page"],
                 "limit": payload["limit"],
                 "total": payload["total"],
                 "status": status,
                 "kind": kind,
+                "author": author,
+                "category": category,
                 "kinds": FINDING_KINDS,
-                "page_count": max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"]),
+                "categories": findings_category_choices(),
+                "page_count": page_count,
+                "papers_href": _findings_href(view="papers", **href_args),
+                "items_href": _findings_href(view="items", **href_args),
+                "prev_href": _findings_href(view=view, page=page - 1, **href_args) if page > 1 else "",
+                "next_href": _findings_href(view=view, page=page + 1, **href_args) if page < page_count else "",
+                "filtered": bool(status or kind or author or category),
             },
         )
 

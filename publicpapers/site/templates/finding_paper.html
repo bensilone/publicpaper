@@ -1,0 +1,81 @@
+<article class="paper-card finding-paper">
+  <a class="paper-title-link" href="/lookup?doi={{ paper.doi | urlencode }}">{{ paper.title }}</a>
+  {% if paper.authors %}
+  <p class="authors">{{ paper.authors | join(", ") }}</p>
+  {% endif %}
+  <p class="paper-meta venue">
+    {% if paper.year %}<span>{{ paper.year }}</span>{% endif %}
+    {% if paper.year and paper.field_label %}<span aria-hidden="true">·</span>{% endif %}
+    {% if paper.field_label %}<span class="chip field-tag field-{{ paper.field }}">{{ paper.field_label }}</span>{% endif %}
+    {% if paper.topic_subfield %}
+    <span aria-hidden="true">·</span>
+    <span>{{ paper.topic_subfield }}</span>
+    {% elif paper.topic_field %}
+    <span aria-hidden="true">·</span>
+    <span>{{ paper.topic_field }}</span>
+    {% endif %}
+  </p>
+  <p class="paper-meta">
+    <span class="chip chip-consistent">Confirmed</span>
+    {% if paper.flagged_count %}
+    <span class="chip chip-flagged">{{ paper.flagged_count }} flagged</span>
+    {% endif %}
+    {% if paper.consistent_count %}
+    <span class="chip chip-consistent">{{ paper.consistent_count }} consistent</span>
+    {% endif %}
+    <span class="muted">{{ paper.item_count }} {% if paper.item_count == 1 %}item{% else %}items{% endif %}</span>
+  </p>
+  {% if paper.confirmed_on %}
+  <p class="muted"><time datetime="{{ paper.confirmed_at }}">Confirmed {{ paper.confirmed_on }}</time></p>
+  {% endif %}
+  <p class="study-links">
+    <a href="/lookup?doi={{ paper.doi | urlencode }}">Open on Public Paper</a>
+    {% if paper.paper_id %}
+    <a href="/papers/{{ paper.paper_id }}/citations">Citation web</a>
+    {% endif %}
+    {% for link in paper.source_links %}
+    <a href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
+    {% endfor %}
+  </p>
+  <div class="finding-breakout">
+    {% if paper.flagged %}
+    <section class="finding-group finding-group-flagged" aria-label="Flagged items">
+      <h2>Flagged items</h2>
+      <ul class="finding-item-list">
+        {% for finding in paper.flagged %}
+        <li>{% include "finding_item.html" %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if paper.consistent %}
+    <section class="finding-group" aria-label="Consistent items">
+      {% if paper.collapse_consistent %}
+      <details class="finding-consistent">
+        <summary>{{ paper.consistent_count }} consistent {% if paper.consistent_count == 1 %}item{% else %}items{% endif %}</summary>
+        {% for group in paper.consistent_groups %}
+        <h3>{{ group.check_label }}</h3>
+        <ul class="finding-item-list">
+          {% for finding in group.findings %}
+          <li>{% include "finding_item.html" %}</li>
+          {% endfor %}
+        </ul>
+        {% endfor %}
+      </details>
+      {% else %}
+      <h2>Consistent items</h2>
+      {% for group in paper.consistent_groups %}
+      {% if paper.consistent_groups | length > 1 %}
+      <h3>{{ group.check_label }}</h3>
+      {% endif %}
+      <ul class="finding-item-list">
+        {% for finding in group.findings %}
+        <li>{% include "finding_item.html" %}</li>
+        {% endfor %}
+      </ul>
+      {% endfor %}
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+</article>

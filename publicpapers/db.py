@@ -26,6 +26,22 @@ _JSON_COLUMNS = (
 )
 
 
+# Cloud Run allows 80 concurrent requests per instance, and the default
+# AnyIO thread pool is 40. Cloud SQL here is 1 vCPU, so each process keeps
+# a small pool and fails a checkout instead of opening unbounded connections.
+_POOL_SIZE = 5
+_MAX_OVERFLOW = 10
+_POOL_TIMEOUT = 10
+_POOL_RECYCLE = 1800
+REQUEST_LOCK_TIMEOUT = "3s"
+REQUEST_STATEMENT_TIMEOUT = "15s"
+# Web requests only. Background jobs hold transactions across HTTP that can
+# exceed this, so make_engine does not set it on the connection.
+WEB_IDLE_IN_TRANSACTION = "60s"
+STARTUP_LOCK_TIMEOUT = "5s"
+STARTUP_STATEMENT_TIMEOUT = "15s"
+
+
 def make_engine(url: str):
     if url.startswith("sqlite"):
         return create_engine(
@@ -33,7 +49,14 @@ def make_engine(url: str):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=_POOL_SIZE,
+        max_overflow=_MAX_OVERFLOW,
+        pool_timeout=_POOL_TIMEOUT,
+        pool_recycle=_POOL_RECYCLE,
+    )
 
 
 def make_session_factory(engine) -> sessionmaker[Session]:
@@ -50,14 +73,24 @@ def init_db(engine, *, corpus_indexes: bool = True) -> None:
     try:
         from publicpapers.ledger import backfill_confirmed_checks
 
-        written = backfill_confirmed_checks(session)
+        written = _run_startup_step(session, "confirmed_check backfill", lambda: backfill_confirmed_checks(session), 0)
         session.commit()
         from publicpapers.discovery import retire_reference_question_items
 
-        retired = retire_reference_question_items(session)
+        retired = _run_startup_step(
+            session,
+            "retire_reference_question_items",
+            lambda: retire_reference_question_items(session),
+            0,
+        )
         from publicpapers.checks.code_links import retire_unusable_code_units
 
-        bad_claims, data_only = retire_unusable_code_units(session)
+        bad_claims, data_only = _run_startup_step(
+            session,
+            "retire_unusable_code_units",
+            lambda: retire_unusable_code_units(session),
+            (0, 0),
+        )
         session.commit()
         logger.info("confirmed_check backfill rows=%s", written)
         logger.info("retired_reference_question_items count=%s", retired)
@@ -90,6 +123,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
                     {"table": table, "column": column},
                 ).first()
                 if row is not None and row[0] == "json":
+                    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+                    conn.execute(text("SET LOCAL statement_timeout = '15s'"))
                     conn.execute(
                         text(
                             f'ALTER TABLE "{table}" ALTER COLUMN "{column}" '
@@ -637,6 +672,11 @@ def _build_open_question_index(engine) -> bool:
     """Dedupe and create the index while the lock is held. False when creation failed."""
     session = make_session_factory(engine)()
     try:
+        apply_request_timeouts(
+            session,
+            lock=STARTUP_LOCK_TIMEOUT,
+            statement=STARTUP_STATEMENT_TIMEOUT,
+        )
         if not _open_question_index_lock(session):
             return True
         from publicpapers.discovery import dedupe_open_question_items
@@ -684,14 +724,34 @@ _INDEX_NAME = re.compile(
 _CREATE_INDEX = re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.I)
 
 
+def _pg_code(exc: BaseException) -> str:
+    orig = getattr(exc, "orig", None)
+    return str(getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None) or "")
+
+
 def is_lock_timeout(exc: BaseException) -> bool:
     """True when Postgres refused to wait for a row or table lock."""
-    orig = getattr(exc, "orig", None)
-    code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
-    if code == "55P03":
+    if _pg_code(exc) == "55P03":
         return True
     message = str(exc).casefold()
     return "lock timeout" in message or "locknotavailable" in message or "55p03" in message
+
+
+def is_statement_timeout(exc: BaseException) -> bool:
+    """True when Postgres cancelled a statement that ran past statement_timeout."""
+    if _pg_code(exc) == "57014":
+        return True
+    message = str(exc).casefold()
+    return "statement timeout" in message or "querycanceled" in message or "57014" in message
+
+
+def is_db_timeout(exc: BaseException) -> bool:
+    """True when a lock wait, statement, or pool checkout hit its bound."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    if isinstance(exc, PoolTimeout):
+        return True
+    return is_lock_timeout(exc) or is_statement_timeout(exc)
 
 
 def set_lock_timeout(session, delay: str = "5s") -> None:
@@ -700,6 +760,57 @@ def set_lock_timeout(session, delay: str = "5s") -> None:
     if bind is None or bind.dialect.name != "postgresql":
         return
     session.execute(text(f"SET LOCAL lock_timeout = '{delay}'"))
+
+
+def set_statement_timeout(session, delay: str = "15s") -> None:
+    """Bound one statement for this transaction. SQLite has no statement timeout."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text(f"SET LOCAL statement_timeout = '{delay}'"))
+
+
+def set_idle_in_transaction_timeout(session, delay: str = WEB_IDLE_IN_TRANSACTION) -> None:
+    """Kill a web request that sits idle in a transaction. Jobs do not call this."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text(f"SET LOCAL idle_in_transaction_session_timeout = '{delay}'"))
+
+
+def apply_request_timeouts(
+    session,
+    *,
+    lock: str = REQUEST_LOCK_TIMEOUT,
+    statement: str = REQUEST_STATEMENT_TIMEOUT,
+    idle: str | None = None,
+) -> None:
+    """Bound lock waits and statements on a request or maintenance transaction.
+
+    ``idle`` is set only for web request sessions. Job engines leave
+    idle_in_transaction_session_timeout at the server default.
+    """
+    set_lock_timeout(session, lock)
+    set_statement_timeout(session, statement)
+    if idle:
+        set_idle_in_transaction_timeout(session, idle)
+
+
+def _run_startup_step(session, name: str, work, fallback):
+    """Run one boot step. A timeout is logged and skipped so /health can start."""
+    try:
+        apply_request_timeouts(
+            session,
+            lock=STARTUP_LOCK_TIMEOUT,
+            statement=STARTUP_STATEMENT_TIMEOUT,
+        )
+        return work()
+    except Exception as exc:
+        session.rollback()
+        if is_db_timeout(exc):
+            logger.warning("%s skipped: %s", name, type(exc).__name__)
+            return fallback
+        raise
 
 
 def _index_exists(conn, name: str, dialect: str) -> bool:
@@ -1053,4 +1164,7 @@ def _add_column(engine, table: str, column: str, postgres_type: str, other_type:
         return
     column_type = postgres_type if engine.dialect.name == "postgresql" else other_type
     with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            conn.execute(text("SET LOCAL statement_timeout = '15s'"))
         conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {column_type}'))

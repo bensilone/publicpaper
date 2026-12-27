@@ -11,6 +11,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -21,7 +22,14 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from publicpapers.config import CANONICAL_ORIGIN, Settings, origin_for_request, request_hostname
-from publicpapers.db import init_db, make_engine, make_session_factory
+from publicpapers.db import (
+    WEB_IDLE_IN_TRANSACTION,
+    apply_request_timeouts,
+    init_db,
+    is_db_timeout,
+    make_engine,
+    make_session_factory,
+)
 from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
@@ -65,6 +73,7 @@ from publicpapers.service import (
     amend_own_submission_label,
     preferences_public,
     release_stale_open_lease,
+    flush_deferred_storage,
     set_preferences,
     upsert_github_contributor,
 )
@@ -285,8 +294,21 @@ def create_app(settings: Settings) -> FastAPI:
             client=app.state.http,
         )
         with app.state.Session() as session:
-            ensure_hidden_tests(session, app.state.storage)
-            session.commit()
+            try:
+                apply_request_timeouts(
+                    session,
+                    lock="5s",
+                    statement="15s",
+                    idle=WEB_IDLE_IN_TRANSACTION,
+                )
+                ensure_hidden_tests(session, app.state.storage)
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                if is_db_timeout(exc):
+                    logger.warning("ensure_hidden_tests skipped: %s", type(exc).__name__)
+                else:
+                    raise
         # Full-table submission re-grounding and the related maintenance scans
         # run from `python -m publicpapers submissions recheck`. Confirmation
         # demotion runs in the consensus job, in batches, so a lock on items
@@ -359,11 +381,20 @@ def create_app(settings: Settings) -> FastAPI:
 
     def db_session():
         session: Session = app.state.Session()
+        session.info["defer_storage"] = []
         try:
+            apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
             yield session
             session.commit()
-        except Exception:
+            flush_deferred_storage(session)
+        except Exception as exc:
             session.rollback()
+            if is_db_timeout(exc):
+                raise ApiError(
+                    503,
+                    "unavailable",
+                    "The database is busy. Retry shortly.",
+                ) from exc
             raise
         finally:
             session.close()
@@ -417,10 +448,24 @@ def create_app(settings: Settings) -> FastAPI:
     async def api_error(_request: Request, exc: ApiError):
         body = {"error": exc.code, "message": exc.message}
         body.update(getattr(exc, "extra", None) or {})
-        return JSONResponse(body, status_code=exc.status)
+        headers = {"Retry-After": "2"} if exc.status == 503 else None
+        return JSONResponse(body, status_code=exc.status, headers=headers)
+
+    def _timeout_response():
+        return JSONResponse(
+            {
+                "error": "unavailable",
+                "message": "The database is busy. Retry shortly.",
+            },
+            status_code=503,
+            headers={"Retry-After": "2"},
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception):
+        if is_db_timeout(exc):
+            logger.warning("db_timeout path=%s error=%s", request.url.path, type(exc).__name__)
+            return _timeout_response()
         trace_id = uuid.uuid4().hex
         logger.exception("internal_error trace_id=%s path=%s", trace_id, request.url.path)
         return JSONResponse({"error": "internal_error", "trace_id": trace_id}, status_code=500)
@@ -1321,9 +1366,12 @@ def create_app(settings: Settings) -> FastAPI:
             body = PreferencesIn.model_validate(raw)
         except ValidationError as exc:
             raise ApiError(422, "bad_request", _validation_message(request.url.path)) from exc
-        set_preferences(contributor, body.fields, body.recency, body.kinds)
-        release_stale_open_lease(session, contributor, settings)
-        return preferences_public(session, contributor)
+        def _save():
+            set_preferences(contributor, body.fields, body.recency, body.kinds)
+            release_stale_open_lease(session, contributor, settings)
+            return preferences_public(session, contributor)
+
+        return await run_in_threadpool(_save)
 
     @app.api_route("/api/items/{item_id}", methods=["GET"])
     @app.api_route("/api/items/{item_id}", methods=["HEAD"], include_in_schema=False)
@@ -1451,27 +1499,33 @@ def create_app(settings: Settings) -> FastAPI:
                 "bad_topic",
                 "topic must be a broad field or a sub-category from GET /api/topics.",
             ) from exc
-        lease, item = assign_item(session, contributor, settings, assignment_filter)
-        assignment_filter = session.info.get("effective_assignment_filter") or assignment_filter
-        paper = session.get(Paper, item.paper_id)
-        if settings.lookup_notices and paper is not None:
-            from publicpapers.notices import ensure_paper_notices
+        def _assign():
+            lease, item = assign_item(session, contributor, settings, assignment_filter)
+            effective = session.info.get("effective_assignment_filter") or assignment_filter
+            # Release the contributor lock before any publisher-notice HTTP.
+            session.commit()
+            apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+            paper = session.get(Paper, item.paper_id)
+            if settings.lookup_notices and paper is not None:
+                from publicpapers.notices import ensure_paper_notices
 
-            ensure_paper_notices(session, paper, app.state.http)
-        from publicpapers.notices import stored_notices
+                ensure_paper_notices(session, paper, app.state.http)
+            from publicpapers.notices import stored_notices
 
-        notices = stored_notices(session, paper.id) if paper is not None else []
-        payload = assignment_payload(lease, item, paper, notices, session=session)
-        from publicpapers.suggestions import assignment_metadata
+            notices = stored_notices(session, paper.id) if paper is not None else []
+            payload = assignment_payload(lease, item, paper, notices, session=session)
+            from publicpapers.suggestions import assignment_metadata
 
-        metadata = assignment_metadata(session, item)
-        if metadata is not None:
-            payload["metadata"] = metadata
-        response = JSONResponse(payload)
-        if assignment_filter.widened and assignment_filter.note:
-            response.headers["X-Assignment-Pool"] = "widened"
-            response.headers["X-Assignment-Pool-Note"] = assignment_filter.note
-        return response
+            metadata = assignment_metadata(session, item)
+            if metadata is not None:
+                payload["metadata"] = metadata
+            response = JSONResponse(payload)
+            if effective is not None and getattr(effective, "widened", False) and effective.note:
+                response.headers["X-Assignment-Pool"] = "widened"
+                response.headers["X-Assignment-Pool-Note"] = effective.note
+            return response
+
+        return await run_in_threadpool(_assign)
 
     @app.post("/api/assignments/{lease_id}/release")
     async def api_release(
@@ -1494,7 +1548,7 @@ def create_app(settings: Settings) -> FastAPI:
                     "reason must be skip or cannot_process, or omitted.",
                 ) from exc
             reason = body.reason or None
-        return release_lease(session, contributor, lease_id, reason)
+        return await run_in_threadpool(release_lease, session, contributor, lease_id, reason)
 
     @app.get("/api/assignments/{lease_id}/context")
     def api_lease_context(
@@ -1574,27 +1628,30 @@ def create_app(settings: Settings) -> FastAPI:
                 "bad_identifier",
                 "Send pmcid, doi, or url as strings.",
             ) from exc
-        paper = ingest_identifier(
-            session,
-            app.state.storage,
-            settings,
-            pmcid=body.pmcid,
-            doi=body.doi,
-            url=body.url,
-            client=app.state.http,
-        )
-        from sqlalchemy import func, select
-        from publicpapers.models import Item
+        def _ingest():
+            paper = ingest_identifier(
+                session,
+                app.state.storage,
+                settings,
+                pmcid=body.pmcid,
+                doi=body.doi,
+                url=body.url,
+                client=app.state.http,
+            )
+            from sqlalchemy import func, select
+            from publicpapers.models import Item
 
-        count = session.scalar(select(func.count()).select_from(Item).where(Item.paper_id == paper.id))
-        return {
-            "paper_id": paper.id,
-            "pmcid": paper.pmcid,
-            "doi": paper.doi,
-            "item_count": int(count or 0),
-            "content_hash": paper.content_hash,
-            "status": "confirmed" if paper.confirmed_at else "unconfirmed",
-        }
+            count = session.scalar(select(func.count()).select_from(Item).where(Item.paper_id == paper.id))
+            return {
+                "paper_id": paper.id,
+                "pmcid": paper.pmcid,
+                "doi": paper.doi,
+                "item_count": int(count or 0),
+                "content_hash": paper.content_hash,
+                "status": "confirmed" if paper.confirmed_at else "unconfirmed",
+            }
+
+        return await run_in_threadpool(_ingest)
 
     @app.get("/api/papers")
     def api_paper(

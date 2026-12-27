@@ -11,7 +11,10 @@ import gzip
 import io
 import ipaddress
 import socket
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from xml.etree import ElementTree
 
 import httpx
@@ -22,37 +25,44 @@ from publicpapers.checks.numbers import canon_decimal, decimal_places, parse_rep
 from publicpapers.grounding import number_spans
 
 _MAX_BYTES = 5_000_000
+_MAX_DECOMPRESSED = 20_000_000
+_FETCH_DEADLINE = 20.0
+_DNS_TIMEOUT = 3.0
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
 def fetch_public_url(url: str) -> bytes:
     """Download one public https document. Redirects are checked again."""
     current = url.strip()
-    with httpx.Client(timeout=20.0, follow_redirects=False) as client:
+    deadline = time.monotonic() + _FETCH_DEADLINE
+    with httpx.Client(timeout=_remaining(deadline), follow_redirects=False) as client:
         for _ in range(4):
-            _require_public(current)
+            _require_public(current, deadline)
+            remaining = _remaining(deadline)
             try:
-                response = client.get(current, headers={"User-Agent": "PublicPaper/0.1"})
+                with client.stream(
+                    "GET",
+                    current,
+                    headers={"User-Agent": "PublicPaper/0.1"},
+                    timeout=remaining,
+                ) as response:
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location") or ""
+                        current = str(httpx.URL(current).join(location))
+                        continue
+                    if response.status_code != 200:
+                        raise ExtractionError(
+                            "source_unavailable",
+                            "The public file did not return a document. The lease is still open.",
+                        )
+                    body = _read_capped(response, deadline)
+            except ExtractionError:
+                raise
             except httpx.HTTPError as exc:
                 raise ExtractionError(
                     "source_unavailable",
                     "The public file could not be downloaded. The lease is still open.",
                 ) from exc
-            if response.status_code in {301, 302, 303, 307, 308}:
-                location = response.headers.get("location") or ""
-                current = str(httpx.URL(current).join(location))
-                continue
-            if response.status_code != 200:
-                raise ExtractionError(
-                    "source_unavailable",
-                    "The public file did not return a document. The lease is still open.",
-                )
-            body = response.content
-            if len(body) > _MAX_BYTES:
-                raise ExtractionError(
-                    "source_too_large",
-                    "The public file is larger than 5 MB. The lease is still open.",
-                )
             return body
     raise ExtractionError(
         "source_unavailable",
@@ -60,7 +70,36 @@ def fetch_public_url(url: str) -> bytes:
     )
 
 
-def _require_public(url: str) -> None:
+def _remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ExtractionError(
+            "source_unavailable",
+            "The public file could not be downloaded. The lease is still open.",
+        )
+    return left
+
+
+def _read_capped(response: httpx.Response, deadline: float) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if time.monotonic() > deadline:
+            raise ExtractionError(
+                "source_unavailable",
+                "The public file could not be downloaded. The lease is still open.",
+            )
+        total += len(chunk)
+        if total > _MAX_BYTES:
+            raise ExtractionError(
+                "source_too_large",
+                "The public file is larger than 5 MB. The lease is still open.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _require_public(url: str, deadline: float | None = None) -> None:
     parsed = httpx.URL(url)
     if parsed.scheme != "https" or not parsed.host or parsed.userinfo:
         raise ExtractionError(
@@ -70,9 +109,12 @@ def _require_public(url: str) -> None:
     host = parsed.host
     if host.endswith(".") or host.endswith(".local") or host.endswith(".internal"):
         raise ExtractionError("bad_file_url", "file_url must be a public https URL.")
+    timeout = _DNS_TIMEOUT
+    if deadline is not None:
+        timeout = min(timeout, _remaining(deadline))
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
+        infos = _resolve(host, parsed.port or 443, timeout)
+    except (socket.gaierror, FutureTimeout, TimeoutError) as exc:
         raise ExtractionError(
             "source_unavailable",
             "The public file host did not resolve. The lease is still open.",
@@ -81,6 +123,20 @@ def _require_public(url: str) -> None:
         address = ipaddress.ip_address(info[4][0])
         if not address.is_global:
             raise ExtractionError("bad_file_url", "file_url must be a public https URL.")
+
+
+def _resolve(host: str, port: int, timeout: float):
+    """Resolve ``host`` or raise TimeoutError without waiting on a stuck lookup.
+
+    ``ThreadPoolExecutor`` as a context manager calls ``shutdown(wait=True)``,
+    which would block until ``getaddrinfo`` returned even after the timeout.
+    """
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        future = pool.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+        return future.result(timeout=timeout)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def tables_from_payload(payload: bytes) -> list[list[list[str]]]:
@@ -124,12 +180,16 @@ def values_in_payload(payload: bytes, column: str, values: list[str]) -> bool:
 
 
 def _gunzip(payload: bytes) -> bytes:
-    if payload[:2] == b"\x1f\x8b":
-        try:
-            return gzip.decompress(payload)
-        except gzip.BadGzipFile:
-            return payload
-    return payload
+    if payload[:2] != b"\x1f\x8b":
+        return payload
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(payload)) as handle:
+            body = handle.read(_MAX_DECOMPRESSED + 1)
+    except gzip.BadGzipFile:
+        return payload
+    if len(body) > _MAX_DECOMPRESSED:
+        return payload[:0]
+    return body
 
 
 def _text(payload: bytes) -> str:

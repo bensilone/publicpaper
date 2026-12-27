@@ -317,16 +317,90 @@ def test_fetch_public_url_streams_and_caps_bytes(monkeypatch):
     assert caught.value.code == "source_too_large"
 
 
+def test_make_engine_defaults_omit_idle_in_transaction_timeout(client, monkeypatch):
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts, make_engine
+
+    engine = client.app.state.engine
+    url = engine.url.render_as_string(hide_password=False)
+    job_engine = make_engine(url if engine.dialect.name == "postgresql" else "sqlite+pysqlite:///:memory:")
+    try:
+        if job_engine.dialect.name == "postgresql":
+            with job_engine.connect() as conn:
+                shown = conn.execute(text("SHOW idle_in_transaction_session_timeout")).scalar()
+            assert shown in {"0", "0ms"}
+        else:
+            assert "idle_in_transaction_session_timeout" not in str(job_engine.url)
+    finally:
+        job_engine.dispose()
+
+    seen: list[str | None] = []
+    original = apply_request_timeouts
+
+    def wrapped(session, **kwargs):
+        seen.append(kwargs.get("idle"))
+        return original(session, **kwargs)
+
+    monkeypatch.setattr("publicpapers.app.apply_request_timeouts", wrapped)
+    response = client.get("/api/stats")
+    assert response.status_code == 200
+    assert WEB_IDLE_IN_TRANSACTION in seen
+
+    if engine.dialect.name == "postgresql":
+        statements: list[str] = []
+
+        def before(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        from sqlalchemy import event
+
+        event.listen(engine, "before_cursor_execute", before)
+        try:
+            session = client.app.state.Session()
+            try:
+                apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+                shown = session.execute(text("SHOW idle_in_transaction_session_timeout")).scalar()
+            finally:
+                session.close()
+        finally:
+            event.remove(engine, "before_cursor_execute", before)
+        assert any("idle_in_transaction_session_timeout" in statement for statement in statements)
+        assert shown not in {"0", "0ms", None}
+
+
+def test_resolve_returns_before_slow_getaddrinfo_finishes(monkeypatch):
+    import socket
+
+    from publicpapers.checks.rng.sources import _resolve
+
+    def slow_lookup(*args, **kwargs):
+        del args, kwargs
+        time.sleep(2)
+        raise socket.gaierror("slow lookup")
+
+    monkeypatch.setattr("publicpapers.checks.rng.sources.socket.getaddrinfo", slow_lookup)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        _resolve("example.com", 443, 0.1)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.8
+
+
 def test_fetch_public_url_honors_dns_timeout(monkeypatch):
-    monkeypatch.setattr(
-        "publicpapers.checks.rng.sources._resolve",
-        lambda host, port, timeout: (_ for _ in ()).throw(TimeoutError("dns")),
-    )
+    import socket
+
+    def slow_lookup(*args, **kwargs):
+        del args, kwargs
+        time.sleep(2)
+        raise socket.gaierror("slow lookup")
+
+    monkeypatch.setattr("publicpapers.checks.rng.sources.socket.getaddrinfo", slow_lookup)
+    monkeypatch.setattr("publicpapers.checks.rng.sources._DNS_TIMEOUT", 0.1)
     started = time.monotonic()
     with pytest.raises(ExtractionError) as caught:
         fetch_public_url("https://example.com/data.csv")
+    elapsed = time.monotonic() - started
     assert caught.value.code == "source_unavailable"
-    assert time.monotonic() - started < 2
+    assert elapsed < 0.8
 
 
 def test_release_after_submit_still_conflicts(client):

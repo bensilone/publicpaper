@@ -33,11 +33,11 @@ _POOL_SIZE = 5
 _MAX_OVERFLOW = 10
 _POOL_TIMEOUT = 10
 _POOL_RECYCLE = 1800
-# Milliseconds. A wedged request must not sit idle in a transaction until
-# Cloud Run's 300s cutoff.
-_IDLE_IN_TRANSACTION_MS = 60000
 REQUEST_LOCK_TIMEOUT = "3s"
 REQUEST_STATEMENT_TIMEOUT = "15s"
+# Web requests only. Background jobs hold transactions across HTTP that can
+# exceed this, so make_engine does not set it on the connection.
+WEB_IDLE_IN_TRANSACTION = "60s"
 STARTUP_LOCK_TIMEOUT = "5s"
 STARTUP_STATEMENT_TIMEOUT = "15s"
 
@@ -56,9 +56,6 @@ def make_engine(url: str):
         max_overflow=_MAX_OVERFLOW,
         pool_timeout=_POOL_TIMEOUT,
         pool_recycle=_POOL_RECYCLE,
-        connect_args={
-            "options": f"-c idle_in_transaction_session_timeout={_IDLE_IN_TRANSACTION_MS}",
-        },
     )
 
 
@@ -773,15 +770,30 @@ def set_statement_timeout(session, delay: str = "15s") -> None:
     session.execute(text(f"SET LOCAL statement_timeout = '{delay}'"))
 
 
+def set_idle_in_transaction_timeout(session, delay: str = WEB_IDLE_IN_TRANSACTION) -> None:
+    """Kill a web request that sits idle in a transaction. Jobs do not call this."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text(f"SET LOCAL idle_in_transaction_session_timeout = '{delay}'"))
+
+
 def apply_request_timeouts(
     session,
     *,
     lock: str = REQUEST_LOCK_TIMEOUT,
     statement: str = REQUEST_STATEMENT_TIMEOUT,
+    idle: str | None = None,
 ) -> None:
-    """Bound lock waits and statements on a request or maintenance transaction."""
+    """Bound lock waits and statements on a request or maintenance transaction.
+
+    ``idle`` is set only for web request sessions. Job engines leave
+    idle_in_transaction_session_timeout at the server default.
+    """
     set_lock_timeout(session, lock)
     set_statement_timeout(session, statement)
+    if idle:
+        set_idle_in_transaction_timeout(session, idle)
 
 
 def _run_startup_step(session, name: str, work, fallback):

@@ -2840,9 +2840,9 @@ def accept_submission(
             "Crossref or OpenAlex did not answer. The lease is still open; try again.",
         ) from exc
     session.commit()
-    from publicpapers.db import apply_request_timeouts
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
 
-    apply_request_timeouts(session)
+    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
     now = utcnow()
     _lock_contributor(session, contributor)
     lease, item = _require_submission_lease(session, contributor, lease_id, now, for_update=True)

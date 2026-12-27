@@ -22,7 +22,14 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from publicpapers.config import CANONICAL_ORIGIN, Settings, origin_for_request, request_hostname
-from publicpapers.db import apply_request_timeouts, init_db, is_db_timeout, make_engine, make_session_factory
+from publicpapers.db import (
+    WEB_IDLE_IN_TRANSACTION,
+    apply_request_timeouts,
+    init_db,
+    is_db_timeout,
+    make_engine,
+    make_session_factory,
+)
 from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
@@ -288,7 +295,12 @@ def create_app(settings: Settings) -> FastAPI:
         )
         with app.state.Session() as session:
             try:
-                apply_request_timeouts(session, lock="5s", statement="15s")
+                apply_request_timeouts(
+                    session,
+                    lock="5s",
+                    statement="15s",
+                    idle=WEB_IDLE_IN_TRANSACTION,
+                )
                 ensure_hidden_tests(session, app.state.storage)
                 session.commit()
             except Exception as exc:
@@ -371,7 +383,7 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = app.state.Session()
         session.info["defer_storage"] = []
         try:
-            apply_request_timeouts(session)
+            apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
             yield session
             session.commit()
             flush_deferred_storage(session)
@@ -1492,7 +1504,7 @@ def create_app(settings: Settings) -> FastAPI:
             effective = session.info.get("effective_assignment_filter") or assignment_filter
             # Release the contributor lock before any publisher-notice HTTP.
             session.commit()
-            apply_request_timeouts(session)
+            apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
             paper = session.get(Paper, item.paper_id)
             if settings.lookup_notices and paper is not None:
                 from publicpapers.notices import ensure_paper_notices

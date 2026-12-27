@@ -126,9 +126,17 @@ def _require_public(url: str, deadline: float | None = None) -> None:
 
 
 def _resolve(host: str, port: int, timeout: float):
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    """Resolve ``host`` or raise TimeoutError without waiting on a stuck lookup.
+
+    ``ThreadPoolExecutor`` as a context manager calls ``shutdown(wait=True)``,
+    which would block until ``getaddrinfo`` returned even after the timeout.
+    """
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
         future = pool.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
         return future.result(timeout=timeout)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def tables_from_payload(payload: bytes) -> list[list[list[str]]]:

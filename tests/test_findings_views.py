@@ -102,7 +102,8 @@ def test_findings_defaults_to_papers_with_breakout_and_source_links(client):
     assert "Alpha flagged quote." in text
     assert "Alpha consistent quote." in text
     assert "Beta consistent quote." in text
-    assert "Flagged items" in text
+    assert "1 substantive flag" in text
+    assert "Statistics · 1 flag · 1 consistent" in text
     assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/" in text
     assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/pdf/" in text
     assert "https://doi.org/10.9/paper-view-a" in text
@@ -257,6 +258,7 @@ def test_findings_collapses_a_long_consistent_breakout(client):
     assert entry["collapse_consistent"] is True
     page = client.get("/findings")
     assert "Many flagged quote." in page.text
+    assert "1 substantive flag" in page.text
     assert "8 consistent items" in page.text
     assert "<details" in page.text
     assert "Many consistent quote 0." in page.text

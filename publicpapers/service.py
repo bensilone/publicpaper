@@ -52,11 +52,13 @@ from publicpapers.labels import (
     INCONSISTENT,
     NOT_APPLICABLE,
     LABEL_DETAIL,
+    finding_tier,
     is_flag,
     label_list_for_kind,
     label_text,
     labels_for_kind,
 )
+from publicpapers.presentation import present_findings, strip_leading_abstract_heading
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
 from publicpapers.models import (
     ApiToken,
@@ -140,8 +142,6 @@ FINDINGS_ITEM_PAGE_SIZE = 20
 FINDINGS_PAPER_PAGE_SIZE = 10
 _FINDINGS_AUTHOR_LIMIT = 120
 _FINDINGS_CATEGORY_LIMIT = 80
-# Collapse the consistent-item list once a paper has more than a handful.
-_FINDINGS_COLLAPSE_AFTER = 4
 
 _DEV_LOGIN = re.compile(r"^[A-Za-z0-9-]{1,39}$")
 _PUBLIC_EVIDENCE = {
@@ -4291,9 +4291,10 @@ def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
     result["journal"] = _paper_journal(session, paper)
     result["source_links"] = paper_source_links(paper)
     result["title"] = _display_text(result.get("title") or paper.title)
-    result["abstract"] = _display_text((paper.abstract_text or "").strip())
+    result["abstract"] = strip_leading_abstract_heading(_display_text((paper.abstract_text or "").strip()))
     result["article"] = _stored_article(storage, paper)
     if result["article"] and result["article"].get("abstract"):
+        result["article"]["abstract"] = strip_leading_abstract_heading(result["article"]["abstract"])
         result["abstract"] = result["article"]["abstract"]
     if result.get("status") != "confirmed":
         return result
@@ -4304,24 +4305,31 @@ def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
         check_name = check if isinstance(check, str) else None
         row = dict(finding)
         row["quote"] = _display_text(finding.get("quote"))
+        row["check"] = check_name or finding.get("kind") or ""
         row["check_label"] = check_label(check_name, finding.get("kind") or "")
         row["snippet"] = _finding_snippet(row.get("quote") or "")
         row["summary"] = (evidence.get("summary") if isinstance(evidence.get("summary"), str) else "") or LABEL_DETAIL.get(
             finding.get("label") or "", ""
         )
+        row["tier"] = finding_tier(finding.get("label") or "")
         findings.append(row)
-    flagged = [row for row in findings if is_flag(row.get("label") or "")]
+    presented = present_findings(findings)
+    flagged = [row for row in presented["findings"] if is_flag(row.get("label") or "")]
     consistent = [
         row
-        for row in findings
+        for row in presented["findings"]
         if (row.get("label") or "") in SUBSTANTIVE_LABELS and not is_flag(row.get("label") or "")
     ]
-    result["findings"] = findings
+    result["findings"] = presented["findings"]
     result["flagged_findings"] = flagged
     result["consistent_findings"] = consistent
     result["flagged_count"] = len(flagged)
-    result["consistent_count"] = len(consistent)
-    result["item_count"] = len(findings)
+    result["consistent_count"] = presented["consistent_count"]
+    result["substantive_count"] = presented["substantive_count"]
+    result["citation_note_count"] = presented["citation_note_count"]
+    result["finding_summary"] = presented["summary"]
+    result["check_groups"] = presented["check_groups"]
+    result["item_count"] = len(presented["findings"])
     if not flagged and not consistent:
         result["status"] = "no_applicable_checks"
     return result
@@ -5606,6 +5614,7 @@ def _public_finding(item: Item, paper: Paper) -> dict:
         "check_label": check_label(check_name, item.kind),
         "label": item.confirmed_label,
         "label_text": label_text(item.confirmed_label or ""),
+        "tier": finding_tier(item.confirmed_label or ""),
         "quote": _display_text(item.confirmed_quote),
         "evidence": evidence,
         "recomputed": recomputed_text(evidence),
@@ -5729,12 +5738,9 @@ def _group_consistent_findings(findings: list[dict]) -> list[dict]:
 
 def _paper_finding_entry(paper: Paper, items: list[Item]) -> dict:
     findings = [_public_finding(item, paper) for item in items]
-    flagged = [row for row in findings if is_flag(row["label"] or "")]
-    consistent = [
-        row
-        for row in findings
-        if (row["label"] or "") in SUBSTANTIVE_LABELS and not is_flag(row["label"] or "")
-    ]
+    presented = present_findings(findings)
+    flagged = [row for row in presented["findings"] if is_flag(row["label"] or "")]
+    consistent = presented["consistent"]
     confirmed = as_utc(paper.confirmed_at) if paper.confirmed_at is not None else None
     field = paper.field or "other"
     return {
@@ -5751,13 +5757,18 @@ def _paper_finding_entry(paper: Paper, items: list[Item]) -> dict:
         "source_links": paper_source_links(paper),
         "confirmed_at": confirmed.isoformat() if confirmed is not None else "",
         "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0") if confirmed is not None else "",
-        "item_count": len(findings),
+        "item_count": len(presented["findings"]),
         "flagged_count": len(flagged),
         "consistent_count": len(consistent),
+        "substantive_count": presented["substantive_count"],
+        "citation_note_count": presented["citation_note_count"],
+        "finding_summary": presented["summary"],
         "flagged": flagged,
         "consistent": consistent,
         "consistent_groups": _group_consistent_findings(consistent),
-        "collapse_consistent": len(consistent) > _FINDINGS_COLLAPSE_AFTER,
+        "check_groups": presented["check_groups"],
+        "collapse_consistent": True,
+        "collapse_citation_notes": True,
     }
 
 

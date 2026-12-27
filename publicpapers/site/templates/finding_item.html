@@ -1,14 +1,21 @@
 <article class="finding-item">
   <p class="paper-meta">
+    {% if not grouped_findings %}
     <span class="chip chip-open">{{ finding.check_label }}</span>
+    {% endif %}
     {% if finding.label == "not_applicable" %}
     <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
-    {% elif is_flag(finding.label) %}
+    {% elif finding.tier == "citation_note" or is_citation_note(finding.label) %}
+    <span class="chip chip-citation">Citation note</span>
+    {% elif is_substantive_flag(finding.label) %}
     <span class="chip chip-flagged">Flagged for review</span>
     {% elif finding.label == "no_match" %}
     <span class="chip chip-consistent">No seeded generator match</span>
     {% else %}
     <span class="chip chip-consistent">Consistent</span>
+    {% endif %}
+    {% if grouped_findings and finding.label_text and finding.label != "consistent" %}
+    <span class="finding-row-label">{{ finding.label_text }}</span>
     {% endif %}
   </p>
   {% if finding.quote %}

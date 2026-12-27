@@ -273,6 +273,22 @@ CONFIRMING_LABELS = FLAG_LABELS | CLEAN_LABELS
 # that nothing on the item could be checked.
 SUBSTANTIVE_LABELS = CONFIRMING_LABELS - {NOT_APPLICABLE}
 
+# Presentation-only tiers. FLAG_LABELS, consensus, and scoring stay unchanged.
+# Citation notes remain flags for confirmation; the public pages show them as
+# minor notes so a metadata mismatch is not read as a statistical impossibility.
+CITATION_NOTE_LABELS = frozenset(
+    {
+        REFERENCE_METADATA_MISMATCH,
+        REFERENCE_UNRESOLVED,
+        PUBLISHER_CORRECTION,
+    }
+)
+PRESENTATION_CONSISTENT_LABELS = frozenset({CONSISTENT, RNG_MATCH_DISCLOSED, NO_MATCH})
+FINDING_TIER_SUBSTANTIVE = "substantive"
+FINDING_TIER_CITATION_NOTE = "citation_note"
+FINDING_TIER_CONSISTENT = "consistent"
+FINDING_TIER_NOT_APPLICABLE = "not_applicable"
+
 
 def label_text(label: str) -> str:
     return LABEL_TEXT.get(label, label)
@@ -280,3 +296,45 @@ def label_text(label: str) -> str:
 
 def is_flag(label: str) -> bool:
     return label in FLAG_LABELS
+
+
+def finding_tier(label: str) -> str:
+    """Presentation tier for a confirmed label. Does not change FLAG_LABELS."""
+    name = label or ""
+    if name in CITATION_NOTE_LABELS:
+        return FINDING_TIER_CITATION_NOTE
+    if name in FLAG_LABELS:
+        return FINDING_TIER_SUBSTANTIVE
+    if name in PRESENTATION_CONSISTENT_LABELS:
+        return FINDING_TIER_CONSISTENT
+    if name == NOT_APPLICABLE:
+        return FINDING_TIER_NOT_APPLICABLE
+    return FINDING_TIER_CONSISTENT
+
+
+def is_citation_note(label: str) -> bool:
+    return finding_tier(label) == FINDING_TIER_CITATION_NOTE
+
+
+def is_substantive_flag(label: str) -> bool:
+    return finding_tier(label) == FINDING_TIER_SUBSTANTIVE
+
+
+def finding_summary(*, substantive: int, citation_notes: int) -> str:
+    """Neutral high-level summary for a paper's confirmed checks."""
+    flags = max(0, int(substantive or 0))
+    notes = max(0, int(citation_notes or 0))
+    if flags == 0 and notes == 0:
+        return "All checks consistent"
+    parts: list[str] = []
+    if flags == 0:
+        parts.append("No substantive flags")
+    elif flags == 1:
+        parts.append("1 substantive flag")
+    else:
+        parts.append(f"{flags} substantive flags")
+    if notes == 1:
+        parts.append("1 citation note")
+    elif notes > 1:
+        parts.append(f"{notes} citation notes")
+    return " · ".join(parts)

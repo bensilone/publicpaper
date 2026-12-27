@@ -34,7 +34,7 @@ from publicpapers.fields import FIELD_LABELS, FIELDS
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
 from publicpapers.jointext import agent_prompt, display_number, render_join_text
-from publicpapers.labels import LABEL_DETAIL, is_flag, label_text
+from publicpapers.labels import LABEL_DETAIL, is_citation_note, is_flag, is_substantive_flag, label_text
 from publicpapers.logsetup import configure_logging
 from publicpapers.models import Paper
 from publicpapers.resolver import CrossrefResolver, load_retraction_dois
@@ -1800,6 +1800,8 @@ def evidence_rows(evidence: dict) -> list[tuple[str, str]]:
 
 
 templates.env.globals["is_flag"] = is_flag
+templates.env.globals["is_citation_note"] = is_citation_note
+templates.env.globals["is_substantive_flag"] = is_substantive_flag
 templates.env.globals["label_text"] = label_text
 templates.env.globals["label_detail"] = LABEL_DETAIL
 templates.env.globals["evidence_rows"] = evidence_rows

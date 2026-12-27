@@ -1,0 +1,54 @@
+{% for group in check_groups %}
+<section class="finding-group{% if group.substantive_count %} finding-group-flagged{% endif %}" aria-label="{{ group.title }}">
+  {% if group_heading_level == 3 %}
+  <h3>{{ group.heading }}</h3>
+  {% else %}
+  <h2>{{ group.heading }}</h2>
+  {% endif %}
+  {% if group.substantive %}
+  <ul class="finding-item-list">
+    {% for finding in group.substantive %}
+    <li>
+      {% if finding_fold %}
+      {% include "paper_finding.html" %}
+      {% else %}
+      {% include "finding_item.html" %}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if group.citation_notes %}
+  <details class="finding-notes">
+    <summary>{{ group.citation_note_count }} citation {% if group.citation_note_count == 1 %}note{% else %}notes{% endif %}</summary>
+    <ul class="finding-item-list">
+      {% for finding in group.citation_notes %}
+      <li>
+        {% if finding_fold %}
+        {% include "paper_finding.html" %}
+        {% else %}
+        {% include "finding_item.html" %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% if group.consistent %}
+  <details class="finding-consistent">
+    <summary>{{ group.consistent_count }} consistent {% if group.consistent_count == 1 %}item{% else %}items{% endif %}</summary>
+    <ul class="finding-item-list">
+      {% for finding in group.consistent %}
+      <li>
+        {% if finding_fold %}
+        {% include "paper_finding.html" %}
+        {% else %}
+        {% include "finding_item.html" %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}

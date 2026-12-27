@@ -98,27 +98,14 @@
   <section id="findings" class="paper-findings" aria-labelledby="findings-heading">
     <div class="section-head">
       <h2 id="findings-heading">Findings</h2>
-      <p class="muted finding-counts">
-        {{ result.flagged_count or 0 }} flagged · {{ result.consistent_count or 0 }} consistent
-      </p>
+      <p class="finding-summary finding-counts">{{ result.finding_summary }}</p>
     </div>
-    <p class="muted">Open a finding to read the quote, the check, and the recorded evidence.</p>
-    {% if result.flagged_findings %}
-    <section class="finding-group finding-group-flagged" aria-label="Flagged items">
-      <h3>Flagged items</h3>
-      {% for finding in result.flagged_findings %}
-      {% include "paper_finding.html" %}
-      {% endfor %}
-    </section>
-    {% endif %}
-    {% if result.consistent_findings %}
-    <section class="finding-group" aria-label="Consistent items">
-      <h3>Consistent items</h3>
-      {% for finding in result.consistent_findings %}
-      {% include "paper_finding.html" %}
-      {% endfor %}
-    </section>
-    {% endif %}
+    <p class="muted">Open a section or a finding to read the quote, the check, and the recorded evidence.</p>
+    {% set grouped_findings = true %}
+    {% set finding_fold = true %}
+    {% set group_heading_level = 3 %}
+    {% set check_groups = result.check_groups %}
+    {% include "finding_groups.html" %}
   </section>
   {% endif %}
   <section id="full-paper" class="article-body" aria-labelledby="full-paper-heading">

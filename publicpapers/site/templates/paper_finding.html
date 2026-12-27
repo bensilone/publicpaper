@@ -1,16 +1,20 @@
-<details class="finding-fold{% if is_flag(finding.label) %} finding-fold-flagged{% endif %}">
+<details class="finding-fold{% if is_substantive_flag(finding.label) %} finding-fold-flagged{% elif finding.tier == 'citation_note' or is_citation_note(finding.label) %} finding-fold-note{% endif %}">
   <summary>
     <span class="finding-fold-main">
       {% if finding.label == "not_applicable" %}
       <span class="chip chip-na">{{ finding.label_text or "No applicable check" }}</span>
-      {% elif is_flag(finding.label) %}
+      {% elif finding.tier == "citation_note" or is_citation_note(finding.label) %}
+      <span class="chip chip-citation">Citation note</span>
+      {% elif is_substantive_flag(finding.label) %}
       <span class="chip chip-flagged">Flagged for review</span>
       {% elif finding.label == "no_match" %}
       <span class="chip chip-consistent">No seeded generator match</span>
       {% else %}
       <span class="chip chip-consistent">Consistent</span>
       {% endif %}
+      {% if not grouped_findings %}
       <span class="finding-fold-check">{{ finding.check_label or finding.kind }}</span>
+      {% endif %}
       {% if finding.label_text and finding.label != "consistent" %}
       <span class="finding-fold-label">{{ finding.label_text }}</span>
       {% endif %}
@@ -20,7 +24,7 @@
     </span>
   </summary>
   <div class="finding-fold-body">
-    {% if is_flag(finding.label) and finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
+    {% if is_substantive_flag(finding.label) and finding.label != "rng_match_undisclosed" and not finding.label.startswith("publisher_") %}
     <p class="chip-note">Inconsistent with printed values</p>
     {% endif %}
     <h3>{{ finding.label_text }}</h3>

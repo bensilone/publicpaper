@@ -29,7 +29,7 @@
     {% endif %}
     <h3>{{ finding.label_text }}</h3>
     <p>{{ finding.summary or (finding.evidence or {}).get("summary") or label_detail.get(finding.label, "") }}</p>
-    <p class="muted">{{ finding.kind }} · {{ finding.supporters }} independent accounts</p>
+    <p class="muted">{{ finding.kind }}{% if finding.supporters %} · {{ finding.supporters }} independent accounts{% endif %}</p>
     {% if finding.benign_explanations_checked or finding.disproval_notes %}
     <p class="muted">Checked before reporting a mismatch:</p>
     {% if finding.benign_explanations_checked %}
@@ -43,7 +43,10 @@
     <p>{{ note }}</p>
     {% endfor %}
     {% endif %}
-    {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
+    {% include "finding_quote.html" %}
+    {% if finding.recomputed %}
+    <p class="recomputed">{{ finding.recomputed }}</p>
+    {% endif %}
     {% if finding.evidence and finding.evidence.permalink %}
     <p><a href="{{ finding.evidence.permalink }}">Pinned file and lines</a></p>
     {% endif %}
@@ -53,5 +56,8 @@
       <dd>{{ value }}</dd>
       {% endfor %}
     </dl>
+    {% if finding.confirmed_on %}
+    <p class="muted"><time datetime="{{ finding.confirmed_at }}">Confirmed {{ finding.confirmed_on }}</time></p>
+    {% endif %}
   </div>
 </details>

@@ -738,7 +738,21 @@ select { min-width: 11rem; }
   min-height: 2.6rem;
 }
 
-.paper-list { display: grid; gap: 0.8rem; }
+.paper-list { display: grid; gap: 0.8rem; min-width: 0; }
+
+.paper-list > li,
+.paper-card,
+.finding-paper,
+.finding-card,
+.finding-breakout,
+.finding-group,
+.finding-item-list,
+.finding-item-list > li,
+.paper-findings,
+.home-split > * {
+  min-width: 0;
+  max-width: 100%;
+}
 
 .paper-card a {
   font-size: 1.15rem;
@@ -1285,6 +1299,66 @@ select { min-width: 11rem; }
   font-size: 1.12rem;
 }
 
+.finding-table {
+  margin: 0.7rem 0 0.4rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.finding-table figcaption {
+  margin: 0 0 0.45rem;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.finding-table-wrap {
+  overflow-x: auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.finding-table table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+
+.finding-table th,
+.finding-table td {
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  font-size: 0.92rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.finding-table th {
+  background: var(--code-bg);
+  font-weight: 600;
+}
+
+.finding-table-note {
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.finding-table-fallback {
+  white-space: pre-wrap;
+}
+
+.finding-card .finding-fold {
+  margin-top: 0.75rem;
+}
+
 .article-body {
   max-width: 42rem;
 }
@@ -1492,7 +1566,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   padding: 0.4rem 0 0.2rem;
 }
 
-.finding-card blockquote { overflow-wrap: anywhere; }
+.finding-card blockquote,
+.finding-item blockquote,
+.finding-fold blockquote { overflow-wrap: anywhere; }
 
 .recomputed { margin: 0.35rem 0 0; }
 

@@ -264,6 +264,9 @@ def test_lookup_shows_substantive_flags_apart_from_citation_notes(client):
     findings = client.get("/findings").text
     assert "1 substantive flag · 1 citation note" in findings
     assert "Impossible mean." in findings
+    assert "finding-fold finding-fold-flagged" in findings
+    flagged_summary = findings.split("finding-fold-flagged", 1)[1].split("</summary>", 1)[0]
+    assert "Impossible mean." in flagged_summary
 
 
 def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
@@ -275,6 +278,7 @@ def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
 
     items = client.get("/findings", params={"view": "items"})
     assert items.status_code == 200
+    assert "finding-fold-check" in items.text
     assert ">Reference</span>" in items.text
     assert "Citation note" in items.text
 

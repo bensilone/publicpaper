@@ -1,0 +1,34 @@
+{% if finding.table %}
+<figure class="finding-table">
+  {% if finding.table.caption %}
+  <figcaption>{{ finding.table.caption }}</figcaption>
+  {% endif %}
+  <div class="table-wrap finding-table-wrap">
+    <table>
+      {% if finding.table.headers %}
+      <thead>
+        <tr>
+          {% for cell in finding.table.headers %}
+          <th>{{ cell }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      {% endif %}
+      <tbody>
+        {% for row in finding.table.rows %}
+        <tr>
+          {% for cell in row %}
+          <td>{{ cell }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% for note in finding.table.notes %}
+  <p class="finding-table-note">{{ note }}</p>
+  {% endfor %}
+</figure>
+{% elif finding.quote %}
+<blockquote{% if finding.kind == "table" %} class="finding-table-fallback"{% endif %}>{{ finding.quote }}</blockquote>
+{% endif %}

@@ -735,12 +735,20 @@ select { min-width: 11rem; }
 
 .finding-breakout { margin-top: 0.95rem; }
 
+.finding-summary {
+  margin: 0.55rem 0 0;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .finding-group { margin-top: 0.85rem; }
 
 .finding-group h2,
 .finding-group h3 {
   margin: 0 0 0.45rem;
   font-size: 1.02rem;
+  overflow-wrap: anywhere;
 }
 
 .finding-group-flagged {
@@ -767,15 +775,25 @@ select { min-width: 11rem; }
 
 .finding-item blockquote { margin: 0.4rem 0; }
 
-.finding-consistent { margin-top: 0.35rem; }
+.finding-consistent,
+.finding-notes { margin-top: 0.55rem; }
 
-.finding-consistent summary {
+.finding-consistent summary,
+.finding-notes summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--ink);
 }
 
 .finding-consistent h3 { margin-top: 0.8rem; }
+
+.finding-row-label {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.finding-notes .finding-item-list,
+.finding-consistent .finding-item-list { margin-top: 0.55rem; }
 
 .paper-meta { display: flex; gap: 0.6rem; align-items: center; margin: 0.45rem 0 0; }
 
@@ -803,6 +821,7 @@ select { min-width: 11rem; }
 .chip-consistent { background: var(--consistent-bg); color: var(--consistent); }
 .chip-flagged,
 .chip-inconsistent { background: var(--flagged-bg); color: var(--flagged); }
+.chip-citation { background: var(--open-bg); color: var(--open); }
 .chip-progress { background: var(--progress-bg); color: var(--progress); }
 .chip-open,
 .chip-na { background: var(--open-bg); color: var(--open); }
@@ -1144,7 +1163,19 @@ select { min-width: 11rem; }
 .paper-findings h2,
 .article-body > h2 { margin: 0 0 0.45rem; font-size: 1.35rem; }
 
+.paper-findings .section-head {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.paper-findings .section-head h2 {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .finding-counts { margin: 0; }
+
+.paper-findings .finding-summary { margin: 0; }
 
 .finding-fold {
   margin-top: 0.55rem;
@@ -1158,6 +1189,11 @@ select { min-width: 11rem; }
 .finding-fold-flagged {
   border-color: var(--flagged);
   background: var(--flagged-bg);
+}
+
+.finding-fold-note {
+  border-color: var(--line);
+  background: var(--bg-elev);
 }
 
 .finding-fold summary {
@@ -1582,6 +1618,16 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .findings-filters button { width: 100%; }
   .finding-paper .paper-meta,
   .finding-card .paper-meta { flex-wrap: wrap; }
+  .finding-summary,
+  .finding-group h2,
+  .finding-group h3,
+  .finding-consistent summary,
+  .finding-notes summary { max-width: 100%; }
+  .paper-findings .section-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
+  }
 }
 
 .prose { max-width: 42rem; }

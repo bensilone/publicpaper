@@ -161,9 +161,10 @@ def test_paper_page_wraps_sha256_and_collapses_findings(client):
     assert 'class="mono snapshot-hash"' in html
     assert "Journal of Readable Studies" in html
     assert "Ada Lovelace" in html
-    assert "1 flagged · 1 consistent" in html
-    assert html.index("Flagged items") < html.index("Consistent items")
-    assert html.count("<details") == 2
+    assert "1 substantive flag" in html
+    assert "Statistics · 1 flag · 1 consistent" in html
+    assert html.index("Flagged for review") < html.index("1 consistent item")
+    assert html.count("<details") >= 2
     assert "finding-fold" in html
     assert "Flagged quote on the paper page." in html
     assert "Consistent quote on the paper page." in html

@@ -1,20 +1,23 @@
-"""Header navigation keeps the primary links visible and groups the rest."""
+"""Header navigation lists every page link directly in the menu."""
 
 import re
 
 NAV = re.compile(r'<nav id="site-nav".*?</nav>', re.S)
-MORE_MENU = re.compile(r'<div id="nav-more-menu".*?</div>', re.S)
 
-PRIMARY = (
+PUBLIC_LINKS = (
     ('href="/how-it-works"', ">How it works</a>"),
-    ('href="/leaderboard"', ">Leaderboard</a>"),
-)
-GROUPED = (
     ('href="/discoveries"', ">Discoveries</a>"),
     ('href="/lookup"', ">Look up</a>"),
     ('href="/citations"', ">Citations</a>"),
     ('href="/findings"', ">Findings</a>"),
+    ('href="/leaderboard"', ">Leaderboard</a>"),
     ('href="/join.txt"', ">join.txt</a>"),
+    ('href="/auth/github"', ">Sign in</a>"),
+)
+SIGNED_IN_LINKS = (
+    ('href="/my-submissions"', ">My submissions</a>"),
+    ('href="/me/confirmed"', ">Confirmed studies</a>"),
+    ('href="/me"', ">Account</a>"),
 )
 
 
@@ -24,82 +27,85 @@ def _nav(html: str) -> str:
     return match.group(0)
 
 
-def _more_menu(nav: str) -> str:
-    match = MORE_MENU.search(nav)
-    assert match, "More menu is missing"
-    return match.group(0)
+def _assert_flat_menu(nav: str) -> None:
+    assert "nav-more" not in nav
+    assert 'id="nav-more-toggle"' not in nav
+    assert 'id="nav-more-menu"' not in nav
+    assert ">More<" not in nav
+    assert "aria-haspopup" not in nav
 
 
-def test_header_keeps_how_it_works_and_leaderboard_visible(client):
+def test_header_lists_every_public_link_directly(client):
     page = client.get("/")
     assert page.status_code == 200
     nav = _nav(page.text)
-    menu = _more_menu(nav)
-    before_more = nav[: nav.index('id="nav-more-toggle"')]
+    _assert_flat_menu(nav)
 
-    for href, label in PRIMARY:
-        assert href in before_more
-        assert label in before_more
-        assert href not in menu
+    for href, label in PUBLIC_LINKS:
+        assert href in nav
+        assert label in nav
 
-    assert "More" in nav
-    assert 'id="nav-more-toggle"' in nav
-    assert 'aria-expanded="false"' in nav
-    assert 'aria-haspopup="true"' in nav
-    assert 'aria-controls="nav-more-menu"' in nav
-    assert 'href="/auth/github"' in nav
-    assert ">Sign in</a>" in nav
-    assert 'href="/me"' not in nav
-    assert 'href="/me/confirmed"' not in nav
-    assert 'href="/my-submissions"' not in nav
+    for href, _label in SIGNED_IN_LINKS:
+        assert href not in nav
 
 
-def test_header_groups_the_other_links_in_the_more_menu(client):
-    page = client.get("/findings")
-    nav = _nav(page.text)
-    menu = _more_menu(nav)
-    before_more = nav[: nav.index('id="nav-more-toggle"')]
-
-    for href, label in GROUPED:
-        assert href in menu
-        assert label in menu
-        assert href not in before_more
-
-    for path in ("/discoveries", "/lookup", "/citations", "/findings"):
+def test_header_keeps_the_same_links_on_each_public_page(client):
+    for path in (
+        "/how-it-works",
+        "/discoveries",
+        "/lookup",
+        "/citations",
+        "/findings",
+        "/leaderboard",
+    ):
         response = client.get(path)
         assert response.status_code == 200, path
-        grouped = _more_menu(_nav(response.text))
-        for href, _label in GROUPED:
-            assert href in grouped
+        nav = _nav(response.text)
+        _assert_flat_menu(nav)
+        for href, label in PUBLIC_LINKS:
+            assert href in nav
+            assert label in nav
     join = client.get("/join.txt")
     assert join.status_code == 200
 
 
-def test_signed_in_header_keeps_account_and_groups_confirmed_studies(client):
+def test_signed_in_header_lists_account_links_directly(client):
     page = client.get("/", headers={"Authorization": "Bearer dev:nav-reader"})
     nav = _nav(page.text)
-    menu = _more_menu(nav)
-    before_more = nav[: nav.index('id="nav-more-toggle"')]
-    assert 'href="/me"' in nav
-    assert ">Account</a>" in nav
-    assert 'href="/me"' not in menu
-    assert 'href="/me/confirmed"' in menu
-    assert ">Confirmed studies</a>" in menu
-    assert 'href="/my-submissions"' in menu
-    assert ">My submissions</a>" in menu
-    assert 'href="/my-submissions"' not in before_more
+    _assert_flat_menu(nav)
+    for href, label in PUBLIC_LINKS + SIGNED_IN_LINKS:
+        assert href in nav
+        assert label in nav
 
 
-def test_nav_script_and_styles_support_the_more_menu(client):
+def test_nav_script_and_styles_support_the_flat_menu(client):
+    home = client.get("/").text
     script = client.get("/static/site.js").text
     css = client.get("/static/style.css").text
-    assert 'getElementById("nav-more-toggle")' in script
-    assert 'getElementById("nav-more-menu")' in script
+    assert 'id="nav-toggle"' in home
+    assert 'aria-controls="site-nav"' in home
+    assert 'getElementById("nav-toggle")' in script
+    assert 'getElementById("nav-more-toggle")' not in script
+    assert 'getElementById("nav-more-menu")' not in script
+    assert "nav-more" not in script
     assert 'setAttribute("aria-expanded"' in script
     assert 'event.key !== "Escape"' in script
-    assert "moreWrap.contains(event.target)" in script
-    assert 'setAttribute("aria-current", "true")' in script
-    assert ".nav-more-menu" in css
-    assert ".nav-more.is-open .nav-more-chevron" in css
-    assert '.nav-more-toggle[aria-current="true"]' in css
+    assert 'setAttribute("aria-current", "page")' in script
+    assert "href.length > bestLength" in script
+    assert ".nav-more" not in css
+    assert "width: min(88rem, calc(100% - 2rem));" in css
+    assert ".nav-more-menu" not in css
+    assert ".nav-more-toggle" not in css
+    assert ".site-nav a[aria-current=\"page\"]" in css
+    assert "@media (max-width: 1100px)" in css
+    assert "@media (max-width: 1400px)" in css
+    assert ".site-header.is-signed-in" in css
     assert "[data-theme=\"dark\"]" in css
+
+
+def test_signed_in_header_marks_the_account_state(client):
+    signed_out = client.get("/").text
+    signed_in = client.get("/", headers={"Authorization": "Bearer dev:nav-reader"}).text
+    assert 'class="site-header"' in signed_out
+    assert "is-signed-in" not in signed_out
+    assert 'class="site-header is-signed-in"' in signed_in

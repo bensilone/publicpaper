@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from publicpapers.labels import CONSISTENT, STATISTICALLY_IMPOSSIBLE
+from publicpapers.labels import CONSISTENT, REFERENCE_UNRESOLVED, STATISTICALLY_IMPOSSIBLE
 from publicpapers.scoring import (
     Decision,
     Person,
@@ -256,3 +256,72 @@ def test_new_account_cluster_is_zeroed_and_same_day_old_accounts_are_only_groupe
 def test_zero_weight_cluster_cannot_confirm_even_at_a_low_threshold():
     touches = [_touch(i, weight=0.0) for i in range(10)]
     assert decide(touches, clean_weight=0.1, flag_weight=0.1) is None
+
+
+def test_one_disagreeing_label_does_not_discard_the_same_extraction():
+    touches = [_touch(i, fingerprint="ref") for i in range(6)]
+    touches.append(_touch(6, label=REFERENCE_UNRESOLVED, fingerprint="ref"))
+    decision = decide(touches, clean_weight=3, flag_weight=5)
+    assert isinstance(decision, Decision)
+    assert decision.label == CONSISTENT
+    assert decision.fingerprint == "ref"
+    assert decision.supporters == 6
+    assert decision.weight == 6
+    assert "c6" not in decision.contributor_ids
+
+
+def test_mixed_label_tie_on_the_same_fingerprint_does_not_confirm():
+    tied = [_touch(i, fingerprint="ref") for i in range(3)]
+    tied += [_touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(3)]
+    assert decide(tied, clean_weight=3, flag_weight=5) is None
+    equal_runner_up = [_touch(i, fingerprint="ref") for i in range(4)]
+    equal_runner_up += [
+        _touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)
+    ]
+    assert decide(equal_runner_up, clean_weight=3, flag_weight=5) is None
+
+
+def test_mixed_label_runner_up_higher_does_not_confirm_the_clean_group():
+    touches = [_touch(i, fingerprint="ref") for i in range(3)]
+    touches += [_touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)]
+    assert decide(touches, clean_weight=3, flag_weight=5) is None
+
+
+def test_mixed_label_single_model_family_does_not_confirm():
+    touches = [_touch(i, fingerprint="ref", model_family="claude-sonnet-4") for i in range(6)]
+    touches.append(
+        _touch(6, label=REFERENCE_UNRESOLVED, fingerprint="ref", model_family="gpt-5")
+    )
+    assert decide(touches, clean_weight=3, flag_weight=5) is None
+
+
+def test_mixed_label_flag_still_needs_weight_five():
+    short = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)]
+    short.append(_touch(4, fingerprint="ref"))
+    assert decide(short, clean_weight=3, flag_weight=5) is None
+    ready = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(5)]
+    ready.append(_touch(5, fingerprint="ref"))
+    decision = decide(ready, clean_weight=3, flag_weight=5)
+    assert isinstance(decision, Decision)
+    assert decision.label == REFERENCE_UNRESOLVED
+    assert decision.supporters == 5
+    assert decision.weight == 5
+
+
+def test_latest_submission_still_wins_when_labels_on_one_extraction_disagree():
+    touches = [_touch(i, fingerprint="ref") for i in range(6)]
+    earlier = _touch(6, label=REFERENCE_UNRESOLVED, fingerprint="ref")
+    later = Touch(
+        contributor_id=earlier.contributor_id,
+        fingerprint="ref",
+        label=CONSISTENT,
+        weight=1.0,
+        quote="q",
+        evidence={"check": "reference"},
+        created_at=earlier.created_at + timedelta(minutes=1),
+        model_family=earlier.model_family,
+    )
+    decision = decide(touches + [earlier, later], clean_weight=3, flag_weight=5)
+    assert decision is not None
+    assert decision.label == CONSISTENT
+    assert decision.supporters == 7

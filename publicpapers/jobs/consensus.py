@@ -21,7 +21,8 @@ from publicpapers.service import (
     backfill_normalized_fingerprints,
     demote_confirmed_below_threshold,
     ensure_hidden_tests,
-    recompute_item,
+    mixed_label_unconfirmed_paper_ids,
+    paper_ids_for_item_ids,
     recompute_papers,
 )
 from publicpapers.storage import Storage, build_storage
@@ -32,6 +33,7 @@ log = logging.getLogger("publicpapers.consensus")
 WATERMARK = "consensus"
 _PAPER_CHUNK = 200
 _LOG_EVERY = 1000
+_FINGERPRINT_BUDGET_SECONDS = 240
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,16 +102,41 @@ def run_consensus(
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
 
     log.info("consensus phase=fingerprints")
-    rewritten = backfill_normalized_fingerprints(session)
+    fingerprint_deadline = time.perf_counter() + _FINGERPRINT_BUDGET_SECONDS
+    rewritten = backfill_normalized_fingerprints(
+        session,
+        commit_batches=True,
+        deadline=fingerprint_deadline,
+    )
     now = utcnow()
-    for item_id in rewritten:
-        item = session.get(Item, item_id)
-        if item is not None:
-            recompute_item(session, storage, item, settings, now)
-    session.commit()
+    rewritten_papers = paper_ids_for_item_ids(session, rewritten)
+    recomputed_fingerprint_items = 0
+    for offset in range(0, len(rewritten_papers), _PAPER_CHUNK):
+        chunk = rewritten_papers[offset : offset + _PAPER_CHUNK]
+        recomputed_fingerprint_items += recompute_papers(session, storage, settings, chunk, now)
+        session.commit()
+        session.expire_all()
     log.info(
-        "consensus phase=fingerprints done items=%s elapsed=%.2f",
+        "consensus phase=fingerprints done items=%s papers=%s recomputed=%s elapsed=%.2f",
         len(rewritten),
+        len(rewritten_papers),
+        recomputed_fingerprint_items,
+        time.perf_counter() - clock,
+    )
+
+    log.info("consensus phase=mixed_labels")
+    mixed_papers = mixed_label_unconfirmed_paper_ids(session)
+    mixed_items = 0
+    now = utcnow()
+    for offset in range(0, len(mixed_papers), _PAPER_CHUNK):
+        chunk = mixed_papers[offset : offset + _PAPER_CHUNK]
+        mixed_items += recompute_papers(session, storage, settings, chunk, now)
+        session.commit()
+        session.expire_all()
+    log.info(
+        "consensus phase=mixed_labels done papers=%s items=%s elapsed=%.2f",
+        len(mixed_papers),
+        mixed_items,
         time.perf_counter() - clock,
     )
 

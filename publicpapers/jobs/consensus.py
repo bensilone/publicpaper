@@ -17,7 +17,13 @@ from sqlalchemy.orm import Session
 from publicpapers.config import Settings, get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.models import Item, JobWatermark, MetadataSuggestion, MetadataVote, Paper, Submission
-from publicpapers.service import demote_confirmed_below_threshold, ensure_hidden_tests, recompute_papers
+from publicpapers.service import (
+    backfill_normalized_fingerprints,
+    demote_confirmed_below_threshold,
+    ensure_hidden_tests,
+    recompute_item,
+    recompute_papers,
+)
 from publicpapers.storage import Storage, build_storage
 from publicpapers.suggestions import resolve_open_suggestions
 
@@ -92,6 +98,20 @@ def run_consensus(
     session.commit()
     log.info("consensus demoted clean=%s flag=%s", demoted["clean"], demoted["flag"])
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
+
+    log.info("consensus phase=fingerprints")
+    rewritten = backfill_normalized_fingerprints(session)
+    now = utcnow()
+    for item_id in rewritten:
+        item = session.get(Item, item_id)
+        if item is not None:
+            recompute_item(session, storage, item, settings, now)
+    session.commit()
+    log.info(
+        "consensus phase=fingerprints done items=%s elapsed=%.2f",
+        len(rewritten),
+        time.perf_counter() - clock,
+    )
 
     watermark = None if full else _watermark(session)
     ran_full = full or watermark is None

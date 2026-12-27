@@ -2174,7 +2174,7 @@ def _mark_paper_results(session: Session, paper: Paper) -> None:
             continue
         supporters = set(item.confirmed_contributor_ids or [])
         submission.in_confirmed_result = (
-            submission.fingerprint == item.confirmed_fingerprint
+            consensus_fingerprint(submission) == item.confirmed_fingerprint
             and submission.contributor_id in supporters
         )
 
@@ -2432,7 +2432,7 @@ def _decision_for_submissions(
         touches.append(
             Touch(
                 contributor_id=contributor.id,
-                fingerprint=submission.fingerprint,
+                fingerprint=consensus_fingerprint(submission),
                 label=consensus_label(submission, item),
                 weight=weight,
                 quote=submission.quote,
@@ -2491,7 +2491,7 @@ def _sync_paper_confirmation(
             continue
         supporters = set(item.confirmed_contributor_ids or [])
         submission.in_confirmed_result = (
-            submission.fingerprint == item.confirmed_fingerprint
+            consensus_fingerprint(submission) == item.confirmed_fingerprint
             and submission.contributor_id in supporters
         )
 
@@ -2574,7 +2574,7 @@ def _pack_rows(evaluated: list[dict]) -> tuple[str, dict, str, dict]:
         "summary": "Recomputed each row in the submission.",
     }
     digest = hashlib.sha256(
-        json.dumps([row["fingerprint"] for row in evaluated], separators=(",", ":")).encode()
+        json.dumps(sorted(row["fingerprint"] for row in evaluated), separators=(",", ":")).encode()
     ).hexdigest()
     stored = {"check": evaluated[0]["check"], "rows": [row["normalized"] for row in evaluated]}
     return label, evidence, digest, stored
@@ -2949,6 +2949,88 @@ def _bundle_extraction(extraction: dict) -> list[dict]:
     return [extraction]
 
 
+def _packed_rows(extraction: dict) -> list[dict] | None:
+    payloads = _bundle_extraction(extraction)
+    if len(payloads) > 1:
+        return payloads
+    return None
+
+
+def canonical_not_applicable_fingerprint() -> str:
+    return fingerprint({"check": "not_applicable"})
+
+
+def _is_not_applicable_check(submission: Submission) -> bool:
+    extraction = submission.extraction if isinstance(submission.extraction, dict) else None
+    if extraction is None or _packed_rows(extraction) is not None:
+        return False
+    check = extraction.get("check")
+    if check == "not_applicable":
+        return True
+    return submission.server_label == NOT_APPLICABLE and check in {None, "", "none"}
+
+
+def consensus_fingerprint(submission: Submission) -> str:
+    """Fingerprint used for agreement. Legacy not_applicable hashes collapse here."""
+    if _is_not_applicable_check(submission):
+        return canonical_not_applicable_fingerprint()
+    return submission.fingerprint
+
+
+def _row_fingerprint(payload: dict, item_kind: str | None) -> str | None:
+    try:
+        normalized = normalize_extraction(payload, item_kind)
+        return fingerprint(normalized, item_kind)
+    except (ExtractionError, TypeError, ValueError):
+        return None
+
+
+def normalized_stored_fingerprint(submission: Submission, item: Item) -> str | None:
+    """Canonical fingerprint for a stored submission, or None when it cannot be rebuilt."""
+    extraction = submission.extraction if isinstance(submission.extraction, dict) else None
+    if extraction is None:
+        return None
+    packed = _packed_rows(extraction)
+    if packed is not None:
+        digests = []
+        for payload in packed:
+            digest = _row_fingerprint(payload, item.kind)
+            if digest is None:
+                return None
+            digests.append(digest)
+        return hashlib.sha256(
+            json.dumps(sorted(digests), separators=(",", ":")).encode()
+        ).hexdigest()
+    if _is_not_applicable_check(submission):
+        return canonical_not_applicable_fingerprint()
+    return None
+
+
+def backfill_normalized_fingerprints(session: Session) -> set[str]:
+    """Rewrite legacy not_applicable and multi-row fingerprints. Safe to repeat.
+
+    Returns the item ids whose stored submission fingerprints changed.
+    """
+    changed_items: set[str] = set()
+    submissions = list(
+        session.scalars(select(Submission).where(Submission.voided_at.is_(None)))
+    )
+    for submission in submissions:
+        item = session.get(Item, submission.item_id)
+        if item is None:
+            continue
+        digest = normalized_stored_fingerprint(submission, item)
+        if digest is None or digest == submission.fingerprint:
+            continue
+        submission.fingerprint = digest
+        submission.touched_at = utcnow()
+        changed_items.add(item.id)
+    if changed_items:
+        session.flush()
+    logger.info("normalized_fingerprints items=%s", len(changed_items))
+    return changed_items
+
+
 def reevaluate_submissions(
     session: Session,
     storage: Storage,
@@ -2998,7 +3080,7 @@ def reevaluate_submissions(
                         "normalized": normalized,
                     }
                 )
-            new_label, new_evidence, _digest, _stored = _pack_rows(evaluated)
+            new_label, new_evidence, new_digest, _stored = _pack_rows(evaluated)
         except (ExtractionError, ApiError):
             continue
         previous = json.dumps(submission.server_evidence, sort_keys=True, default=str)
@@ -3006,10 +3088,17 @@ def reevaluate_submissions(
         was_void = submission.voided_at is not None
         if was_void and _submission_still_valid(submission, item) is not None:
             continue
-        if new_label == submission.server_label and previous == nxt and not was_void:
+        fingerprint_changed = new_digest != submission.fingerprint
+        if (
+            new_label == submission.server_label
+            and previous == nxt
+            and not fingerprint_changed
+            and not was_void
+        ):
             continue
         submission.server_label = new_label
         submission.server_evidence = new_evidence
+        submission.fingerprint = new_digest
         if was_void:
             submission.voided_at = None
             submission.void_reason = None

@@ -105,11 +105,8 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             payload["line_start"] = extraction.get("line_start")
             payload["line_end"] = extraction.get("line_end")
     elif kind == "not_applicable":
-        reason = extraction.get("reason")
-        payload = {
-            "check": "not_applicable",
-            "reason": reason.strip() if isinstance(reason, str) else "",
-        }
+        # The free-text reason is stored as metadata. Agreement is the check itself.
+        payload = {"check": "not_applicable"}
     elif kind == "reference":
         authors = extraction.get("authors") or []
         if not isinstance(authors, list):

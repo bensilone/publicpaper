@@ -19,6 +19,9 @@ from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper
 GENESIS = "0" * 64
 # Session-scoped until the boot transaction commits. A second boot skips.
 BACKFILL_LOCK = 7432100143
+# Transaction-scoped. Serializes Contribution.seq allocation on Postgres.
+SEQ_LOCK = 7432100144
+_SEQ_ATTEMPTS = 8
 ROLES = (
     "raised_question",
     "proposed_lead",
@@ -80,6 +83,44 @@ def verify_chain(session: Session) -> bool:
     return True
 
 
+def _integrity_blob(exc: IntegrityError) -> str:
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    name = getattr(diag, "constraint_name", None) or ""
+    return f"{name} {orig or ''} {exc}".lower()
+
+
+def _is_seq_conflict(exc: IntegrityError) -> bool:
+    blob = _integrity_blob(exc)
+    return "contributions_seq_key" in blob or "contributions.seq" in blob
+
+
+def _is_credit_conflict(exc: IntegrityError) -> bool:
+    blob = _integrity_blob(exc)
+    if "uq_contributions_credit" in blob:
+        return True
+    return (
+        "contributions.contributor_id" in blob
+        and "contributions.role" in blob
+        and "contributions.target_id" in blob
+    )
+
+
+def _lock_seq_append(session: Session) -> None:
+    """Serialize seq allocation for this transaction on Postgres."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SEQ_LOCK})
+
+
+def _next_link(session: Session) -> tuple[int, str]:
+    last = session.scalar(select(Contribution).order_by(Contribution.seq.desc()).limit(1))
+    if last is None:
+        return 1, GENESIS
+    return last.seq + 1, last.row_hash
+
+
 def append_contribution(
     session: Session,
     *,
@@ -93,26 +134,38 @@ def append_contribution(
     """Insert one credit. Callers cannot rewrite an earlier row through this function."""
     if role not in ROLES:
         raise ValueError("unknown contribution role")
-    last = session.scalar(select(Contribution).order_by(Contribution.seq.desc()).limit(1))
-    seq = 1 if last is None else last.seq + 1
-    prev = GENESIS if last is None else last.row_hash
-    row = Contribution(
-        id=_new_id(),
-        contributor_id=contributor_id,
-        role=role,
-        target_type=target_type,
-        target_id=target_id,
-        summary=" ".join(summary.split())[:500],
-        corrects_id=corrects_id,
-        seq=seq,
-        prev_hash=prev,
-        row_hash="",
-        created_at=_now().replace(microsecond=0),
-    )
-    row.row_hash = row_hash(row)
-    session.add(row)
-    session.flush()
-    return row
+    _lock_seq_append(session)
+    last_error: IntegrityError | None = None
+    for _attempt in range(_SEQ_ATTEMPTS):
+        seq, prev = _next_link(session)
+        row = Contribution(
+            id=_new_id(),
+            contributor_id=contributor_id,
+            role=role,
+            target_type=target_type,
+            target_id=target_id,
+            summary=" ".join(summary.split())[:500],
+            corrects_id=corrects_id,
+            seq=seq,
+            prev_hash=prev,
+            row_hash="",
+            created_at=_now().replace(microsecond=0),
+        )
+        row.row_hash = row_hash(row)
+        try:
+            with session.begin_nested():
+                session.add(row)
+                session.flush()
+            return row
+        except IntegrityError as exc:
+            last_error = exc
+            if row in session:
+                session.expunge(row)
+            if _is_seq_conflict(exc):
+                continue
+            raise
+    assert last_error is not None
+    raise last_error
 
 
 def append_correction(
@@ -161,14 +214,22 @@ def _backfill_lock(session: Session) -> bool:
 
 
 def _insert_credit(session: Session, **kwargs) -> bool:
-    """Insert one automatic credit. A duplicate is ignored, not an error."""
+    """Insert one automatic credit. A duplicate is ignored, not an error.
+
+    A seq collision is retried inside append_contribution. Only an idempotent
+    duplicate credit key returns False.
+    """
     if _already(session, kwargs["contributor_id"], kwargs["role"], kwargs["target_id"]):
         return False
     try:
         with session.begin_nested():
             append_contribution(session, **kwargs)
-    except IntegrityError:
-        return False
+    except IntegrityError as exc:
+        if _is_credit_conflict(exc) or _already(
+            session, kwargs["contributor_id"], kwargs["role"], kwargs["target_id"]
+        ):
+            return False
+        raise
     return True
 
 
@@ -218,7 +279,7 @@ def _check_public(session: Session, item_id: str) -> bool:
     if item is None or item.confirmed_at is None or item.is_hidden_test:
         return False
     paper = session.get(Paper, item.paper_id)
-    return paper is not None and paper.public
+    return paper is not None and paper.public and paper.confirmed_at is not None
 
 
 def contribution_is_public(session: Session, row: Contribution) -> bool:

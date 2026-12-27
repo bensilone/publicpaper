@@ -7,7 +7,7 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Request
@@ -235,6 +235,38 @@ def _validation_message(path: str) -> str:
     return "The request was not understood. Send the JSON shape described in join.txt."
 
 
+# This project's Cloud Run service. Other *.run.app hosts are not CORS origins.
+CLOUD_RUN_ORIGIN = "https://publicpapers-606421678425.us-east1.run.app"
+
+
+def cors_allow_origins(canonical: str) -> list[str]:
+    """Credentialed CORS origins for this project.
+
+    Third-party Cloud Run hosts are excluded. Localhost is included only when
+    the configured public origin is itself a local development address.
+    """
+    origins: list[str] = []
+    for origin in (
+        CANONICAL_ORIGIN,
+        "https://www.publicpaper.org",
+        CLOUD_RUN_ORIGIN,
+        canonical,
+    ):
+        cleaned = (origin or "").rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+    parsed = urlparse(canonical)
+    host = (parsed.hostname or "").lower()
+    if host in {"localhost", "127.0.0.1"}:
+        scheme = parsed.scheme or "http"
+        port = f":{parsed.port}" if parsed.port else ""
+        for local_host in ("localhost", "127.0.0.1"):
+            extra = f"{scheme}://{local_host}{port}"
+            if extra not in origins:
+                origins.append(extra)
+    return origins
+
+
 def create_app(settings: Settings) -> FastAPI:
     configure_logging()
     settings.assert_dev_auth_is_local()
@@ -280,12 +312,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            CANONICAL_ORIGIN,
-            "https://www.publicpaper.org",
-            canonical,
-        ],
-        allow_origin_regex=r"https://[\w.-]+\.run\.app",
+        allow_origins=cors_allow_origins(canonical),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],

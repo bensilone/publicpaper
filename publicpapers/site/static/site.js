@@ -23,48 +23,22 @@
 
   var navButton = document.getElementById("nav-toggle");
   var header = document.querySelector(".site-header");
-  var moreWrap = document.querySelector(".nav-more");
-  var moreButton = document.getElementById("nav-more-toggle");
-  var moreMenu = document.getElementById("nav-more-menu");
 
   function setNavOpen(open) {
     if (!navButton || !header) return;
     header.classList.toggle("nav-open", open);
     navButton.setAttribute("aria-expanded", open ? "true" : "false");
-    if (!open) setMoreOpen(false);
-  }
-
-  function setMoreOpen(open) {
-    if (!moreButton || !moreMenu || !moreWrap) return;
-    moreWrap.classList.toggle("is-open", open);
-    moreButton.setAttribute("aria-expanded", open ? "true" : "false");
-    moreMenu.hidden = !open;
   }
 
   if (navButton && header) {
     navButton.addEventListener("click", function () {
       setNavOpen(!header.classList.contains("nav-open"));
     });
-  }
-
-  if (moreButton && moreMenu && moreWrap) {
-    moreButton.addEventListener("click", function (event) {
-      event.stopPropagation();
-      setMoreOpen(moreButton.getAttribute("aria-expanded") !== "true");
-    });
-    document.addEventListener("click", function (event) {
-      if (!moreWrap.contains(event.target)) setMoreOpen(false);
-    });
     document.addEventListener("keydown", function (event) {
       if (event.key !== "Escape") return;
-      if (moreButton.getAttribute("aria-expanded") === "true") {
-        setMoreOpen(false);
-        moreButton.focus();
-        return;
-      }
-      if (header && header.classList.contains("nav-open")) {
+      if (header.classList.contains("nav-open")) {
         setNavOpen(false);
-        if (navButton) navButton.focus();
+        navButton.focus();
       }
     });
   }
@@ -77,16 +51,16 @@
 
   var path = window.location.pathname;
   var links = document.querySelectorAll("#site-nav a");
-  var moreHasCurrent = false;
+  var best = null;
+  var bestLength = -1;
   for (var i = 0; i < links.length; i++) {
-    if (pathMatches(links[i].getAttribute("href"), path)) {
-      links[i].setAttribute("aria-current", "page");
-      if (moreMenu && moreMenu.contains(links[i])) moreHasCurrent = true;
+    var href = links[i].getAttribute("href");
+    if (pathMatches(href, path) && href.length > bestLength) {
+      best = links[i];
+      bestLength = href.length;
     }
   }
-  if (moreButton && moreHasCurrent) {
-    moreButton.setAttribute("aria-current", "true");
-  }
+  if (best) best.setAttribute("aria-current", "page");
 
   var avatars = document.querySelectorAll("img.avatar-img");
   for (var j = 0; j < avatars.length; j++) {

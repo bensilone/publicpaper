@@ -1,15 +1,27 @@
 <article class="paper-card finding-card">
-  <a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title }}</a>
+  <a class="paper-title-link" href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title }}</a>
+  {% if finding.authors %}
+  <p class="authors">{{ finding.authors | join(", ") }}</p>
+  {% endif %}
   {% if finding.paper_id %}
   <p class="paper-meta"><a href="/papers/{{ finding.paper_id }}/citations">Citation web</a></p>
   {% elif finding.doi %}
   <p class="paper-meta"><a href="/citations?doi={{ finding.doi | urlencode }}">Citation web</a></p>
   {% endif %}
-  {% if finding.journal or finding.year %}
+  {% if finding.journal or finding.year or finding.field_label %}
   <p class="paper-meta venue">
     {% if finding.journal %}{{ finding.journal }}{% endif %}
     {% if finding.journal and finding.year %}<span aria-hidden="true">·</span>{% endif %}
     {% if finding.year %}<span>{{ finding.year }}</span>{% endif %}
+    {% if finding.year and finding.field_label %}<span aria-hidden="true">·</span>{% endif %}
+    {% if finding.field_label %}<span class="chip field-tag field-{{ finding.field }}">{{ finding.field_label }}</span>{% endif %}
+  </p>
+  {% endif %}
+  {% if finding.source_links %}
+  <p class="study-links">
+    {% for link in finding.source_links %}
+    <a href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
+    {% endfor %}
   </p>
   {% endif %}
   <p class="paper-meta">

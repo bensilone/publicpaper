@@ -1,11 +1,31 @@
 {% extends "base.html" %}
 {% block title %}Findings · Public Paper{% endblock %}
 {% block body %}
-<section class="page-intro">
+<section class="page-intro findings-intro">
   <h1>Findings</h1>
-  <p>Newest confirmed findings. A row is shown only after the paper has cleared the same bar as the paper page.</p>
+  {% if view == "items" %}
+  <p>Newest confirmed items. A row is shown only after the paper has cleared the same bar as the paper page.</p>
+  {% else %}
+  <p>Confirmed studies, grouped by paper. Open the original paper to read or download it, then inspect the items checked on that study.</p>
+  {% endif %}
 </section>
-<form class="search filters" action="/findings" method="get">
+<nav class="tabs" aria-label="Findings view">
+  <a href="{{ papers_href }}" {% if view == "papers" %}aria-current="page"{% endif %}>By paper</a>
+  <a href="{{ items_href }}" {% if view == "items" %}aria-current="page"{% endif %}>By item</a>
+</nav>
+<form class="search filters findings-filters" action="/findings" method="get">
+  <input type="hidden" name="view" value="{{ view }}">
+  <label for="author">Author
+    <input id="author" name="author" type="search" value="{{ author }}" placeholder="Author name" maxlength="120">
+  </label>
+  <label for="category">Category
+    <select id="category" name="category">
+      <option value="">Any category</option>
+      {% for value, label in categories %}
+      <option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <label for="status">Status
     <select id="status" name="status">
       <option value="">Any status</option>
@@ -23,19 +43,34 @@
   </label>
   <button type="submit">Filter</button>
 </form>
-{% if findings %}
+{% if view == "papers" and papers %}
+<ul class="paper-list">
+  {% for paper in papers %}
+  <li>{% include "finding_paper.html" %}</li>
+  {% endfor %}
+</ul>
+<nav class="pager" aria-label="Pages">
+  {% if prev_href %}
+  <a href="{{ prev_href }}">Previous</a>
+  {% endif %}
+  <span>Page {{ page }} of {{ page_count }}</span>
+  {% if next_href %}
+  <a href="{{ next_href }}">Next</a>
+  {% endif %}
+</nav>
+{% elif view == "items" and findings %}
 <ul class="paper-list">
   {% for finding in findings %}
   <li>{% include "finding_card.html" %}</li>
   {% endfor %}
 </ul>
 <nav class="pager" aria-label="Pages">
-  {% if page > 1 %}
-  <a href="/findings?page={{ page - 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}">Previous</a>
+  {% if prev_href %}
+  <a href="{{ prev_href }}">Previous</a>
   {% endif %}
   <span>Page {{ page }} of {{ page_count }}</span>
-  {% if page < page_count %}
-  <a href="/findings?page={{ page + 1 }}{% if status %}&amp;status={{ status }}{% endif %}{% if kind %}&amp;kind={{ kind }}{% endif %}">Next</a>
+  {% if next_href %}
+  <a href="{{ next_href }}">Next</a>
   {% endif %}
 </nav>
 {% else %}
@@ -45,7 +80,7 @@
     <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
     <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>
-  {% if status or kind %}
+  {% if filtered %}
   <p>No confirmed findings match these filters.</p>
   {% else %}
   <p>No confirmed findings yet.</p>

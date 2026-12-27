@@ -31,7 +31,7 @@ from publicpapers.checks.runner import infer_check, run_check
 from publicpapers.assignment_filters import paper_filter_clauses, row_matches_filter
 from publicpapers.config import Settings
 from publicpapers.fields import ANY, FIELD_LABELS, FIELDS
-from publicpapers.fingerprint import fingerprint
+from publicpapers.fingerprint import canonical_reference_citation, fingerprint
 from publicpapers.grounding import assert_grounded
 from publicpapers.intake.fetch import (
     DocumentTooLarge,
@@ -2574,6 +2574,13 @@ def _zeroed_for_paper(
 def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> bool:
     if not item.answer_key:
         return False
+    if item.kind == "reference":
+        try:
+            return canonical_reference_citation(extraction) == canonical_reference_citation(
+                item.answer_key
+            )
+        except (ExtractionError, TypeError, ValueError):
+            return False
     return fingerprint(extraction, item.kind) == fingerprint(item.answer_key, item.kind)
 
 
@@ -3041,6 +3048,10 @@ def canonical_not_applicable_fingerprint() -> str:
     return fingerprint({"check": "not_applicable"})
 
 
+def canonical_reference_fingerprint() -> str:
+    return fingerprint({"check": "reference"})
+
+
 def _is_not_applicable_check(submission: Submission) -> bool:
     extraction = submission.extraction if isinstance(submission.extraction, dict) else None
     if extraction is None or _packed_rows(extraction) is not None:
@@ -3051,10 +3062,29 @@ def _is_not_applicable_check(submission: Submission) -> bool:
     return submission.server_label == NOT_APPLICABLE and check in {None, "", "none"}
 
 
+def _is_reference_check(submission: Submission, item: Item | None = None) -> bool:
+    extraction = submission.extraction if isinstance(submission.extraction, dict) else None
+    if extraction is None or _packed_rows(extraction) is not None:
+        return False
+    if _is_not_applicable_check(submission):
+        return False
+    if item is not None and item.kind == "reference":
+        return True
+    check = extraction.get("check")
+    named = check.strip().lower() if isinstance(check, str) else ""
+    if named == "reference":
+        return True
+    if named in {"", "none"} and (extraction.get("title") or extraction.get("doi")):
+        return True
+    return False
+
+
 def consensus_fingerprint(submission: Submission) -> str:
-    """Fingerprint used for agreement. Legacy not_applicable hashes collapse here."""
+    """Fingerprint used for agreement. Legacy not_applicable and reference hashes collapse here."""
     if _is_not_applicable_check(submission):
         return canonical_not_applicable_fingerprint()
+    if _is_reference_check(submission):
+        return canonical_reference_fingerprint()
     return submission.fingerprint
 
 
@@ -3084,6 +3114,8 @@ def normalized_stored_fingerprint(submission: Submission, item: Item) -> str | N
         ).hexdigest()
     if _is_not_applicable_check(submission):
         return canonical_not_applicable_fingerprint()
+    if _is_reference_check(submission, item):
+        return canonical_reference_fingerprint()
     return None
 
 
@@ -3098,13 +3130,18 @@ _COUNTED_SKIP_KINDS = (
 
 
 def _fingerprint_backfill_candidate(extraction: object, server_label: str | None) -> bool:
-    """True when a stored row can still need not_applicable or multi-row rewriting."""
+    """True when a stored row can still need fingerprint rewriting."""
     if not isinstance(extraction, dict):
         return False
     if _packed_rows(extraction) is not None:
         return True
     check = extraction.get("check")
     if check == "not_applicable":
+        return True
+    if check == "reference":
+        return True
+    named = check.strip().lower() if isinstance(check, str) else ""
+    if named in {"", "none"} and (extraction.get("title") or extraction.get("doi")):
         return True
     return server_label == NOT_APPLICABLE and check in {None, "", "none"}
 
@@ -3117,7 +3154,7 @@ def backfill_normalized_fingerprints(
     max_batches: int | None = None,
     deadline: float | None = None,
 ) -> set[str]:
-    """Rewrite legacy not_applicable and multi-row fingerprints. Safe to repeat.
+    """Rewrite legacy not_applicable, reference, and multi-row fingerprints. Safe to repeat.
 
     Submissions are read in keyset batches ordered by id. Only extraction,
     label, and fingerprint columns are loaded, and each batch is expired

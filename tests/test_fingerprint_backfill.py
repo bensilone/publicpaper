@@ -11,6 +11,7 @@ from publicpapers.models import Contributor, Item, Paper, Submission
 from publicpapers.service import (
     backfill_normalized_fingerprints,
     canonical_not_applicable_fingerprint,
+    canonical_reference_fingerprint,
     mixed_label_unconfirmed_paper_ids,
     recompute_item,
     utcnow,
@@ -385,7 +386,7 @@ def test_consensus_recomputes_unconfirmed_mixed_label_items(client, monkeypatch)
         paper = session.scalar(select(Paper).where(Paper.doi == "10.9/mixed-label"))
         assert item.confirmed_at is not None
         assert item.confirmed_label == "consistent"
-        assert item.confirmed_fingerprint == fingerprint_value
+        assert item.confirmed_fingerprint == canonical_reference_fingerprint()
         assert item.supporter_count == 6
         dissent = session.scalar(
             select(Contributor).where(Contributor.github_login == "mixed-dissent")

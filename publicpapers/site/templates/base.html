@@ -58,18 +58,17 @@
         </button>
         <nav id="site-nav" class="site-nav">
           <a href="/how-it-works">How it works</a>
-          <a href="/discoveries">Discoveries</a>
-          <a href="/lookup">Look up</a>
-          <a href="/citations">Citations</a>
           <a href="/findings">Findings</a>
           <a href="/leaderboard">Leaderboard</a>
-          <a href="/join.txt">join.txt</a>
+          <a href="/discoveries">Discoveries</a>
+          <a href="/citations">Citation web</a>
+          <a href="/lookup">DOI Lookup</a>
           {% if signed_in %}
           <a href="/my-submissions">My submissions</a>
-          <a href="/me/confirmed">Confirmed studies</a>
           <a href="/me">Account</a>
-          {% endif %}
+          {% else %}
           <a href="/auth/github">Sign in</a>
+          {% endif %}
         </nav>
         <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false" aria-label="Switch to dark theme">
           <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3.5a8.5 8.5 0 1 0 5 14.8A8.2 8.2 0 0 1 15.5 3.5z" fill="currentColor"/></svg>

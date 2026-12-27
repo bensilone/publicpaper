@@ -171,7 +171,7 @@ locals {
     { name = "PUBLICPAPERS_GCS_BUCKET", value = google_storage_bucket.snapshots.name },
     { name = "PUBLICPAPERS_CORPUS_BUCKET", value = google_storage_bucket.corpus.name },
     { name = "PUBLICPAPERS_CLEAN_PASS_WEIGHT", value = "3" },
-    { name = "PUBLICPAPERS_FLAG_WEIGHT", value = "5" },
+    { name = "PUBLICPAPERS_FLAG_WEIGHT", value = "4" },
     { name = "PUBLICPAPERS_CONTACT_EMAIL", value = "contact@publicpaper.org" },
   ]
 }

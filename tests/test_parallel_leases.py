@@ -49,7 +49,7 @@ def test_default_parallel_lease_cap_is_five():
     assert Settings.model_fields["max_leases_per_item"].default == 3
     assert Settings.model_fields["lease_minutes"].default == 30
     assert Settings.model_fields["clean_pass_weight"].default == 3
-    assert Settings.model_fields["flag_weight"].default == 5
+    assert Settings.model_fields["flag_weight"].default == 4
     assert Settings.model_fields["min_model_families"].default == 2
     assert Settings.model_fields["active_frontier_size"].default == 25
 

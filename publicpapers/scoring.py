@@ -1,7 +1,7 @@
 """Consensus weights, cluster flags, and the confirm / do-not-confirm rule.
 
 A clean label needs the clean-pass weight (default 3). A flag label needs the
-flag weight (default 5, inside the 4–7 band). Both are sums of touch weights
+flag weight (default 4, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction-and-label group has to
 outweigh every other group. Confirmation also needs at least two distinct
 model families in that winning group. Unspecified models do not count as a

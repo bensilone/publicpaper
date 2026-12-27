@@ -5951,7 +5951,11 @@ def _compute_leaderboard_rows(
     submissions = func.count(Submission.id)
     confirmed_match = Submission.in_confirmed_result.is_(True) & Paper.confirmed_at.is_not(None)
     confirmed_checks = func.count(case((confirmed_match, Submission.id)))
-    papers_helped = func.count(func.distinct(case((confirmed_match, Item.paper_id))))
+    # Public confirmed-paper credit matches /findings and /api/stats: a paper
+    # whose confirmed items are all not_applicable is finished, but it is not
+    # a public confirmed study.
+    confirmed_paper_match = confirmed_match & _substantive_finding_exists()
+    papers_helped = func.count(func.distinct(case((confirmed_paper_match, Item.paper_id))))
     score = submissions * 1 + confirmed_checks * 10 + papers_helped * 25
     # Group the scalar columns only. contributors.fields is JSON and must not
     # be part of GROUP BY or SELECT DISTINCT.

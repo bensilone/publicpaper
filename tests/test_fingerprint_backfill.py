@@ -340,7 +340,7 @@ def _store_reference_submission(
 
 def test_consensus_recomputes_unconfirmed_mixed_label_items(client, monkeypatch):
     client.app.state.settings.clean_pass_weight = 3
-    client.app.state.settings.flag_weight = 5
+    client.app.state.settings.flag_weight = 4
     item_id = add_paper(
         client,
         doi="10.9/mixed-label",

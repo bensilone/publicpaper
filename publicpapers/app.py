@@ -569,7 +569,7 @@ def create_app(settings: Settings) -> FastAPI:
     def home(request: Request, session: Session = Depends(db_session)):
         papers = recent_confirmed(session)
         stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
-        findings = recent_findings(session, limit=10, cache_seconds=settings.stats_cache_seconds)
+        findings = recent_finding_papers(session, limit=10)
         leaders = leaderboard_rows(
             session,
             limit=10,
@@ -586,7 +586,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
                 "fields_opened": pie_wedges(stats.get("fields_opened") or []),
                 "models": pie_wedges(stats.get("checks_by_model") or []),
-                "findings": findings["findings"],
+                "findings": findings["papers"],
                 "leaders": leaders,
                 "fields": FIELDS,
                 "field_labels": FIELD_LABELS,

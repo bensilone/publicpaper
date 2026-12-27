@@ -60,7 +60,7 @@ Consensus thresholds are environment variables on the service and the jobs:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PUBLICPAPERS_CLEAN_PASS_WEIGHT` | `3` | Weight sum for a consistent result |
-| `PUBLICPAPERS_FLAG_WEIGHT` | `5` | Weight sum for a flagged result (use 4–7) |
+| `PUBLICPAPERS_FLAG_WEIGHT` | `4` | Weight sum for a flagged result (use 4–7) |
 | `PUBLICPAPERS_CLUSTER_MIN_ACCOUNTS` | `4` | Young accounts on one paper before their weight becomes 0 |
 | `PUBLICPAPERS_NEW_ACCOUNT_DAYS` | `30` | GitHub age treated as new |
 | `PUBLICPAPERS_LEASE_MINUTES` | `30` | Assignment lease |

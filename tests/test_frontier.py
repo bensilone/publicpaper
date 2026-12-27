@@ -83,7 +83,7 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     assert settings.active_frontier_size == 25
     assert settings.frontier_cache_ttl_seconds == 60.0
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
-    assert settings.flag_weight == FLAG_WEIGHT == 5
+    assert settings.flag_weight == FLAG_WEIGHT == 4
     assert settings.min_model_families == 2
     assert settings.discovery_rate == 0.30
     assert settings.citation_assignment_rate == 0.20

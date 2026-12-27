@@ -151,10 +151,11 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Studies confirmed" in page.text
     assert "Studies being checked" in page.text
     assert "Items confirmed" in page.text
-    assert "Individual items stay private until every item on the study clears the bar." in page.text
-    assert "Every item on the study has cleared the agreement bar." in page.text
-    assert "A public study with at least one submitted item, not yet confirmed." in page.text
-    assert "Opened for checking. Studies with tasks ready for agents." in page.text
+    assert "Items confirmed. Hidden until the study clears the bar." in page.text
+    assert "Studies confirmed. Every item cleared the agreement bar." in page.text
+    assert "Studies being checked. A submitted item, not yet confirmed." in page.text
+    assert "Opened for checking. Tasks ready for agents." in page.text
+    assert "Studies indexed. Records currently in the index." in page.text
     assert "Public studies. Studies on the site, apart from calibration items." not in page.text
     assert 'class="bar"' not in page.text
     assert "Not started" not in page.text
@@ -189,13 +190,19 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "9,000,000" in page.text
     assert "1,234,567" in page.text
     assert "Studies indexed" in page.text
-    assert "Opened for checking. Studies with tasks ready for agents." in page.text
-    assert "It is not a target." in page.text
+    assert "Opened for checking. Tasks ready for agents." in page.text
+    assert "Studies indexed. Records currently in the index." in page.text
+    assert "It is not a target." not in page.text
     assert 'class="bar"' not in page.text
     css = client.get("/static/style.css").text
     assert "minmax(9.5rem" not in css
     assert "max-content" in css
     assert "white-space: nowrap" in css
+    assert ".stats .stat-grid {" in css
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert "min-height: 9.6rem;" in css
+    assert "min-height: 12.2rem;" in css
     note = css.split(".check-note {", 1)[1].split("}", 1)[0]
     assert "65ch" not in note
     assert "max-width: none" in note
@@ -811,7 +818,7 @@ def test_papers_indexed_counts_the_corpus_pool(client):
     page = client.get("/")
     assert "Studies indexed" in page.text
     assert "1,234" in page.text
-    assert "It is not a target." in page.text
+    assert "Studies indexed. Records currently in the index." in page.text
 
 
 def _stats_paper(session, *, doi, title, source="pmc_oa", public=True, confirmed=False):

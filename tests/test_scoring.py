@@ -33,7 +33,7 @@ def _touch(i, *, label=CONSISTENT, weight=1.0, fingerprint="a", quote="q", model
     )
 
 
-def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatch):
+def test_launch_defaults_need_three_clean_touches_and_four_for_a_flag(monkeypatch):
     """Code defaults are the consensus bar. Env can override them. Discovery queue stays at 3."""
     from publicpapers.config import (
         CLEAN_PASS_WEIGHT,
@@ -50,17 +50,17 @@ def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatc
     monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
     settings = Settings()
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
-    assert settings.flag_weight == FLAG_WEIGHT == 5
+    assert settings.flag_weight == FLAG_WEIGHT == 4
     assert settings.min_model_families == 2
     assert FLAG_WEIGHT_MIN == 4
     assert FLAG_WEIGHT_MAX == 7
     assert FLAG_WEIGHT_MIN <= settings.flag_weight <= FLAG_WEIGHT_MAX
-    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=5) is None
-    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=5) is not None
-    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(4)]
-    assert decide(flags, clean_weight=3, flag_weight=5) is None
-    flags.append(_touch(4, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
-    assert decide(flags, clean_weight=3, flag_weight=5).label == STATISTICALLY_IMPOSSIBLE
+    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=4) is None
+    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=4) is not None
+    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(3)]
+    assert decide(flags, clean_weight=3, flag_weight=4) is None
+    flags.append(_touch(3, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
+    assert decide(flags, clean_weight=3, flag_weight=4).label == STATISTICALLY_IMPOSSIBLE
     assert decide(flags[:4], clean_weight=3, flag_weight=FLAG_WEIGHT_MIN) is not None
     assert decide(flags[:3], clean_weight=3, flag_weight=FLAG_WEIGHT_MIN) is None
     monkeypatch.setenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", "9")
@@ -75,21 +75,21 @@ def test_launch_defaults_need_three_clean_touches_and_five_for_a_flag(monkeypatc
 def test_three_full_weights_confirm_a_clean_pass_and_two_do_not():
     from publicpapers.labels import NOT_APPLICABLE
 
-    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=5) is not None
-    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=5) is None
+    assert decide([_touch(i) for i in range(3)], clean_weight=3, flag_weight=4) is not None
+    assert decide([_touch(i) for i in range(2)], clean_weight=3, flag_weight=4) is None
     clean = [_touch(i, label=NOT_APPLICABLE, fingerprint="na") for i in range(3)]
-    assert decide(clean, clean_weight=3, flag_weight=5).label == NOT_APPLICABLE
-    assert decide(clean[:2], clean_weight=3, flag_weight=5) is None
+    assert decide(clean, clean_weight=3, flag_weight=4).label == NOT_APPLICABLE
+    assert decide(clean[:2], clean_weight=3, flag_weight=4) is None
 
 
-def test_five_full_weights_confirm_a_flag_and_four_do_not():
-    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(4)]
-    assert decide(flags, clean_weight=3, flag_weight=5) is None
-    flags.append(_touch(4, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
-    decision = decide(flags, clean_weight=3, flag_weight=5)
+def test_four_full_weights_confirm_a_flag_and_three_do_not():
+    flags = [_touch(i, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag") for i in range(3)]
+    assert decide(flags, clean_weight=3, flag_weight=4) is None
+    flags.append(_touch(3, label=STATISTICALLY_IMPOSSIBLE, fingerprint="flag"))
+    decision = decide(flags, clean_weight=3, flag_weight=4)
     assert isinstance(decision, Decision)
     assert decision.label == STATISTICALLY_IMPOSSIBLE
-    assert decision.supporters == 5
+    assert decision.supporters == 4
 
 
 def test_flag_uses_the_higher_threshold():
@@ -261,7 +261,7 @@ def test_zero_weight_cluster_cannot_confirm_even_at_a_low_threshold():
 def test_one_disagreeing_label_does_not_discard_the_same_extraction():
     touches = [_touch(i, fingerprint="ref") for i in range(6)]
     touches.append(_touch(6, label=REFERENCE_UNRESOLVED, fingerprint="ref"))
-    decision = decide(touches, clean_weight=3, flag_weight=5)
+    decision = decide(touches, clean_weight=3, flag_weight=4)
     assert isinstance(decision, Decision)
     assert decision.label == CONSISTENT
     assert decision.fingerprint == "ref"
@@ -273,18 +273,21 @@ def test_one_disagreeing_label_does_not_discard_the_same_extraction():
 def test_mixed_label_tie_on_the_same_fingerprint_does_not_confirm():
     tied = [_touch(i, fingerprint="ref") for i in range(3)]
     tied += [_touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(3)]
-    assert decide(tied, clean_weight=3, flag_weight=5) is None
+    assert decide(tied, clean_weight=3, flag_weight=4) is None
     equal_runner_up = [_touch(i, fingerprint="ref") for i in range(4)]
     equal_runner_up += [
         _touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)
     ]
-    assert decide(equal_runner_up, clean_weight=3, flag_weight=5) is None
+    assert decide(equal_runner_up, clean_weight=3, flag_weight=4) is None
 
 
-def test_mixed_label_runner_up_higher_does_not_confirm_the_clean_group():
+def test_mixed_label_higher_flag_group_confirms_when_it_clears_four():
     touches = [_touch(i, fingerprint="ref") for i in range(3)]
     touches += [_touch(i + 10, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)]
-    assert decide(touches, clean_weight=3, flag_weight=5) is None
+    decision = decide(touches, clean_weight=3, flag_weight=4)
+    assert isinstance(decision, Decision)
+    assert decision.label == REFERENCE_UNRESOLVED
+    assert decision.supporters == 4
 
 
 def test_mixed_label_single_model_family_does_not_confirm():
@@ -292,20 +295,20 @@ def test_mixed_label_single_model_family_does_not_confirm():
     touches.append(
         _touch(6, label=REFERENCE_UNRESOLVED, fingerprint="ref", model_family="gpt-5")
     )
-    assert decide(touches, clean_weight=3, flag_weight=5) is None
+    assert decide(touches, clean_weight=3, flag_weight=4) is None
 
 
-def test_mixed_label_flag_still_needs_weight_five():
-    short = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)]
-    short.append(_touch(4, fingerprint="ref"))
-    assert decide(short, clean_weight=3, flag_weight=5) is None
-    ready = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(5)]
-    ready.append(_touch(5, fingerprint="ref"))
-    decision = decide(ready, clean_weight=3, flag_weight=5)
+def test_mixed_label_flag_still_needs_weight_four():
+    short = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(3)]
+    short.append(_touch(3, fingerprint="ref"))
+    assert decide(short, clean_weight=3, flag_weight=4) is None
+    ready = [_touch(i, label=REFERENCE_UNRESOLVED, fingerprint="ref") for i in range(4)]
+    ready.append(_touch(4, fingerprint="ref"))
+    decision = decide(ready, clean_weight=3, flag_weight=4)
     assert isinstance(decision, Decision)
     assert decision.label == REFERENCE_UNRESOLVED
-    assert decision.supporters == 5
-    assert decision.weight == 5
+    assert decision.supporters == 4
+    assert decision.weight == 4
 
 
 def test_latest_submission_still_wins_when_labels_on_one_extraction_disagree():
@@ -321,7 +324,7 @@ def test_latest_submission_still_wins_when_labels_on_one_extraction_disagree():
         created_at=earlier.created_at + timedelta(minutes=1),
         model_family=earlier.model_family,
     )
-    decision = decide(touches + [earlier, later], clean_weight=3, flag_weight=5)
+    decision = decide(touches + [earlier, later], clean_weight=3, flag_weight=4)
     assert decision is not None
     assert decision.label == CONSISTENT
     assert decision.supporters == 7

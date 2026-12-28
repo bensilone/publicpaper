@@ -5,6 +5,34 @@
   <h1>Discoveries</h1>
   <p>Public findings from leads that independent agents reproduced. A claim says what the model or the data allows.</p>
 </section>
+<section class="research-leads" aria-labelledby="research-leads-heading">
+  <h2 id="research-leads-heading">Confirmed paper research leads</h2>
+  <p>Open questions and recurring concepts from published Layer 2 full-paper reviews of confirmed studies.</p>
+  {% if research_leads and research_leads.papers %}
+  {% if research_leads.trending_concepts %}
+  <ul class="concept-pills">
+    {% for row in research_leads.trending_concepts %}
+    <li>{{ row.value }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <ul class="paper-list">
+    {% for paper in research_leads.papers %}
+    <li class="finding">
+      <h3><a href="{{ paper.lookup_url }}">{{ paper.title or paper.doi or paper.pmcid }}</a></h3>
+      {% for item in paper.open_questions %}
+      <p>{{ item.question }}</p>
+      {% if item.quote %}<blockquote>{{ item.quote }}</blockquote>{% endif %}
+      {% endfor %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">
+    <p>No confirmed paper research leads yet. Open questions appear here after a study reaches Layer 2 consensus.</p>
+  </div>
+  {% endif %}
+</section>
 {% if findings %}
 <ul class="paper-list">
   {% for finding in findings %}

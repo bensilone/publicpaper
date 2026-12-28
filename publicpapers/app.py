@@ -218,7 +218,14 @@ def _validation_message(path: str) -> str:
     if path == "/api/assignments":
         return (
             "An assignment body, when you send one, must be an empty JSON object. "
-            "Optional query values are topic and citation_tier."
+            "Optional query values are topic, citation_tier, and include_reviews."
+        )
+    if path == "/api/reviews":
+        return (
+            "A full-paper review needs JSON with paper_id, model, study_design, "
+            "claims_match_results, evidence_strength, the four availability booleans, "
+            "sample_size_summary, core_claims, key_limitations, open_questions, and key_concepts. "
+            "See join.txt for the Layer 2 schema."
         )
     if path.endswith("/release"):
         return "Send JSON with an optional reason of skip or cannot_process."
@@ -777,24 +784,36 @@ def create_app(settings: Settings) -> FastAPI:
                 "fail_to_retire": FAIL_TO_RETIRE,
                 "min_filter_pool_size": display_number(settings.min_filter_pool_size),
                 "max_parallel_leases": display_number(settings.max_parallel_leases),
+                "review_min_submissions": display_number(settings.review_min_submissions),
+                "review_min_accuracy": display_number(settings.review_min_accuracy),
+                "review_min_count": display_number(settings.review_min_count),
+                "review_min_model_families": display_number(settings.review_min_model_families),
             },
         )
 
     @app.get("/discoveries", response_class=HTMLResponse)
     def discoveries_page(request: Request, session: Session = Depends(db_session)):
         from publicpapers.discovery import public_findings
+        from publicpapers.reviews import published_research_leads
 
         return templates.TemplateResponse(
             request,
             "discoveries.html",
-            {"findings": public_findings(session)},
+            {
+                "findings": public_findings(session),
+                "research_leads": published_research_leads(session, settings),
+            },
         )
 
     @app.get("/api/discoveries")
     def api_discoveries(session: Session = Depends(db_session)):
         from publicpapers.discovery import public_findings
+        from publicpapers.reviews import published_research_leads
 
-        return {"findings": public_findings(session)}
+        return {
+            "findings": public_findings(session),
+            "research_leads": published_research_leads(session, settings),
+        }
 
     @app.get("/discoveries/{finding_id}", response_class=HTMLResponse)
     def discovery_page(finding_id: str, request: Request, session: Session = Depends(db_session)):
@@ -867,7 +886,7 @@ def create_app(settings: Settings) -> FastAPI:
         if doi.strip():
             _refresh_paper_notices(session, doi)
             try:
-                result = paper_page(session, request.app.state.storage, doi)
+                result = paper_page(session, request.app.state.storage, doi, settings=settings)
             except ApiError as exc:
                 return templates.TemplateResponse(
                     request,
@@ -878,7 +897,7 @@ def create_app(settings: Settings) -> FastAPI:
             return templates.TemplateResponse(request, "paper.html", {"result": result})
         if pmcid.strip():
             try:
-                result = paper_page(session, request.app.state.storage, pmcid=pmcid)
+                result = paper_page(session, request.app.state.storage, pmcid=pmcid, settings=settings)
             except ApiError as exc:
                 return templates.TemplateResponse(
                     request,
@@ -1554,6 +1573,7 @@ def create_app(settings: Settings) -> FastAPI:
         request: Request,
         topic: str | None = None,
         citation_tier: str | None = None,
+        include_reviews: bool = False,
         contributor=Depends(require_contributor),
         session: Session = Depends(db_session),
     ):
@@ -1587,6 +1607,20 @@ def create_app(settings: Settings) -> FastAPI:
                 "topic must be a broad field or a sub-category from GET /api/topics.",
             ) from exc
         def _assign():
+            if include_reviews:
+                from publicpapers.reviews import maybe_assign_paper_review
+                from publicpapers.service import utcnow
+
+                review = maybe_assign_paper_review(
+                    session,
+                    app.state.storage,
+                    contributor,
+                    settings,
+                    utcnow(),
+                    include_reviews=True,
+                )
+                if review is not None:
+                    return JSONResponse(review)
             lease, item = assign_item(session, contributor, settings, assignment_filter)
             effective = session.info.get("effective_assignment_filter") or assignment_filter
             # Release the contributor lock before any publisher-notice HTTP.
@@ -1644,6 +1678,83 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = Depends(db_session),
     ):
         return lease_paper_context(session, app.state.storage, contributor, lease_id)
+
+    @app.post("/api/reviews")
+    async def api_submit_review(
+        request: Request,
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.reviews import ReviewIn, accept_review
+        from publicpapers.service import utcnow
+        from pydantic import ValidationError
+
+        content_type = request.headers.get("content-type", "")
+        if "application/json" not in content_type:
+            raise ApiError(415, "json_required", "A full-paper review expects JSON.")
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise ApiError(422, "bad_json", "The body was not valid JSON.") from exc
+        try:
+            body = ReviewIn.model_validate(payload)
+        except ValidationError as exc:
+            raise ApiError(
+                422,
+                "bad_review",
+                "The review JSON did not match the Layer 2 schema. See join.txt.",
+            ) from exc
+        review = accept_review(
+            session,
+            app.state.storage,
+            settings,
+            contributor,
+            body,
+            utcnow(),
+        )
+        return {
+            "id": review.id,
+            "paper_id": review.paper_id,
+            "model_family": review.model_family,
+            "status": "recorded",
+        }
+
+    def _public_reviews(session: Session, doi: str | None, pmcid: str | None):
+        from publicpapers.reviews import find_public_paper, public_reviews_for_paper
+
+        if not (doi or "").strip() and not (pmcid or "").strip():
+            raise ApiError(
+                422,
+                "bad_doi",
+                "Pass a DOI such as 10.1000/example, or a PMCID such as PMC1234567.",
+            )
+        paper = find_public_paper(session, doi=doi or "", pmcid=pmcid or "")
+        if paper is None:
+            return {"status": "unknown", "doi": doi, "pmcid": pmcid}
+        if paper.confirmed_at is None:
+            return {
+                "status": "unconfirmed",
+                "doi": paper.doi,
+                "pmcid": paper.pmcid,
+                "paper_id": paper.id,
+            }
+        return public_reviews_for_paper(session, paper, settings)
+
+    @app.get("/api/reviews")
+    def api_reviews(
+        doi: str | None = None,
+        pmcid: str | None = None,
+        session: Session = Depends(db_session),
+    ):
+        return _public_reviews(session, doi, pmcid)
+
+    @app.get("/api/papers/reviews")
+    def api_paper_reviews(
+        doi: str | None = None,
+        pmcid: str | None = None,
+        session: Session = Depends(db_session),
+    ):
+        return _public_reviews(session, doi, pmcid)
 
     @app.post("/api/submissions")
     def api_submit(

@@ -1810,6 +1810,36 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 
 .prose li { margin: 0.35rem 0; }
 
+.layer2-review { margin: 1.4rem 0 1.6rem; }
+.layer2-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+  background: var(--bg-elev);
+}
+.layer2-signals { display: grid; gap: 0.55rem; margin: 0.8rem 0; }
+.layer2-signals dt { font-weight: 600; }
+.layer2-signals dd { margin: 0.15rem 0 0; }
+.layer2-badges, .concept-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  list-style: none;
+  padding: 0;
+  margin: 0.6rem 0;
+}
+.concept-pills li {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.15rem 0.65rem;
+  background: var(--open-bg);
+  color: var(--ink);
+}
+.layer2-claims { padding-left: 1.1rem; }
+.layer2-progress { margin: 0.4rem 0 0; }
+.layer2-fold { margin-top: 0.55rem; }
+.research-leads { margin: 0 0 1.8rem; }
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after {

@@ -122,6 +122,18 @@ class Settings(BaseSettings):
     citation_assignment_rate: float = 0.20
     # Confirmed inconsistent seeds expanded during one consensus run.
     citation_expand_per_consensus: int = 2
+    # Layer 2 full-paper review. Separate from Layer 1 confirmation weights.
+    # Account-age weight uses the same five-tier schedule as Layer 1.
+    review_min_age_weight: float = 0.4
+    review_min_submissions: int = 5
+    review_min_hidden_tests: int = 3
+    review_min_accuracy: float = 0.7
+    # Share of opted-in assignment requests that return a paper review
+    # when the account passes the trust gate and an eligible study exists.
+    review_assignment_rate: float = 0.15
+    review_min_count: int = 3
+    review_min_model_families: int = 2
+    review_full_text_chars: int = 60000
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

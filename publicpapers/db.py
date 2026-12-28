@@ -23,6 +23,10 @@ _JSON_COLUMNS = (
     ("submissions", "server_evidence"),
     ("private_logs", "payload"),
     ("cluster_flags", "contributor_ids"),
+    ("paper_reviews", "core_claims"),
+    ("paper_reviews", "key_limitations"),
+    ("paper_reviews", "open_questions"),
+    ("paper_reviews", "key_concepts"),
 )
 
 
@@ -209,6 +213,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_nullable_json(engine, "submissions", "benign_explanations_checked")
     _add_nullable_text(engine, "submissions", "disproval_note")
     _ensure_corpus_field_counts(engine)
+    _ensure_paper_reviews(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -389,6 +394,24 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_citation_queue_priority ON citation_queue (priority)",
     "CREATE INDEX IF NOT EXISTS ix_citation_queue_paper ON citation_queue (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_citation_expansions_paper ON citation_expansions (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_paper_reviews_paper_id ON paper_reviews (paper_id)",
+    "CREATE INDEX IF NOT EXISTS ix_paper_reviews_contributor_id ON paper_reviews (contributor_id)",
+    "CREATE INDEX IF NOT EXISTS ix_paper_reviews_model_family ON paper_reviews (model_family)",
+    """
+    CREATE INDEX IF NOT EXISTS ix_paper_reviews_paper_live
+    ON paper_reviews (paper_id)
+    WHERE voided_at IS NULL
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_paper_review_live
+    ON paper_reviews (paper_id, contributor_id)
+    WHERE voided_at IS NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_papers_review_pool
+    ON papers (confirmed_at)
+    WHERE confirmed_at IS NOT NULL AND public = true AND retracted = false
+    """,
 )
 
 
@@ -1109,6 +1132,64 @@ def _ensure_corpus_field_counts(engine) -> None:
         CREATE TABLE IF NOT EXISTS corpus_field_counts (
             field TEXT NOT NULL PRIMARY KEY,
             count INTEGER NOT NULL
+        )
+        """,
+    )
+
+
+def _ensure_paper_reviews(engine) -> None:
+    """Create paper_reviews when this revision is the first to need it.
+
+    create_all already builds the table on a new database. This statement is
+    the path for a database that booted before the table existed. A second
+    boot finds the table and does nothing. Layer 2 reviews stay off Layer 1.
+    """
+    if "paper_reviews" in set(inspect(engine).get_table_names()):
+        return
+    if engine.dialect.name == "postgresql":
+        created = "TIMESTAMPTZ NOT NULL"
+        voided = "TIMESTAMPTZ"
+        json_type = "JSONB NOT NULL DEFAULT '[]'::jsonb"
+        bool_true = "BOOLEAN NOT NULL DEFAULT false"
+    else:
+        created = "DATETIME NOT NULL"
+        voided = "DATETIME"
+        json_type = "JSON NOT NULL DEFAULT '[]'"
+        bool_true = "BOOLEAN NOT NULL DEFAULT 0"
+    _run_ddl(
+        engine,
+        f"""
+        CREATE TABLE IF NOT EXISTS paper_reviews (
+            id VARCHAR(36) NOT NULL PRIMARY KEY,
+            paper_id VARCHAR(36) NOT NULL REFERENCES papers (id),
+            contributor_id VARCHAR(36) NOT NULL REFERENCES contributors (id),
+            model VARCHAR(200) NOT NULL,
+            model_family VARCHAR(32) NOT NULL,
+            study_design VARCHAR(32) NOT NULL,
+            claims_match_results VARCHAR(32) NOT NULL,
+            evidence_strength VARCHAR(32) NOT NULL,
+            data_available {bool_true},
+            code_available {bool_true},
+            preregistered {bool_true},
+            conflicts_disclosed {bool_true},
+            sample_size_summary VARCHAR(200) NOT NULL DEFAULT '',
+            core_claims {json_type},
+            key_limitations {json_type},
+            open_questions {json_type},
+            key_concepts {json_type},
+            created_at {created},
+            voided_at {voided},
+            CONSTRAINT ck_paper_review_study_design CHECK (
+                study_design IN ('rct', 'observational', 'meta_analysis', 'in_vitro',
+                'computational', 'case_study', 'review', 'other')
+            ),
+            CONSTRAINT ck_paper_review_claims_match CHECK (
+                claims_match_results IN ('supported', 'mostly_supported', 'overstated')
+            ),
+            CONSTRAINT ck_paper_review_evidence_strength CHECK (
+                evidence_strength IN ('strong', 'moderate', 'preliminary', 'inconclusive')
+            ),
+            CONSTRAINT ck_paper_review_sample_size CHECK (length(sample_size_summary) <= 200)
         )
         """,
     )

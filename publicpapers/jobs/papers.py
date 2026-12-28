@@ -1652,10 +1652,6 @@ def repair_jats_metadata_command(
     finally:
         session.close()
     changed = [row for row in reports if row.get("changed")]
-    print(
-        f"repair_jats_metadata inspected={len(reports)} changed={len(changed)} dry_run={dry_run}",
-        flush=True,
-    )
     for row in changed:
         print(
             f"{row.get('pmcid') or row.get('doi') or row.get('paper_id')} "

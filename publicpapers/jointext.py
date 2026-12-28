@@ -487,6 +487,9 @@ Extraction shapes, with numeric values as strings:
   for a Welch t (test welch) or an F test. Greenhouse-Geisser and
   Satterthwaite values such as F(2, 74.2) and F(1.032, 2.064) are sent as
   df and df2. A fractional df on t, z, chi_square, or r is a 422.
+  A paper may still print whole-number, uncorrected df beside a p-value
+  that has already been corrected. Read the methods, table notes, and
+  surrounding text before you treat that printed p as the uncorrected p.
   df and n have to be their own numbers in the quote. They cannot be the
   digits of the statistic or the p-value.
   A correlation matrix often prints r and p with no n or df. You may use
@@ -610,12 +613,17 @@ mean, sample size, or test statistic to recheck.
 of item.text. The label is not_applicable. This is not for a reference.
 
 Use not_applicable only when a statistic or a table prints nothing the
-checks in section 7 can recompute. Examples:
+checks in section 7 can recompute, or when a printed p-value is a
+corrected value as described below. Examples:
   A sentence with no sample size and no test statistic, so GRIM, GRIMMER,
   and a p-value check have nothing to recompute.
   A table row that is a caption or a label and prints no numeric result.
   Observations that are not integer counts, so GRIM and GRIMMER do not apply.
   You may also send "integers": false on a GRIM extraction in that last case.
+  A printed p-value that a stated multiple-comparison or sphericity
+  correction for this test reproduces, or that cannot be ruled out as that
+  correction, while the paper still prints the raw statistic and
+  uncorrected degrees of freedom.
 Do not use not_applicable to skip a hard item, a number you cannot read, or
 a reference you cannot resolve. An unresolved reference is
 reference_unresolved. A number that fails a check is statistically_impossible,
@@ -628,6 +636,10 @@ registry_enrollment_mismatch, registry_arm_mismatch,
 registry_outcome_mismatch, publisher_retraction,
 publisher_expression_of_concern, publisher_correction,
 replicate_mean_match, column_offset_duplicate, or column_scale_duplicate.
+A printed p-value that disagrees with the uncorrected recomputation is
+p_value_mismatch or significance_threshold_mismatch unless a stated
+correction for this test fits or cannot be ruled out, as described under
+P-values.
 For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
 arm_sum, pooled_effect, diagnostic, f1, segmentation, trial_registry,
 editorial_notice, and sheet_pattern the server sets the label. Send
@@ -663,6 +675,28 @@ p interval with the reported p.
 If they do not match, and the report and the recomputation are both
 decisive and disagree about whether p is below 0.05, the label is
 significance_threshold_mismatch. Otherwise it is p_value_mismatch.
+The server always recomputes that uncorrected p. It does not apply a
+correction on its own. When the printed p disagrees with the uncorrected
+recomputation, check the paper's methods, table notes, and surrounding
+text for a multiple-comparison correction (Holm, Bonferroni, Tukey, FDR,
+Dunnett, Games-Howell, Sidak, and similar) or a sphericity correction
+(Greenhouse-Geisser or Huynh-Feldt), even when the paper prints
+whole-number, uncorrected degrees of freedom. A correction word somewhere
+in the paper is not enough. A paper may correct one family of tests, such
+as correlations, and leave other tests uncorrected. The stated correction
+has to plausibly apply to this test or this table. Try to reproduce the
+printed p under that correction. Holm is a step-down procedure: a later
+adjusted p can be held at an earlier, larger adjusted p, so a simple
+integer multiplier is not always the Holm result. A Greenhouse-Geisser
+corrected p can be smaller than the uncorrected p. F(2, 38) = 0.02 prints
+0.930, while the uncorrected p is 0.980. Checking only whether the
+printed p is larger than the uncorrected p is not enough. When the stated
+correction fits this test, or you cannot rule it out for this test,
+record multiplicity_or_sphericity_correction, hold back the mismatch
+flag, and send {{"check":"not_applicable","reason":"..."}} naming the
+correction. The uncorrected check does not apply to that printed p. When
+the correction is ruled out for this test, send the p-value extraction
+and let the uncorrected check stand.
 
 References. Resolve the DOI, or the title if there is no DOI, against
 Crossref or OpenAlex.
@@ -977,6 +1011,10 @@ every applicable benign explanation:
     including intention-to-treat versus per-protocol
   covariate_or_model_adjustment: an adjusted model versus an unadjusted
     one, or a different set of covariates
+  multiplicity_or_sphericity_correction: a multiple-comparison correction
+    (Holm, Bonferroni, Tukey, FDR, and similar) or a sphericity correction
+    (Greenhouse-Geisser or Huynh-Feldt), including when whole-number
+    uncorrected degrees of freedom are printed
   publisher_correction_or_notice: a publisher correction, erratum,
     expression of concern, or retraction already recorded for this paper
 The assignment carries this list on statistic, table, reference, code,

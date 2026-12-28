@@ -31,6 +31,10 @@ BENIGN_EXPLANATIONS = (
         "An adjusted model versus an unadjusted one, or a different set of covariates.",
     ),
     (
+        "multiplicity_or_sphericity_correction",
+        "A multiple-comparison correction (Holm, Bonferroni, Tukey, FDR, Dunnett, Games-Howell, Sidak, and similar) or a sphericity correction (Greenhouse-Geisser or Huynh-Feldt), including when the paper prints whole-number uncorrected degrees of freedom.",
+    ),
+    (
         "publisher_correction_or_notice",
         "A publisher correction, erratum, expression of concern, or retraction already recorded for this paper.",
     ),
@@ -48,7 +52,8 @@ BEFORE_INCONSISTENT = (
     "Check every applicable benign explanation: rounding or truncation, "
     "a PDF or OCR misread, a unit or scale conversion, a different subgroup "
     "or denominator (including intention-to-treat versus per-protocol), "
-    "an adjusted versus unadjusted model, and any publisher correction or "
+    "an adjusted versus unadjusted model, a multiple-comparison or "
+    "sphericity correction, and any publisher correction or "
     "notice already recorded for this paper. "
     "Send benign_explanations_checked with the keys you checked, and "
     "disproval_note with what you found. Omit both fields when you have nothing to record."

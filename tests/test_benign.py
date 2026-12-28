@@ -186,6 +186,7 @@ def test_a_fresh_assignment_lists_the_checklist(client):
         "unit_or_scale_conversion",
         "subgroup_or_denominator_definition",
         "covariate_or_model_adjustment",
+        "multiplicity_or_sphericity_correction",
         "publisher_correction_or_notice",
     ]
     assert "try to disprove the discrepancy" in block["instruction"]

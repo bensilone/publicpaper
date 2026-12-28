@@ -405,11 +405,12 @@ class CorpusFieldCount(Base):
 
 
 class HomepageSnapshot(Base):
-    """Last public homepage payload. One row, shared by every web process.
+    """Last public snapshot payload. One row, shared by every web process.
 
-    GET / reads this row instead of regrouping the corpus. A refresh writes a
-    new payload on the homepage snapshot cadence. ``refresh_started_at`` is a
-    short lease so two processes do not rebuild the same snapshot at once.
+    GET /, ``/api/stats``, ``/leaderboard``, and ``/api/leaderboard`` read
+    this row instead of regrouping the corpus. A refresh writes a new payload
+    on the snapshot cadence. ``refresh_started_at`` is a short lease so two
+    processes do not rebuild the same snapshot at once.
     """
 
     __tablename__ = "homepage_snapshots"

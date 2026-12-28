@@ -31,7 +31,13 @@ from publicpapers.db import (
     make_session_factory,
 )
 from publicpapers.fields import FIELD_LABELS, FIELDS
-from publicpapers.homepage import homepage_data, wait_for_homepage_refresh, warm_homepage_snapshot
+from publicpapers.homepage import (
+    homepage_data,
+    snapshot_leaderboard,
+    snapshot_stats,
+    wait_for_homepage_refresh,
+    warm_homepage_snapshot,
+)
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
 from publicpapers.jointext import agent_prompt, display_number, render_join_text
@@ -290,7 +296,7 @@ def cors_allow_origins(canonical: str) -> list[str]:
 
 
 def _set_homepage_cache_headers(response: Response, snapshot_seconds: int) -> None:
-    """Homepage HTML includes sign-in links, so shared caches must not reuse it.
+    """Session-aware HTML includes sign-in links, so shared caches must not reuse it.
 
     The data snapshot is public. The rendered page is not: ``signed_in`` comes
     from the session cookie or Authorization header.
@@ -304,6 +310,26 @@ def _set_homepage_cache_headers(response: Response, snapshot_seconds: int) -> No
         )
         return
     response.headers["Cache-Control"] = "private, no-cache"
+
+
+def _public_json_cache_headers(snapshot_seconds: int, stats_cache_seconds: int) -> dict[str, str]:
+    """Public JSON may be reused by shared caches. Snapshot cadence wins when it is on."""
+    if snapshot_seconds > 0:
+        browser_age = min(60, snapshot_seconds)
+        stale = max(0, snapshot_seconds - browser_age)
+        return {
+            "Cache-Control": (
+                f"public, max-age={browser_age}, stale-while-revalidate={stale}"
+            )
+        }
+    if stats_cache_seconds > 0:
+        return {
+            "Cache-Control": (
+                f"public, max-age={stats_cache_seconds}, "
+                f"stale-while-revalidate={stats_cache_seconds}"
+            )
+        }
+    return {"Cache-Control": "no-store"}
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -637,13 +663,19 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/stats")
     def api_stats(session: Session = Depends(db_session)):
-        payload = public_stats(session, cache_seconds=settings.stats_cache_seconds)
-        ttl = settings.stats_cache_seconds
-        if ttl > 0:
-            cache_control = f"public, max-age={ttl}, stale-while-revalidate={ttl}"
+        snapshot_seconds = settings.homepage_snapshot_seconds
+        if snapshot_seconds > 0:
+            payload = snapshot_stats(
+                session,
+                cache_seconds=snapshot_seconds,
+                session_factory=app.state.Session,
+            )
         else:
-            cache_control = "no-store"
-        return JSONResponse(payload, headers={"Cache-Control": cache_control})
+            payload = public_stats(session, cache_seconds=settings.stats_cache_seconds)
+        return JSONResponse(
+            payload,
+            headers=_public_json_cache_headers(snapshot_seconds, settings.stats_cache_seconds),
+        )
 
     @app.get("/api/topics")
     def api_topics():
@@ -792,19 +824,31 @@ def create_app(settings: Settings) -> FastAPI:
             name, since = parse_leaderboard_window(window)
         except ApiError:
             name, since = "all", None
-        return templates.TemplateResponse(
+        snapshot_seconds = settings.homepage_snapshot_seconds
+        if snapshot_seconds > 0:
+            rows = snapshot_leaderboard(
+                session,
+                name,
+                cache_seconds=snapshot_seconds,
+                session_factory=app.state.Session,
+            )
+        else:
+            rows = leaderboard_rows(
+                session,
+                since=since,
+                window=name,
+                cache_seconds=settings.stats_cache_seconds,
+            )
+        response = templates.TemplateResponse(
             request,
             "leaderboard.html",
             {
-                "rows": leaderboard_rows(
-                    session,
-                    since=since,
-                    window=name,
-                    cache_seconds=settings.stats_cache_seconds,
-                ),
+                "rows": rows,
                 "window": name,
             },
         )
+        _set_homepage_cache_headers(response, snapshot_seconds)
+        return response
 
     @app.get("/how-it-works", response_class=HTMLResponse)
     def how_it_works(request: Request):
@@ -1920,15 +1964,25 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/leaderboard")
     def api_leaderboard(window: str = "all", session: Session = Depends(db_session)):
         name, since = parse_leaderboard_window(window)
-        return {
-            "window": name,
-            "contributors": leaderboard_rows(
+        snapshot_seconds = settings.homepage_snapshot_seconds
+        if snapshot_seconds > 0:
+            contributors = snapshot_leaderboard(
+                session,
+                name,
+                cache_seconds=snapshot_seconds,
+                session_factory=app.state.Session,
+            )
+        else:
+            contributors = leaderboard_rows(
                 session,
                 since=since,
                 window=name,
                 cache_seconds=settings.stats_cache_seconds,
-            ),
-        }
+            )
+        return JSONResponse(
+            {"window": name, "contributors": contributors},
+            headers=_public_json_cache_headers(snapshot_seconds, settings.stats_cache_seconds),
+        )
 
     return app
 

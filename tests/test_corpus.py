@@ -32,6 +32,7 @@ from publicpapers.corpus.parse import (
     parse_inventory_csv,
     parse_list_objects,
     parse_oa_listing,
+    pmc_oa_https_url,
     plos_xml_url,
     scan_flags,
     supplementary_files,
@@ -43,6 +44,8 @@ from publicpapers.corpus.sample import sample_indexed, sample_statement
 from publicpapers.corpus.sources import (
     ArchiveParseMiss,
     EuropePmcBackfill,
+    PmcOaBackfill,
+    _pmc_draft,
     archive_may_finish,
     iter_limited_batches,
 )
@@ -283,6 +286,142 @@ def test_pmc_inventory_and_metadata():
         require_checkable=True,
     )
     assert closed is None
+
+
+def test_pmc_oa_s3_urls_become_https():
+    assert pmc_oa_https_url(
+        "s3://pmc-oa-opendata/PMC10000000.1/PMC10000000.1.xml?md5=a332a3d562c0f8576fbc075a72cec512"
+    ) == "https://pmc-oa-opendata.s3.amazonaws.com/PMC10000000.1/PMC10000000.1.xml"
+    assert pmc_oa_https_url(
+        "https://pmc-oa-opendata.s3.amazonaws.com/PMC1.1/PMC1.1.xml?md5=abc"
+    ) == "https://pmc-oa-opendata.s3.amazonaws.com/PMC1.1/PMC1.1.xml"
+    assert pmc_oa_https_url("s3://other-bucket/PMC1.1/PMC1.1.xml") == "s3://other-bucket/PMC1.1/PMC1.1.xml"
+    draft = draft_from_pmc_metadata(
+        {
+            "pmcid": "PMC10000000",
+            "pmid": "37471719",
+            "title": "Editorial",
+            "citation": "Chic Med Exam. 1867 Jan;8(1):54-64.",
+            "is_pmc_openaccess": True,
+            "license_code": "CC0",
+            "xml_url": "s3://pmc-oa-opendata/PMC10000000.1/PMC10000000.1.xml?md5=a332a3d562c0f8576fbc075a72cec512",
+            "media_urls": [
+                "s3://pmc-oa-opendata/PMC10000000.1/supplement-s1.csv?md5=83ffa86a228d7eca6e9e44e6243412ca"
+            ],
+            "is_retracted": False,
+        },
+        require_checkable=True,
+    )
+    assert draft is not None
+    assert draft.xml_url == "https://pmc-oa-opendata.s3.amazonaws.com/PMC10000000.1/PMC10000000.1.xml"
+    assert draft.manifest[0]["url"] == (
+        "https://pmc-oa-opendata.s3.amazonaws.com/PMC10000000.1/supplement-s1.csv"
+    )
+
+
+def _pmc_meta(**overrides):
+    payload = {
+        "pmcid": "PMC4242",
+        "pmid": "4242",
+        "doi": "10.1000/example.assign",
+        "title": "Example study of a treated group",
+        "citation": "Example Journal. 2020;1:1",
+        "is_pmc_openaccess": True,
+        "license_code": "cc-by",
+        "xml_url": "s3://pmc-oa-opendata/PMC4242.1/PMC4242.1.xml?md5=abc",
+        "media_urls": [],
+        "is_retracted": False,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_pmc_draft_fetches_https_for_s3_xml_url():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert request.url.scheme == "https"
+        assert request.url.host == "pmc-oa-opendata.s3.amazonaws.com"
+        return httpx.Response(200, content=ARTICLE)
+
+    http = PoliteClient(
+        "agents@publicpapers.io",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        pace=False,
+    )
+    draft = _pmc_draft(http, _pmc_meta(), require_checkable=True, known=None)
+    assert draft is not None
+    assert draft.xml_url == "https://pmc-oa-opendata.s3.amazonaws.com/PMC4242.1/PMC4242.1.xml"
+    assert draft.has_tables is True
+    assert seen == ["https://pmc-oa-opendata.s3.amazonaws.com/PMC4242.1/PMC4242.1.xml"]
+
+
+def test_pmc_draft_skips_unsupported_xml_url_scheme():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected fetch {request.url}")
+
+    http = PoliteClient(
+        "agents@publicpapers.io",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        pace=False,
+    )
+    skipped = _pmc_draft(
+        http,
+        _pmc_meta(xml_url="ftp://example.test/PMC4242.1.xml"),
+        require_checkable=True,
+        known=None,
+    )
+    assert skipped is None
+    kept = _pmc_draft(
+        http,
+        _pmc_meta(xml_url="s3://other-bucket/PMC4242.1/PMC4242.1.xml"),
+        require_checkable=False,
+        known=None,
+    )
+    assert kept is not None
+    assert kept.xml_url == "s3://other-bucket/PMC4242.1/PMC4242.1.xml"
+    assert kept.xml is None
+
+
+def test_pmc_oa_backfill_continues_after_unsupported_xml_url():
+    listing = b"""<?xml version="1.0"?>
+    <ListBucketResult>
+      <Contents><Key>metadata/PMC4242.1.json</Key></Contents>
+      <Contents><Key>metadata/PMC4243.1.json</Key></Contents>
+      <IsTruncated>false</IsTruncated>
+    </ListBucketResult>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path in {"", "/"}:
+            return httpx.Response(200, content=listing)
+        if path.endswith("metadata/PMC4242.1.json"):
+            return httpx.Response(200, json=_pmc_meta(xml_url="ftp://example.test/bad.xml"))
+        if path.endswith("metadata/PMC4243.1.json"):
+            return httpx.Response(
+                200,
+                json=_pmc_meta(
+                    pmcid="PMC4243",
+                    pmid="4243",
+                    doi="10.1000/example.assign.2",
+                    xml_url="s3://pmc-oa-opendata/PMC4243.1/PMC4243.1.xml?md5=def",
+                ),
+            )
+        if path.endswith("PMC4243.1/PMC4243.1.xml"):
+            return httpx.Response(200, content=ARTICLE)
+        return httpx.Response(404)
+
+    http = PoliteClient(
+        "agents@publicpapers.io",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        pace=False,
+    )
+    source = PmcOaBackfill(http, batch_size=10, require_checkable=True)
+    batches = list(source.batches(""))
+    drafts = [draft for _cursor, batch in batches for draft in batch]
+    assert [draft.pmcid for draft in drafts] == ["PMC4243"]
+    assert drafts[0].xml_url == "https://pmc-oa-opendata.s3.amazonaws.com/PMC4243.1/PMC4243.1.xml"
 
 
 def test_preprint_and_plos_parsers():

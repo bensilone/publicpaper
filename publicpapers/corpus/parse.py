@@ -10,6 +10,7 @@ import io
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from urllib.parse import urlsplit
 
 from publicpapers.corpus.dedupe import clean_doi, clean_pmcid, clean_pmid
 from publicpapers.corpus.license import classify_license, stricter
@@ -35,6 +36,10 @@ _SUPPL_NAME = re.compile(
     r"(supplement|supp\.|_s\d|-s\d|mmc\d|\.xlsx|\.xls|\.csv|\.tsv|\.zip|\.docx|\.tar|\.gz)",
     re.I,
 )
+# PMC OA metadata publishes s3:// object URLs. The public bucket is read over
+# anonymous HTTPS, matching the ListObjects and GET URLs already used by ingest.
+_PMC_OA_BUCKET = "pmc-oa-opendata"
+_PMC_OA_HTTPS = "https://pmc-oa-opendata.s3.amazonaws.com/"
 _PLOS_JOURNAL = {
     "plos biology": "biology",
     "plos medicine": "medicine",
@@ -352,14 +357,16 @@ def draft_from_pmc_metadata(payload: dict, *, require_checkable: bool) -> Corpus
     if not decision.keep and not retracted:
         return None
     pmcid = clean_pmcid(str(payload.get("pmcid") or ""))
-    files = supplementary_from_urls([str(item) for item in payload.get("media_urls") or [] if item])
+    files = supplementary_from_urls(
+        [pmc_oa_https_url(str(item)) for item in payload.get("media_urls") or [] if item]
+    )
     citation = str(payload.get("citation") or "")
     year = _year_in(citation) or _year_in(str(payload.get("title") or ""))
     journal = citation.split(".", 1)[0].strip() if "." in citation else None
     title = str(payload.get("title") or "")[:2000]
     field = field_from_text(f"{title} {journal or ''}") or "medicine"
     has_suppl = bool(files)
-    xml_url = _strip_md5(str(payload.get("xml_url") or "")) or None
+    xml_url = pmc_oa_https_url(str(payload.get("xml_url") or "")) or None
     if require_checkable and not has_suppl and not xml_url and not retracted:
         return None
     source_url = f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmcid}/" if pmcid else (xml_url or "")
@@ -539,6 +546,19 @@ def _open_xml_stream(payload: bytes):
 
         return gzip.GzipFile(fileobj=io.BytesIO(payload))
     return io.BytesIO(payload)
+
+
+def pmc_oa_https_url(url: str) -> str:
+    """Return a fetchable PMC OA URL. Public s3:// objects become HTTPS."""
+    text = _strip_md5((url or "").strip())
+    if not text:
+        return ""
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() == "s3" and parsed.netloc.lower() == _PMC_OA_BUCKET:
+        key = parsed.path.lstrip("/")
+        if key:
+            return _PMC_OA_HTTPS + key
+    return text
 
 
 def _strip_md5(url: str) -> str:

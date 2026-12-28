@@ -4,6 +4,10 @@
 prints the same list and writes nothing. `--reopen` voids those items'
 live submissions so they can be checked again. A DOI, PMCID, paper id,
 or item id is required to reopen.
+
+`restore-etal --dry-run` reports reference items and metadata-mismatch
+results affected by a dropped et-al marker. `restore-etal` writes those
+corrections. A second run changes nothing.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import argparse
 
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
+from publicpapers.etal_restore import restore_dropped_etal
 from publicpapers.pvalue_reopen import confirmed_pvalue_flags, reopen_confirmed_pvalue_flags
 from publicpapers.service import ApiError, repair_item_texts
 from publicpapers.storage import build_storage
@@ -21,6 +26,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Maintain stored items")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("repair-encoding")
+    restore = sub.add_parser(
+        "restore-etal",
+        help="Restore dropped et-al markers and re-check affected reference mismatches.",
+    )
+    restore.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the counts that would change and write nothing.",
+    )
     flags = sub.add_parser(
         "pvalue-flags",
         help="List confirmed p-value flags, or reopen them for another review.",
@@ -47,10 +61,46 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "repair-encoding":
         return repair_encoding()
+    if args.cmd == "restore-etal":
+        return restore_etal(dry_run=bool(args.dry_run))
     if args.cmd == "pvalue-flags":
         return pvalue_flags(args)
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def restore_etal(*, dry_run: bool) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    # No init_db here: a dry run must not run startup schema checks or
+    # backfills, which can write.
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        if dry_run and engine.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            # The database itself refuses any write in this transaction.
+            session.execute(text("SET TRANSACTION READ ONLY"))
+            session.execute(text("SET LOCAL statement_timeout = '120s'"))
+        result = restore_dropped_etal(session, storage, settings, dry_run=dry_run)
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
+    finally:
+        session.close()
+    mode = "dry-run" if dry_run else "wrote"
+    print(
+        f"restore-etal {mode} "
+        f"papers_scanned={result['papers_scanned']} "
+        f"papers_without_snapshot={result['papers_without_snapshot']} "
+        f"items_updated={result['items_updated']} "
+        f"submissions_corrected={result['submissions_corrected']} "
+        f"skipped_unpaired={result['skipped_unpaired']}",
+        flush=True,
+    )
+    return 0
 
 
 def repair_encoding() -> int:

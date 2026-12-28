@@ -246,9 +246,14 @@ The homepage checks-by-model chart counts recorded public submissions.
   Generator code and the 1,105-seed list are vendored from rngdetect
   (Apache-2.0); see `publicpapers/checks/rng/NOTICE`.
 - **References.** The DOI or title is resolved through Crossref, with OpenAlex
-  as a fallback. Title, family names, and year are compared. Retraction comes
+  as a fallback. Title, family names, and year are compared. A citation that
+  ends a shortened author list with et al. matches when those printed authors
+  are the first authors of the record, in order. Retraction comes
   from Crossref `update-to` / title / relation fields and, when configured,
-  a Retraction Watch CSV (`PUBLICPAPERS_RETRACTION_WATCH_CSV`).
+  a Retraction Watch CSV (`PUBLICPAPERS_RETRACTION_WATCH_CSV`). After the
+  parser keeps JATS `<etal/>` as text, re-check stored mismatches with
+  `python -m publicpapers items restore-etal --dry-run` and then
+  `python -m publicpapers items restore-etal`.
 
 ## GCP
 

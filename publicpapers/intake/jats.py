@@ -341,6 +341,11 @@ def _text(element: ET.Element) -> str:
 
     parts: list[str] = []
     for node in element.iter():
+        # JATS marks a shortened author list with an empty <etal/>. The tag
+        # has no text, so collecting node.text alone drops "et al." and the
+        # citation reads as if every author had been printed.
+        if local(node.tag) == "etal" and not (node.text or "").strip():
+            parts.append("et al.")
         if node.text:
             parts.append(node.text)
         if node.tail:

@@ -29,6 +29,7 @@ from publicpapers.corpus.parse import (
     iter_archive_members,
     parse_list_objects,
     parse_oa_listing,
+    pmc_oa_https_url,
 )
 from publicpapers.corpus.pipeline import Known
 from publicpapers.corpus.records import CorpusDraft
@@ -570,11 +571,23 @@ def _pmc_draft(http: PoliteClient, meta: dict, *, require_checkable: bool, known
         return None
     if draft.retracted:
         return draft
-    if not draft.xml_url:
+    xml_url = pmc_oa_https_url(draft.xml_url) if draft.xml_url else ""
+    if xml_url:
+        draft.xml_url = xml_url
+    if not xml_url:
         if require_checkable and not draft.checkable:
             return None
         return draft
-    response = http.get(draft.xml_url)
+    if not _http_url(xml_url):
+        if require_checkable and not draft.checkable:
+            return None
+        return draft
+    try:
+        response = http.get(xml_url)
+    except httpx.UnsupportedProtocol:
+        if require_checkable and not draft.checkable:
+            return None
+        return draft
     if response.status_code != 200 or len(response.content) > _MAX_XML:
         if require_checkable and not draft.checkable:
             return None
@@ -583,7 +596,7 @@ def _pmc_draft(http: PoliteClient, meta: dict, *, require_checkable: bool, known
         response.content,
         source="pmc_oa",
         source_url=draft.source_url,
-        xml_url=draft.xml_url,
+        xml_url=xml_url,
         source_open=True,
         default_field=draft.field,
         require_checkable=require_checkable,
@@ -832,3 +845,8 @@ def _load_json(cursor: str) -> dict:
     except json.JSONDecodeError:
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _http_url(url: str) -> bool:
+    lowered = url.lower()
+    return lowered.startswith("http://") or lowered.startswith("https://")

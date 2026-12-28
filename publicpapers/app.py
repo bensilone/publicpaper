@@ -6,6 +6,7 @@ import logging
 import secrets
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
@@ -111,6 +112,23 @@ templates = Jinja2Templates(
     context_processors=[_signed_in_context],
 )
 logger = logging.getLogger("publicpapers")
+
+
+def human_date(value: str | None) -> str:
+    """Format an ISO timestamp as 'Sep 26, 2014' for HTML pages."""
+    if not value:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    return f"{parsed.strftime('%b')} {parsed.day}, {parsed.year}"
+
+
+templates.env.filters["human_date"] = human_date
 
 
 class PreferencesIn(BaseModel):
@@ -1537,7 +1555,10 @@ def create_app(settings: Settings) -> FastAPI:
             raise
 
     @app.get("/me", response_class=HTMLResponse)
-    def me_page(request: Request, contributor=Depends(require_contributor)):
+    def me_page(request: Request, session: Session = Depends(db_session)):
+        contributor = _session_contributor(request, session)
+        if contributor is None:
+            return RedirectResponse("/auth", status_code=302)
         return templates.TemplateResponse(
             request,
             "me.html",

@@ -20,13 +20,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from publicpapers.article import readable_article
+from publicpapers.article import readable_review_article
 from publicpapers.config import Settings
 from publicpapers.context import snapshot_bytes
 from publicpapers.corpus.license import classify_license
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
 from publicpapers.models import Contributor, CorpusPaper, Paper, PaperReview, Submission
 from publicpapers.storage import Storage
+from publicpapers.textrepair import repair_utf8_mojibake_runs
 
 STUDY_DESIGNS = (
     "rct",
@@ -227,9 +228,24 @@ def contributor_passes_trust_gate(
     return trust_gate_reason(session, contributor, settings, now) is None
 
 
+def repair_classic_mojibake(value: str) -> str:
+    """Repair classic UTF-8-as-Latin-1 or cp1252 sequences.
+
+    Valid Unicode such as Müller, β, and μg is left unchanged. A second
+    pass catches a doubled decode and then stops.
+    """
+    text = value or ""
+    for _ in range(2):
+        fixed = repair_utf8_mojibake_runs(text)
+        if fixed == text:
+            break
+        text = fixed
+    return text
+
+
 def normalize_quote_text(value: str) -> str:
     """Collapse whitespace and fold quotes, dashes, ligatures, and case."""
-    text = unicodedata.normalize("NFKC", value or "")
+    text = unicodedata.normalize("NFKC", repair_classic_mojibake(value or ""))
     text = text.translate(_QUOTE_MAP)
     text = re.sub(r"\s+", " ", text).strip()
     return text.casefold()
@@ -272,23 +288,38 @@ def paper_plain_text(storage: Storage | None, paper: Paper) -> str:
     raw = snapshot_bytes(storage, paper)
     if not raw:
         return ""
-    article = readable_article(raw)
+    article = readable_review_article(raw)
     body = _flatten_article(article)
     if body:
-        return body
+        return repair_classic_mojibake(body)
     try:
-        return raw.decode("utf-8", "replace")
+        return repair_classic_mojibake(raw.decode("utf-8", "replace"))
     except Exception:
         return ""
 
 
+def review_abstract(storage: Storage | None, paper: Paper) -> str:
+    """Prefer the JATS abstract, then a repaired stored abstract."""
+    raw = snapshot_bytes(storage, paper)
+    article = readable_review_article(raw) if raw else None
+    jats_abstract = repair_classic_mojibake(((article or {}).get("abstract") or "").strip())
+    if jats_abstract:
+        return jats_abstract
+    return repair_classic_mojibake((paper.abstract_text or "").strip())
+
+
 def paper_search_text(storage: Storage | None, paper: Paper) -> str:
     chunks = [
-        paper.title or "",
-        paper.abstract_text or "",
+        repair_classic_mojibake(paper.title or ""),
+        review_abstract(storage, paper),
         paper_plain_text(storage, paper),
     ]
     return "\n".join(chunk for chunk in chunks if chunk)
+
+
+def extract_review_searchable_text(storage: Storage | None, paper: Paper) -> str:
+    """Same paper text Layer 2 quote checks use, including cleaned abstract and back matter."""
+    return paper_search_text(storage, paper)
 
 
 def paper_has_full_text(storage: Storage | None, paper: Paper) -> bool:
@@ -417,10 +448,7 @@ def review_assignment_payload(
     truncated = len(full_text) > cap
     if truncated:
         full_text = full_text[:cap]
-    abstract = (paper.abstract_text or "").strip()
-    if not abstract:
-        article = readable_article(snapshot_bytes(storage, paper))
-        abstract = ((article or {}).get("abstract") or "").strip()
+    abstract = review_abstract(storage, paper)
     return {
         "kind": "paper_review",
         "paper_id": paper.id,
@@ -619,7 +647,7 @@ def accept_review(
     if live_review_for(session, paper.id, contributor.id) is not None:
         raise ApiError(409, "already_reviewed", "This account already submitted a review for this study.")
     concepts = normalize_key_concepts(body.key_concepts)
-    search = paper_search_text(storage, paper)
+    search = extract_review_searchable_text(storage, paper)
     missing = verify_quotes(search, _quotes_from_review(body))
     if missing:
         listed = "; ".join(missing)

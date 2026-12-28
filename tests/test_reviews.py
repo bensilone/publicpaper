@@ -6,7 +6,12 @@ from sqlalchemy import inspect, select, text
 
 from publicpapers.db import init_db, upgrade_schema
 from publicpapers.models import Contributor, Item, Lease, Paper, PaperReview, Submission
-from publicpapers.reviews import normalize_quote_text
+from publicpapers.reviews import (
+    extract_review_searchable_text,
+    normalize_quote_text,
+    repair_classic_mojibake,
+    review_assignment_payload,
+)
 from publicpapers.service import new_id, utcnow
 from tests.test_api import OLD, add_paper, auth, make_user, young_created
 
@@ -79,6 +84,8 @@ def add_review_paper(
     full_text: bool = True,
     retracted: bool = False,
     pmcid: str | None = None,
+    jats: bytes | None = None,
+    abstract_text: str | None = None,
 ) -> str:
     item_ids = add_paper(client, doi=doi, field="biology", texts=[("statistic", QUOTE)])
     session = _session(client)
@@ -88,11 +95,15 @@ def add_review_paper(
         paper.license = license
         paper.pmcid = pmcid
         paper.title = "Layer 2 integer study"
-        paper.abstract_text = "This abstract describes a small integer study of treated scores."
+        paper.abstract_text = (
+            abstract_text
+            if abstract_text is not None
+            else "This abstract describes a small integer study of treated scores."
+        )
         paper.retracted = retracted
         paper.content_hash = "sha256:layer2" + doi.replace("/", "").replace(".", "")
         if full_text:
-            _store_snapshot(client, paper)
+            _store_snapshot(client, paper, raw=jats or JATS)
         if confirmed:
             label = "consistent" if substantive else "not_applicable"
             _confirm_substantive(session, paper, item, label=label)
@@ -469,3 +480,161 @@ def test_join_and_how_it_works_document_layer2(client):
     assert "Full-paper review (Layer 2)" in how
     assert "include_reviews=true" in how
     assert "POST /api/reviews" in how
+
+
+CLEAN_ABSTRACT = "The treated males’ scores stayed above baseline after follow-up."
+DATA_QUOTE = "The underlying scores are available from the corresponding author on request."
+CONFLICT_QUOTE = "The authors declare that they have no competing interests in this work."
+CONTRIB_QUOTE = "Ada Lovelace designed the study and wrote the first draft of the manuscript."
+FUNDING_QUOTE = "This work was supported by a public methods grant numbered 12345."
+ACK_QUOTE = "The authors thank the clinic staff who stored the integer score sheets."
+REF_TITLE = "UniqueBibliographyTitleThatMustStayOutOfFullText"
+
+BACK_MATTER_JATS = f"""<?xml version="1.0"?>
+<article>
+  <front>
+    <article-meta>
+      <article-id pub-id-type="doi">10.9/back-matter-study</article-id>
+      <title-group><article-title>Layer 2 integer study</article-title></title-group>
+      <abstract>
+        <p>{CLEAN_ABSTRACT}</p>
+      </abstract>
+      <funding-group>
+        <funding-statement>{FUNDING_QUOTE}</funding-statement>
+      </funding-group>
+    </article-meta>
+  </front>
+  <body>
+    <sec>
+      <title>Results</title>
+      <p>{QUOTE}</p>
+      <p>{QUOTE_SMART}</p>
+      <p>{LIMIT_QUOTE}</p>
+      <p>{QUESTION_QUOTE}</p>
+    </sec>
+  </body>
+  <back>
+    <ack>
+      <title>Acknowledgments</title>
+      <p>{ACK_QUOTE}</p>
+    </ack>
+    <notes notes-type="data-availability">
+      <title>Data Availability</title>
+      <p>{DATA_QUOTE}</p>
+    </notes>
+    <fn-group>
+      <title>Conflicts of Interest</title>
+      <fn><p>{CONFLICT_QUOTE}</p></fn>
+    </fn-group>
+    <sec>
+      <title>Author Contributions</title>
+      <p>{CONTRIB_QUOTE}</p>
+    </sec>
+    <ref-list>
+      <title>References</title>
+      <ref id="r1">
+        <element-citation>
+          <article-title>{REF_TITLE}</article-title>
+          <year>2014</year>
+        </element-citation>
+      </ref>
+    </ref-list>
+  </back>
+</article>
+""".encode("utf-8")
+
+
+def _cp1252_mojibake(text: str) -> str:
+    return text.encode("utf-8").decode("cp1252")
+
+
+def test_classic_mojibake_repair_leaves_valid_unicode_alone():
+    garbled = _cp1252_mojibake(CLEAN_ABSTRACT)
+    assert "â€™" in garbled
+    assert repair_classic_mojibake(garbled) == CLEAN_ABSTRACT
+    for intact in ("Müller", "β", "μg", "José Müller wrote β and 5 μg."):
+        assert repair_classic_mojibake(intact) == intact
+    mixed = "Müller " + garbled + " β μg"
+    assert repair_classic_mojibake(mixed) == "Müller " + CLEAN_ABSTRACT + " β μg"
+
+
+def test_paper_review_prefers_clean_jats_abstract_and_quotes_verify(client):
+    garbled = _cp1252_mojibake(CLEAN_ABSTRACT)
+    paper_id = add_review_paper(
+        client,
+        doi="10.9/mojibake-abstract",
+        jats=BACK_MATTER_JATS.replace(b"10.9/back-matter-study", b"10.9/mojibake-abstract"),
+        abstract_text=garbled,
+    )
+    session = _session(client)
+    try:
+        paper = session.get(Paper, paper_id)
+        payload = review_assignment_payload(
+            session,
+            client.app.state.storage,
+            paper,
+            client.app.state.settings,
+        )
+        search = extract_review_searchable_text(client.app.state.storage, paper)
+    finally:
+        session.close()
+    assert payload["abstract"] == CLEAN_ABSTRACT
+    assert "â€™" not in payload["abstract"]
+    assert "â€™" not in payload["full_text"]
+    assert CLEAN_ABSTRACT in payload["full_text"]
+    assert CLEAN_ABSTRACT in search
+    assert garbled not in payload["abstract"]
+
+    qualified(client, "clean-abstract-bot")
+    posted = client.post(
+        "/api/reviews",
+        headers=auth("clean-abstract-bot"),
+        json=review_body(paper_id, quote=CLEAN_ABSTRACT),
+    )
+    assert posted.status_code == 200, posted.text
+
+
+def test_review_full_text_includes_back_matter_and_skips_references(client):
+    paper_id = add_review_paper(
+        client,
+        doi="10.9/back-matter-study",
+        jats=BACK_MATTER_JATS,
+        abstract_text=CLEAN_ABSTRACT,
+    )
+    session = _session(client)
+    try:
+        paper = session.get(Paper, paper_id)
+        payload = review_assignment_payload(
+            session,
+            client.app.state.storage,
+            paper,
+            client.app.state.settings,
+        )
+        search = extract_review_searchable_text(client.app.state.storage, paper)
+    finally:
+        session.close()
+    assert payload["truncated"] is False
+    for statement in (DATA_QUOTE, CONFLICT_QUOTE, CONTRIB_QUOTE, FUNDING_QUOTE, ACK_QUOTE):
+        assert statement in payload["full_text"]
+        assert statement in search
+    assert REF_TITLE not in payload["full_text"]
+    assert REF_TITLE not in search
+    assert "References" not in payload["full_text"]
+
+    qualified(client, "back-matter-bot")
+    body = review_body(paper_id, quote=DATA_QUOTE)
+    body["key_limitations"][0]["quote"] = CONFLICT_QUOTE
+    posted = client.post("/api/reviews", headers=auth("back-matter-bot"), json=body)
+    assert posted.status_code == 200, posted.text
+
+
+def test_join_and_how_it_works_document_full_text_cap(client):
+    join = client.get("/join.txt").text
+    how = client.get("/how-it-works").text
+    stored = open("join.txt", encoding="utf-8").read()
+    for text in (join, stored, how):
+        assert "60,000" in text
+        assert "truncated" in text
+    assert "60,000-character" in join
+    assert "60,000-character" in how
+

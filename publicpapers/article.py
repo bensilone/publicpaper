@@ -26,6 +26,20 @@ _HEADING_LINE = re.compile(
 
 def readable_article(raw: bytes | str | None) -> dict | None:
     """Readable sections from stored JATS or plain text. None when empty."""
+    return _readable(raw, include_back_matter=False, include_references=True)
+
+
+def readable_review_article(raw: bytes | str | None) -> dict | None:
+    """Layer 2 paper text: body plus back matter, without the reference list."""
+    return _readable(raw, include_back_matter=True, include_references=False)
+
+
+def _readable(
+    raw: bytes | str | None,
+    *,
+    include_back_matter: bool,
+    include_references: bool,
+) -> dict | None:
     if raw is None:
         return None
     blob = raw.encode("utf-8") if isinstance(raw, str) else raw
@@ -35,13 +49,22 @@ def readable_article(raw: bytes | str | None) -> dict | None:
         blob = blob[:_MAX_SNAPSHOT_BYTES]
     head = blob[:4000].lstrip().lower()
     if head.startswith(b"<") or b"<article" in head or b"<sec" in head or b"<body" in head:
-        parsed = _from_jats(blob)
+        parsed = _from_jats(
+            blob,
+            include_back_matter=include_back_matter,
+            include_references=include_references,
+        )
         if parsed and (parsed.get("sections") or parsed.get("abstract")):
             return parsed
     return _from_plain(blob.decode("utf-8", "replace"))
 
 
-def _from_jats(raw: bytes) -> dict | None:
+def _from_jats(
+    raw: bytes,
+    *,
+    include_back_matter: bool = False,
+    include_references: bool = True,
+) -> dict | None:
     try:
         xml = prepare_xml_bytes(raw)
         root = ET.fromstring(xml)
@@ -55,18 +78,38 @@ def _from_jats(raw: bytes) -> dict | None:
         article = found
     abstract = _abstract_text(article)
     sections: list[dict] = []
-    body = _first_child(article, "body")
     budget = {"left": _MAX_BLOCKS}
+    if include_back_matter:
+        sections.extend(_front_matter_sections(article, budget))
+    body = _first_child(article, "body")
     if body is not None:
-        loose, nested = _collect(body, level=2, depth=0, budget=budget)
+        loose, nested = _collect(
+            body,
+            level=2,
+            depth=0,
+            budget=budget,
+            include_matter=include_back_matter,
+        )
         if loose:
             sections.append({"heading": "", "level": 2, "blocks": loose, "sections": []})
         sections.extend(nested)
     back = _first_child(article, "back")
     if back is not None:
-        refs = _references(back, budget)
-        if refs:
-            sections.append(refs)
+        if include_back_matter:
+            loose, nested = _collect(
+                back,
+                level=2,
+                depth=0,
+                budget=budget,
+                include_matter=True,
+            )
+            if loose:
+                sections.append({"heading": "", "level": 2, "blocks": loose, "sections": []})
+            sections.extend(nested)
+        if include_references:
+            refs = _references(back, budget)
+            if refs:
+                sections.append(refs)
     if not sections and not abstract:
         return None
     return {"source": "snapshot", "abstract": abstract, "sections": sections}
@@ -119,12 +162,24 @@ def _abstract_text(article: ET.Element) -> str:
     return norm_ws(" ".join(chunks))
 
 
+_MATTER_TAGS = {"notes", "fn-group", "ack", "funding-group", "author-notes"}
+_MATTER_SKIP = {"ref-list", "ref", "glossary", "bio"}
+_MATTER_HEADINGS = {
+    "ack": "Acknowledgments",
+    "funding-group": "Funding",
+    "author-notes": "Author notes",
+    "fn-group": "Notes",
+    "notes": "Notes",
+}
+
+
 def _collect(
     element: ET.Element,
     *,
     level: int,
     depth: int,
     budget: dict,
+    include_matter: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     blocks: list[dict] = []
     sections: list[dict] = []
@@ -135,7 +190,28 @@ def _collect(
             break
         name = local(child.tag)
         if name in {"sec", "section"}:
-            sections.append(_section(child, level=min(level, 4), depth=depth + 1, budget=budget))
+            sections.append(
+                _section(
+                    child,
+                    level=min(level, 4),
+                    depth=depth + 1,
+                    budget=budget,
+                    include_matter=include_matter,
+                )
+            )
+            continue
+        if include_matter and name in _MATTER_SKIP:
+            continue
+        if include_matter and name in _MATTER_TAGS:
+            sections.append(
+                _matter_section(child, level=min(level, 4), depth=depth + 1, budget=budget)
+            )
+            continue
+        if include_matter and name in {"fn", "funding-statement", "award-group"}:
+            text = repair_text(_text(child))
+            if text:
+                blocks.append({"kind": "p", "text": text})
+                budget["left"] -= 1
             continue
         block = _block(child, budget)
         if block:
@@ -143,19 +219,88 @@ def _collect(
     return blocks, sections
 
 
-def _section(element: ET.Element, *, level: int, depth: int, budget: dict) -> dict:
+def _section(
+    element: ET.Element,
+    *,
+    level: int,
+    depth: int,
+    budget: dict,
+    include_matter: bool = False,
+) -> dict:
     heading = ""
     for child in list(element):
         if local(child.tag) == "title" and not heading:
             heading = repair_text(_text(child))
             break
-    blocks, nested = _collect(element, level=level + 1, depth=depth, budget=budget)
+    blocks, nested = _collect(
+        element,
+        level=level + 1,
+        depth=depth,
+        budget=budget,
+        include_matter=include_matter,
+    )
     return {
         "heading": heading,
         "level": level,
         "blocks": blocks,
         "sections": nested,
     }
+
+
+def _matter_heading(element: ET.Element) -> str:
+    for child in list(element):
+        if local(child.tag) == "title":
+            heading = repair_text(_text(child))
+            if heading:
+                return heading
+    kind = str(
+        element.attrib.get("notes-type")
+        or element.attrib.get("fn-type")
+        or element.attrib.get("content-type")
+        or ""
+    ).replace("-", " ").strip()
+    if kind:
+        return kind[:1].upper() + kind[1:]
+    return _MATTER_HEADINGS.get(local(element.tag), "")
+
+
+def _matter_section(element: ET.Element, *, level: int, depth: int, budget: dict) -> dict:
+    heading = _matter_heading(element)
+    blocks, nested = _collect(
+        element,
+        level=level + 1,
+        depth=depth,
+        budget=budget,
+        include_matter=True,
+    )
+    if not blocks and not nested:
+        text = repair_text(_text(element))
+        if heading and text.casefold().startswith(heading.casefold()):
+            text = text[len(heading) :].strip(" :")
+        if text:
+            blocks.append({"kind": "p", "text": text})
+            budget["left"] -= 1
+    return {
+        "heading": heading,
+        "level": level,
+        "blocks": blocks,
+        "sections": nested,
+    }
+
+
+def _front_matter_sections(article: ET.Element, budget: dict) -> list[dict]:
+    front = _first_child(article, "front")
+    scope = front if front is not None else article
+    meta = _first_child(scope, "article-meta")
+    if meta is None:
+        return []
+    sections: list[dict] = []
+    for child in list(meta):
+        if budget["left"] <= 0:
+            break
+        if local(child.tag) in {"author-notes", "funding-group", "notes"}:
+            sections.append(_matter_section(child, level=2, depth=1, budget=budget))
+    return sections
 
 
 def _block(element: ET.Element, budget: dict) -> dict | None:

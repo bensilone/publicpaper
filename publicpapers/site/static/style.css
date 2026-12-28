@@ -366,7 +366,7 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .steps { margin: 1.6rem 0; }
 
-.steps h2, .section-head h2, .terminal h2, .papers h2 { margin: 0 0 0.8rem; font-size: 1.55rem; }
+.steps h2, .section-head h2, .terminal h2 { margin: 0 0 0.8rem; font-size: 1.55rem; }
 
 .steps ol {
   list-style: none;
@@ -739,6 +739,52 @@ select { min-width: 11rem; }
 }
 
 .paper-list { display: grid; gap: 0.8rem; min-width: 0; }
+
+.finding-feed {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.finding-feed-item {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.75rem 0.95rem;
+  border-top: 1px solid var(--line);
+}
+
+.finding-feed-item:first-child { border-top: 0; }
+
+.finding-feed-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.finding-feed-title:hover { color: var(--accent); }
+
+.finding-feed-meta,
+.finding-feed-summary {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.finding-feed-summary { color: var(--ink); }
 
 .paper-list > li,
 .paper-card,
@@ -1727,7 +1773,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .findings-filters select,
   .findings-filters button { width: 100%; }
   .finding-paper .paper-meta,
-  .finding-card .paper-meta { flex-wrap: wrap; }
+  .finding-card .paper-meta,
+  .finding-feed-meta,
+  .finding-feed-summary { flex-wrap: wrap; max-width: 100%; }
   .finding-summary,
   .finding-group h2,
   .finding-group h3,

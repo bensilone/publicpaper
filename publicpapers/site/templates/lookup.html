@@ -12,6 +12,6 @@
   <button type="submit">Look up</button>
 </form>
 {% if result and result.status == "invalid" %}
-<p class="notice">That DOI could not be read.</p>
+<p class="notice">{% if result.pmcid %}That PMCID could not be read.{% else %}That DOI could not be read.{% endif %}</p>
 {% endif %}
 {% endblock %}

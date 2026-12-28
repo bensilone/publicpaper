@@ -218,13 +218,13 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
     assert QUIET_LOGIN not in findings.text
     assert QUIET_LOGIN not in recent.text
     assert PUBLIC_TITLE in page.text
-    assert PUBLIC_QUOTE in page.text
-    assert "Flagged for review" in page.text
-    assert "Consistent" in page.text
-    assert "GRIM" in page.text
-    assert "p-value" in page.text
-    assert "Recomputed GRIM: mean 4.50 with n = 10 can occur for integer data." in page.text
+    assert PUBLIC_QUOTE not in page.text
+    assert FLAG_QUOTE not in page.text
+    assert "1 substantive flag" in page.text
     assert "2020" in page.text
+    assert 'href="/lookup?doi=10.9/done-b9"' in page.text
+    assert 'href="/findings"' in page.text
+    assert "<details" not in page.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
 
     payload = recent.json()
     assert payload["total"] == 2

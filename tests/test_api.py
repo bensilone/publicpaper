@@ -568,7 +568,9 @@ def test_health_join_and_empty_public_pages(client):
     assert "data" in join.text
     home = client.get("/")
     assert home.status_code == 200
-    assert "No paper has confirmed findings yet." in home.text
+    assert "No confirmed findings yet." in home.text
+    assert "Confirmed papers" not in home.text
+    assert 'href="/findings"' in home.text
     assert client.get("/leaderboard").status_code == 200
     assert client.get("/api/leaderboard").json()["contributors"] == []
     paths = client.get("/openapi.json").json()["paths"]

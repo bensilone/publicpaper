@@ -23,6 +23,17 @@ def _folded(value: str) -> str:
     return norm_ws(fold_text(value))
 
 
+def quote_in_item(quote: str, item_text: str) -> bool:
+    """True when the quote is in the item, including a quote saved before et al. was kept."""
+    from publicpapers.checks.references import strip_et_al_markers
+
+    if _folded(quote) in _folded(item_text):
+        return True
+    stripped_quote = strip_et_al_markers(quote)
+    stripped_item = strip_et_al_markers(item_text)
+    return bool(stripped_quote) and stripped_quote in stripped_item
+
+
 _GROUP_SEP = r"[, \u00a0\u2009\u202f\u2007\u200a]"
 
 
@@ -328,7 +339,7 @@ def assert_grounded(
             "quote_too_short",
             "The quote is too short. Quote a span that appears in item.text.",
         )
-    if _folded(quote) not in _folded(item_text):
+    if not quote_in_item(quote, item_text):
         raise ExtractionError(
             "quote_not_in_source",
             "The quote was not found in the item text.",

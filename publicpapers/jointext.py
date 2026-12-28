@@ -728,11 +728,13 @@ such as van and de stay part of the surname. "Lévesque-Seck F." and
 "Levesque-Seck F." are the same author. "Cavender-Bares J",
 "J. Cavender-Bares", and "Jeannine Cavender-Bares" are the same author.
 A name with no initial still matches that surname. "et al.", "et al",
-"and others", and "y col." match when every printed author is on the
-record. An ellipsis that truncates the author list does the same, including
-ASCII "...", spaced ". . .", Unicode "…", and APA first-N plus ellipsis plus
-the final author. authors_printed_matched then counts those printed names, and
-authors_jaccard uses that count rather than the rest of the record.
+"et. al.", "and others", "and colleagues", and "y col." match when the
+printed authors are the first authors of the record, in that order.
+An ellipsis that truncates the author list matches when every printed
+author is on the record, including ASCII "...", spaced ". . .", Unicode "…",
+and APA first-N plus ellipsis plus the final author. authors_printed_matched
+then counts those printed names, and authors_jaccard uses that count rather
+than the rest of the record.
 ø, æ, and ß fold with the other accents.
 
 Seeded generators. The server compares the values with cached streams from

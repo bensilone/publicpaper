@@ -38,7 +38,22 @@ _LETTER_FOLDS = {
     "ŧ": "t",
     "ß": "ss",
 }
-_ET_AL = re.compile(r"\b(?:et\s+al\.?|and\s+others|y\s+col\.?)\b", re.I)
+# "et al.", "et al", "et. al.", "etal", "and others", "and colleagues", "y col."
+# Unicode spaces are folded before this pattern runs. A line break between
+# "et" and "al" is ordinary whitespace.
+_ET_AL = re.compile(
+    r"(?<![A-Za-z])(?:et\.?\s*al\.?|and\s+others|and\s+colleagues|y\s+cols?\.?)(?![A-Za-z])",
+    re.I,
+)
+_ET_AL_LEFTOVER = {
+    "et al",
+    "et. al",
+    "etal",
+    "and others",
+    "and colleagues",
+    "y col",
+    "y cols",
+}
 # ASCII "...", spaced ". . .", and Unicode ellipsis marks.
 _ELLIPSIS = r"(?:\.\s*\.\s*\.|…|⋯|‥)"
 _ELLIPSIS_TOKEN = re.compile(rf"^{_ELLIPSIS}$")
@@ -254,9 +269,20 @@ def _citation_chunks(*parts: object) -> list[str]:
     return chunks
 
 
+def _et_al_haystack(value: str) -> str:
+    """Fold accents and compatibility characters before looking for et al."""
+    return fold_text(value)
+
+
 def citation_has_et_al(*parts: object) -> bool:
     """True when the citation abbreviates the author list with et al."""
-    return _ET_AL.search("\n".join(_citation_chunks(*parts))) is not None
+    haystack = "\n".join(_et_al_haystack(chunk) for chunk in _citation_chunks(*parts))
+    return _ET_AL.search(haystack) is not None
+
+
+def strip_et_al_markers(value: str) -> str:
+    """Drop et-al markers so a quote saved before <etal/> was kept still matches."""
+    return re.sub(r"\s+", " ", _ET_AL.sub(" ", _et_al_haystack(value or ""))).strip()
 
 
 def citation_has_ellipsis(*parts: object) -> bool:
@@ -281,13 +307,17 @@ def citation_abbreviates_authors(*parts: object) -> bool:
 
 
 def _without_et_al(text: str) -> str:
-    return _ET_AL.sub(" ", text).strip(" ,;")
+    cleaned = text or ""
+    for space in ("\u00a0", "\u202f", "\u2007", "\u2009", "\u200a"):
+        cleaned = cleaned.replace(space, " ")
+    return _ET_AL.sub(" ", cleaned).strip(" ,;")
 
 
 def _split_author(raw: str) -> tuple[str, str]:
     """Surname and initials from a name in any common printed form."""
     text = _without_et_al(raw.strip())
-    if not text or text.casefold() in {"et al", "etal", "and others", "y col"}:
+    leftover = re.sub(r"[.]+$", "", text.casefold()).strip()
+    if not text or leftover in _ET_AL_LEFTOVER:
         return "", ""
     if _ELLIPSIS_TOKEN.match(text):
         return "", ""
@@ -474,22 +504,42 @@ def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
 
 
 def authors_match(
-    extracted: list[str], record: list[str], *, et_al: bool
+    extracted: list[str],
+    record: list[str],
+    *,
+    et_al: bool,
+    prefix: bool = False,
 ) -> tuple[bool, float, int, int]:
     """Match printed authors to the record, in any list order.
 
     Returns whether they match, the reported similarity, how many printed
     authors were found, and how many printed authors there were.
     "Smith, Ada" then "Lovelace, Ada" matches "Ada Lovelace" then "Ada Smith".
-    An "et al." or ellipsis-truncated citation matches when every printed
-    author is on the record. Its similarity is that printed count, not the
-    rest of the record.
+    An ellipsis-truncated citation matches when every printed author is on
+    the record. An "et al." list matches when the printed authors are the
+    first authors of the record, in that order. Its similarity is that
+    printed count, not the rest of the record.
     """
     left = [keys for keys in (author_keys(name) for name in extracted) if keys]
     right = [keys for keys in (author_keys(name) for name in record) if keys]
     printed = len(left)
     if not left or not right:
         return False, 0.0, 0, printed
+    if et_al and prefix:
+        matched = 0
+        for index, keys in enumerate(left):
+            if index >= len(right):
+                break
+            if any(
+                _authors_compatible(name, candidate)
+                for name in keys
+                for candidate in right[index]
+            ):
+                matched += 1
+                continue
+            break
+        score = matched / printed if printed else 0.0
+        return matched == printed and printed <= len(right), score, matched, printed
     used: set[int] = set()
     matched = 0
     for keys in left:
@@ -558,7 +608,9 @@ def reference_result(
     if raw_doi is not None and not isinstance(raw_doi, str):
         raise ExtractionError("bad_doi", "doi must be a string such as 10.1000/example, or omit it.")
     doi = norm_doi(raw_doi if isinstance(raw_doi, str) else None)
-    et_al = citation_abbreviates_authors(extraction.get("authors"), authors, quote, citation)
+    et_al = citation_has_et_al(extraction.get("authors"), authors, quote, citation)
+    ellipsis = citation_has_ellipsis(extraction.get("authors"), authors, quote, citation)
+    abbreviated = et_al or ellipsis
     # extraction.year is the year printed in the reference. work.year is the
     # cited record's own year. The citing paper's year is not compared here.
     cited_year = work.year
@@ -583,7 +635,12 @@ def reference_result(
 
     title_ok, similarity = best_title_match(title, work)
     if authors:
-        author_ok, jaccard, matched, printed = authors_match(authors, work.authors, et_al=et_al)
+        author_ok, jaccard, matched, printed = authors_match(
+            authors,
+            work.authors,
+            et_al=abbreviated,
+            prefix=et_al and not ellipsis,
+        )
         printed_matched = f"{matched}/{printed}"
     else:
         author_ok, jaccard, printed_matched = True, 1.0, None

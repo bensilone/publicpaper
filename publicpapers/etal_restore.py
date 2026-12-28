@@ -82,25 +82,49 @@ def _parsed_references(raw: bytes) -> list[str]:
     return [item.text for item in parsed.items if item.kind == "reference"]
 
 
-def _pair_reference_texts(stored: list[Item], parsed: list[str]) -> dict[str, str]:
-    """Map stored reference items to newly parsed text when only et al. changed."""
+def _pair_reference_texts(stored: list[Item], parsed: list[str]) -> tuple[dict[str, str], int]:
+    """Map stored reference items to newly parsed text when only et al. changed.
+
+    Returns the planned text by item id and how many stored items found no
+    matching parsed reference. Exact matches are paired first, in order, so a
+    repeated citation that lost "et al." cannot take the parsed text of an
+    identical citation that is stored unchanged.
+    """
     planned: dict[str, str] = {}
     unused = list(parsed)
+    matched: dict[str, str] = {}
+    pending: list[Item] = []
     for item in stored:
         current = item.text or ""
-        match_at = None
-        for index, text in enumerate(unused):
-            if _norm(text) == _norm(current) or _same_citation(current, text):
-                match_at = index
-                break
+        match_at = next(
+            (index for index, text in enumerate(unused) if _norm(text) == _norm(current)),
+            None,
+        )
         if match_at is None:
+            pending.append(item)
             continue
-        new_text = unused.pop(match_at)
+        matched[item.id] = unused.pop(match_at)
+    unpaired = 0
+    for item in pending:
+        current = item.text or ""
+        match_at = next(
+            (index for index, text in enumerate(unused) if _same_citation(current, text)),
+            None,
+        )
+        if match_at is None:
+            unpaired += 1
+            continue
+        matched[item.id] = unused.pop(match_at)
+    for item in stored:
+        if item.id not in matched:
+            continue
+        current = item.text or ""
+        new_text = matched[item.id]
         if _norm(new_text) != _norm(current) and citation_has_et_al(new_text):
             planned[item.id] = new_text
         elif citation_has_et_al(current) or citation_has_et_al(new_text):
             planned[item.id] = current if citation_has_et_al(current) else new_text
-    return planned
+    return planned, unpaired
 
 
 def restore_dropped_etal(
@@ -145,8 +169,8 @@ def restore_dropped_etal(
                 .order_by(Item.position, Item.id)
             )
         )
-        paired = _pair_reference_texts(stored, parsed)
-        skipped_unpaired += max(0, len(stored) - len(paired))
+        paired, unpaired = _pair_reference_texts(stored, parsed)
+        skipped_unpaired += unpaired
         for item in stored:
             new_text = paired.get(item.id)
             if not new_text:

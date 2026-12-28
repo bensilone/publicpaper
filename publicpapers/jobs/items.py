@@ -72,10 +72,17 @@ def main(argv: list[str] | None = None) -> int:
 def restore_etal(*, dry_run: bool) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
-    init_db(engine)
+    # No init_db here: a dry run must not run startup schema checks or
+    # backfills, which can write.
     session = make_session_factory(engine)()
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     try:
+        if dry_run and engine.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            # The database itself refuses any write in this transaction.
+            session.execute(text("SET TRANSACTION READ ONLY"))
+            session.execute(text("SET LOCAL statement_timeout = '120s'"))
         result = restore_dropped_etal(session, storage, settings, dry_run=dry_run)
         if dry_run:
             session.rollback()

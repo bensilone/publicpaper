@@ -342,6 +342,9 @@ def test_empty_database_homepage_snapshot_is_safe(client):
         assert row.payload["findings"] == []
         assert row.payload["leaders"] == []
         assert row.payload["stats"]["papers"] == 0
+        assert row.payload["leaderboards"]["all"] == []
+        assert row.payload["leaderboards"]["7d"] == []
+        assert row.payload["leaderboards"]["30d"] == []
     finally:
         session.close()
 

@@ -1,10 +1,12 @@
-"""Homepage snapshot. Visitors read the last stored public payload.
+"""Shared public snapshot. Visitors read the last stored public payload.
 
-The live homepage queries can take several seconds on the production corpus.
-GET / reads ``homepage_snapshots`` and serves that payload immediately. When
-the snapshot is older than the configured cadence, one background refresh
-rebuilds it. A failed refresh leaves the last good snapshot in place. A value
-of 0 disables the snapshot so the homepage reads the database on each request.
+The live homepage, stats, and leaderboard queries can take several seconds on
+the production corpus. GET /, ``/api/stats``, ``/leaderboard``, and
+``/api/leaderboard`` read ``homepage_snapshots`` and serve that payload
+immediately. When the snapshot is older than the configured cadence, one
+background refresh rebuilds it. A failed refresh leaves the last good
+snapshot in place. A value of 0 disables the snapshot so those routes read
+the database on each request.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from publicpapers.models import HomepageSnapshot
 from publicpapers.service import (
     as_utc,
     leaderboard_rows,
+    parse_leaderboard_window,
     public_stats,
     recent_finding_papers,
     utcnow,
@@ -34,9 +37,14 @@ from publicpapers.service import (
 logger = logging.getLogger("publicpapers")
 
 SNAPSHOT_NAME = "home"
-REFRESH_LEASE_SECONDS = 120
+# /leaderboard and /api/leaderboard use the default ranking limit.
+LEADERBOARD_PAGE_LIMIT = 100
+LEADERBOARD_WINDOWS = ("all", "7d", "30d")
+# Refresh now rebuilds stats plus every public leaderboard window, so the
+# lease and statement bound sit above the previous homepage-only values.
+REFRESH_LEASE_SECONDS = 180
 REFRESH_RETRY_SECONDS = 15
-_REFRESH_STATEMENT_TIMEOUT = "30s"
+_REFRESH_STATEMENT_TIMEOUT = "90s"
 
 _guard = threading.Lock()
 _memory: dict[int, tuple[datetime, dict]] = {}
@@ -83,16 +91,37 @@ def wait_for_homepage_refresh(*, timeout: float = 5) -> None:
             thread.join(timeout=remaining)
 
 
+def payload_is_complete(payload: dict) -> bool:
+    """True when the stored payload can serve stats and every leaderboard window."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("stats"), dict):
+        return False
+    boards = payload.get("leaderboards")
+    if not isinstance(boards, dict):
+        return False
+    return all(isinstance(boards.get(window), list) for window in LEADERBOARD_WINDOWS)
+
+
 def build_homepage_payload(session: Session) -> dict:
-    """Live homepage data. Snapshot refresh uses this, not the short caches."""
+    """Live public snapshot. Refresh uses this, not the short caches."""
     stats = public_stats(session, cache_seconds=0)
     findings = recent_finding_papers(session, limit=10)
-    leaders = leaderboard_rows(session, limit=10, window="all", cache_seconds=0)
+    leaderboards: dict[str, list] = {}
+    for window in LEADERBOARD_WINDOWS:
+        name, since = parse_leaderboard_window(window)
+        leaderboards[name] = leaderboard_rows(
+            session,
+            limit=LEADERBOARD_PAGE_LIMIT,
+            since=since,
+            window=name,
+            cache_seconds=0,
+        )
+    leaders = list(leaderboards["all"][:10])
     return _plain_payload(
         {
             "stats": stats,
             "findings": findings["papers"],
             "leaders": leaders,
+            "leaderboards": leaderboards,
         }
     )
 
@@ -117,14 +146,14 @@ def homepage_data(
     cached = _memory_get(bind_id)
     if cached is not None:
         captured_at, payload = cached
-        if _age_seconds(captured_at, now) < cache_seconds:
+        if _snapshot_is_fresh(captured_at, payload, now, cache_seconds):
             return copy.deepcopy(payload)
         with _sqlite_db_guard(session):
             loaded = _load_row(session)
         if loaded is not None and loaded[0] > captured_at:
             captured_at, payload = loaded
             _memory_put(bind_id, captured_at, payload)
-            if _age_seconds(captured_at, now) < cache_seconds:
+            if _snapshot_is_fresh(captured_at, payload, now, cache_seconds):
                 return copy.deepcopy(payload)
         _schedule_refresh(session_factory, bind_id)
         return copy.deepcopy(payload)
@@ -134,7 +163,7 @@ def homepage_data(
         if loaded is not None:
             captured_at, payload = loaded
             _memory_put(bind_id, captured_at, payload)
-            stale = _age_seconds(captured_at, now) >= cache_seconds
+            stale = not _snapshot_is_fresh(captured_at, payload, now, cache_seconds)
         else:
             stale = False
     if loaded is not None:
@@ -143,6 +172,72 @@ def homepage_data(
         return copy.deepcopy(payload)
 
     return _fill_sync(session, bind_id)
+
+
+def snapshot_stats(
+    session: Session,
+    *,
+    cache_seconds: int,
+    session_factory: sessionmaker[Session] | None = None,
+) -> dict:
+    """Public counts from the shared snapshot, or a live read when it is off."""
+    if cache_seconds <= 0:
+        return public_stats(session, cache_seconds=0)
+    payload = homepage_data(
+        session,
+        cache_seconds=cache_seconds,
+        session_factory=session_factory,
+    )
+    stats = payload.get("stats")
+    if isinstance(stats, dict):
+        return copy.deepcopy(stats)
+    payload = _complete_sync(session, _bind_id(session))
+    stats = payload.get("stats")
+    if isinstance(stats, dict):
+        return copy.deepcopy(stats)
+    return public_stats(session, cache_seconds=0)
+
+
+def snapshot_leaderboard(
+    session: Session,
+    window: str = "all",
+    *,
+    cache_seconds: int,
+    session_factory: sessionmaker[Session] | None = None,
+) -> list[dict]:
+    """Leaderboard rows for one public window from the shared snapshot."""
+    name = (window or "all").strip().lower() or "all"
+    if name not in LEADERBOARD_WINDOWS:
+        name = "all"
+    if cache_seconds <= 0:
+        parsed, since = parse_leaderboard_window(name)
+        return leaderboard_rows(
+            session,
+            limit=LEADERBOARD_PAGE_LIMIT,
+            since=since,
+            window=parsed,
+            cache_seconds=0,
+        )
+    payload = homepage_data(
+        session,
+        cache_seconds=cache_seconds,
+        session_factory=session_factory,
+    )
+    rows = _leaderboard_from_payload(payload, name)
+    if rows is not None:
+        return rows
+    payload = _complete_sync(session, _bind_id(session))
+    rows = _leaderboard_from_payload(payload, name)
+    if rows is not None:
+        return rows
+    parsed, since = parse_leaderboard_window(name)
+    return leaderboard_rows(
+        session,
+        limit=LEADERBOARD_PAGE_LIMIT,
+        since=since,
+        window=parsed,
+        cache_seconds=0,
+    )
 
 
 def warm_homepage_snapshot(
@@ -162,7 +257,7 @@ def warm_homepage_snapshot(
             return
         captured_at, payload = loaded
         _memory_put(bind_id, captured_at, payload)
-        if _age_seconds(captured_at, utcnow()) >= cache_seconds:
+        if not _snapshot_is_fresh(captured_at, payload, utcnow(), cache_seconds):
             _schedule_refresh(session_factory, bind_id)
     except Exception:
         logger.warning("homepage snapshot warm skipped", exc_info=True)
@@ -198,6 +293,25 @@ def _sqlite_db_guard(session: Session):
 
 def _age_seconds(captured_at: datetime, now: datetime) -> float:
     return (now - as_utc(captured_at)).total_seconds()
+
+
+def _snapshot_is_fresh(
+    captured_at: datetime,
+    payload: dict,
+    now: datetime,
+    cache_seconds: int,
+) -> bool:
+    return payload_is_complete(payload) and _age_seconds(captured_at, now) < cache_seconds
+
+
+def _leaderboard_from_payload(payload: dict, window: str) -> list[dict] | None:
+    boards = payload.get("leaderboards") if isinstance(payload, dict) else None
+    if not isinstance(boards, dict):
+        return None
+    rows = boards.get(window)
+    if not isinstance(rows, list):
+        return None
+    return [dict(row) for row in rows if isinstance(row, dict)]
 
 
 def _memory_get(bind_id: int) -> tuple[datetime, dict] | None:
@@ -277,6 +391,42 @@ def _fill_sync(session: Session, bind_id: int) -> dict:
             except SQLAlchemyError:
                 session.rollback()
                 logger.warning("homepage snapshot store failed", exc_info=True)
+            _memory_put(bind_id, captured_at, payload)
+            return copy.deepcopy(payload)
+
+
+def _complete_sync(session: Session, bind_id: int) -> dict:
+    """Rebuild a stored snapshot that cannot yet serve leaderboard windows.
+
+    Homepage and ``/api/stats`` can keep serving an older payload that still
+    has ``stats``. ``/leaderboard`` needs the full window lists, so the first
+    such request after an upgrade fills them before returning.
+    """
+    with _fill_lock(bind_id):
+        cached = _memory_get(bind_id)
+        if cached is not None and payload_is_complete(cached[1]):
+            return copy.deepcopy(cached[1])
+        with _sqlite_db_guard(session):
+            loaded = _load_row(session)
+            if loaded is not None and payload_is_complete(loaded[1]):
+                _memory_put(bind_id, loaded[0], loaded[1])
+                return copy.deepcopy(loaded[1])
+            payload = build_homepage_payload(session)
+            captured_at = utcnow()
+            try:
+                _store_snapshot(session, payload, captured_at)
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                loaded = _load_row(session)
+                if loaded is not None:
+                    _memory_put(bind_id, loaded[0], loaded[1])
+                    return copy.deepcopy(loaded[1])
+            except SQLAlchemyError:
+                session.rollback()
+                logger.warning("homepage snapshot store failed", exc_info=True)
+                if loaded is not None:
+                    return copy.deepcopy(loaded[1])
             _memory_put(bind_id, captured_at, payload)
             return copy.deepcopy(payload)
 

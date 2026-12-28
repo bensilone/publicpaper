@@ -41,6 +41,8 @@ def _signed_in(tmp_path: Path):
         github_client_id="client-id",
         github_client_secret="client-secret",
         lookup_notices=False,
+        stats_cache_seconds=0,
+        homepage_snapshot_seconds=0,
     )
     application = create_app(settings)
     site = TestClient(application, base_url="https://testserver")

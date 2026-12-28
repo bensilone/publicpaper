@@ -1,4 +1,10 @@
-"""Item maintenance. `repair-encoding` is safe to run more than once."""
+"""Item maintenance. `repair-encoding` is safe to run more than once.
+
+`pvalue-flags` lists confirmed p-value mismatches. `--reopen --dry-run`
+prints the same list and writes nothing. `--reopen` voids those items'
+live submissions so they can be checked again. A DOI, PMCID, paper id,
+or item id is required to reopen.
+"""
 
 from __future__ import annotations
 
@@ -6,16 +12,43 @@ import argparse
 
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.service import repair_item_texts
+from publicpapers.pvalue_reopen import confirmed_pvalue_flags, reopen_confirmed_pvalue_flags
+from publicpapers.service import ApiError, repair_item_texts
+from publicpapers.storage import build_storage
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Maintain stored items")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("repair-encoding")
+    flags = sub.add_parser(
+        "pvalue-flags",
+        help="List confirmed p-value flags, or reopen them for another review.",
+    )
+    flags.add_argument("--doi", default="", help="Limit to one DOI.")
+    flags.add_argument("--pmcid", default="", help="Limit to one PMCID.")
+    flags.add_argument("--paper-id", default="", help="Limit to one paper id.")
+    flags.add_argument(
+        "--item-id",
+        action="append",
+        default=[],
+        help="Limit to one item id. Repeat for several items.",
+    )
+    flags.add_argument(
+        "--reopen",
+        action="store_true",
+        help="Void live submissions on the matched confirmed p-value flags.",
+    )
+    flags.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the items that would be reopened and write nothing.",
+    )
     args = parser.parse_args(argv)
     if args.cmd == "repair-encoding":
         return repair_encoding()
+    if args.cmd == "pvalue-flags":
+        return pvalue_flags(args)
     parser.error(f"unknown command {args.cmd}")
     return 2
 
@@ -33,4 +66,78 @@ def repair_encoding() -> int:
     print(f"repaired {len(changed)} items", flush=True)
     for item_id in changed:
         print(f"repaired item {item_id}", flush=True)
+    return 0
+
+
+def _print_flag(row: dict) -> None:
+    quote = " ".join(str(row.get("quote") or "").split())
+    if len(quote) > 120:
+        quote = quote[:117] + "..."
+    print(
+        " ".join(
+            [
+                f"item={row['item_id']}",
+                f"paper={row['paper_id']}",
+                f"pmcid={row.get('pmcid') or '-'}",
+                f"doi={row.get('doi') or '-'}",
+                f"label={row.get('confirmed_label') or '-'}",
+                f"p_reported={row.get('p_reported') if row.get('p_reported') is not None else '-'}",
+                f"p_recomputed={row.get('p_recomputed') if row.get('p_recomputed') is not None else '-'}",
+                f"quote={quote}",
+            ]
+        ),
+        flush=True,
+    )
+
+
+def pvalue_flags(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        try:
+            if args.reopen:
+                result = reopen_confirmed_pvalue_flags(
+                    session,
+                    storage,
+                    settings,
+                    doi=args.doi or None,
+                    pmcid=args.pmcid or None,
+                    paper_id=args.paper_id or None,
+                    item_ids=args.item_id,
+                    dry_run=args.dry_run,
+                )
+            else:
+                if args.dry_run:
+                    print("--dry-run applies to --reopen. Listing writes nothing.", flush=True)
+                rows = confirmed_pvalue_flags(
+                    session,
+                    doi=args.doi or None,
+                    pmcid=args.pmcid or None,
+                    paper_id=args.paper_id or None,
+                    item_ids=args.item_id,
+                    require_selector=False,
+                )
+                result = {"dry_run": True, "reopened": 0, "items": rows}
+        except ApiError as exc:
+            print(exc.message, flush=True)
+            return 1
+        if args.reopen and not args.dry_run:
+            session.commit()
+        else:
+            session.rollback()
+    finally:
+        session.close()
+    action = "would reopen" if args.reopen and args.dry_run else ("reopened" if args.reopen else "listed")
+    print(f"{action} {len(result['items'])} confirmed p-value flags", flush=True)
+    for row in result["items"]:
+        _print_flag(row)
+        if args.reopen and not args.dry_run:
+            pool = "yes" if row.get("in_pool") else f"no ({row.get('block')})"
+            print(
+                f"  voided {len(row.get('voided_submissions') or [])} submissions in_pool={pool}",
+                flush=True,
+            )
     return 0

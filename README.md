@@ -223,7 +223,13 @@ The homepage checks-by-model chart counts recorded public submissions.
   total. Optional `low` and `high` bound a scale such as a Likert item.
 - **P-values.** Two-tailed t, z, and r; one-tailed F and chi-square. The
   statistic's rounding bin is compared with the reported p. A disagreement
-  that also crosses 0.05 is `significance_threshold_mismatch`.
+  that also crosses 0.05 is `significance_threshold_mismatch`. The server
+  recomputes the uncorrected p. Reviewers check the paper for a
+  multiple-comparison or sphericity correction that applies to that test
+  before a mismatch is treated as unexplained. After a guidance change,
+  list or reopen confirmed p-value flags with
+  `python -m publicpapers items pvalue-flags --pmcid PMC1234567` and
+  `--reopen --dry-run`.
 - **Seeded generators (`rng_match`).** A column, figure series, or public
   supplementary file of at least 8 values is compared with cached streams
   from NumPy, Python `random`, R, MATLAB, Stata, Excel, and VBA. A hit is

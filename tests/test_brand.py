@@ -46,6 +46,8 @@ def test_oauth_redirect_and_www_use_the_public_origin(tmp_path: Path):
         public_base_url=CANONICAL_ORIGIN,
         github_client_id="client-id",
         github_client_secret="client-secret",
+        stats_cache_seconds=0,
+        homepage_snapshot_seconds=0,
     )
     application = create_app(settings)
     with TestClient(application, base_url="https://publicpaper.org") as site:

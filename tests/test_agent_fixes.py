@@ -189,6 +189,8 @@ def test_auth_errors_name_the_sign_in_paths(client, tmp_path):
             public_base_url="http://localhost:8000",
             github_client_id="iv",
             github_client_secret="sec",
+            stats_cache_seconds=0,
+            homepage_snapshot_seconds=0,
         )
     )
     from fastapi.testclient import TestClient

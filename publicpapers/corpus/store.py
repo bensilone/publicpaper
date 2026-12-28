@@ -82,6 +82,7 @@ def accept_draft(
         pmid=draft.pmid,
         doi=draft.doi,
         title=draft.title or "",
+        trans_title=draft.trans_title or None,
         journal=draft.journal,
         year=draft.year,
         field=draft.field or "other",
@@ -179,6 +180,9 @@ def merge_ids(session: Session, row: CorpusPaper, draft: CorpusDraft) -> None:
             if draft.retracted and not row.retracted:
                 row.retracted = True
                 row.status = "retracted"
+                changed = True
+            if draft.trans_title and not row.trans_title:
+                row.trans_title = draft.trans_title
                 changed = True
             if changed:
                 row.updated_at = datetime.now(timezone.utc)

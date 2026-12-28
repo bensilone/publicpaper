@@ -17,6 +17,7 @@ class ParsedItem:
 @dataclass
 class ParsedPaper:
     title: str = ""
+    trans_title: str = ""
     doi: str | None = None
     pmcid: str | None = None
     year: int | None = None
@@ -330,13 +331,21 @@ def _skip_table_footnote(
 
 
 def _text(element: ET.Element) -> str:
+    """Plain text. Mojibake is repaired before whitespace is collapsed.
+
+    A Latin-1 misread of UTF-8 leaves NBSP (U+00A0) and NEL (U+0085) inside
+    CJK characters. Those code points are Unicode whitespace, so collapsing
+    first would destroy the bytes repair_text needs.
+    """
+    from publicpapers.textrepair import repair_text
+
     parts: list[str] = []
     for node in element.iter():
-        if node.text and node.text.strip():
-            parts.append(node.text.strip())
-        if node.tail and node.tail.strip():
-            parts.append(node.tail.strip())
-    return norm_ws(" ".join(parts))
+        if node.text:
+            parts.append(node.text)
+        if node.tail:
+            parts.append(node.tail)
+    return norm_ws(repair_text(" ".join(parts)))
 
 
 def _table_caption_text(element: ET.Element, labels: set[str] | None = None) -> str:
@@ -408,7 +417,7 @@ def _table_text(element: ET.Element) -> str:
         cells = [
             _cell_text(cell, labels)
             for cell in list(row)
-            if local(cell.tag) in {"td", "th", "cell"}
+            if local(cell.tag) in {"td", "th", "cell", "entry"}
         ]
         if any(cells):
             lines.append(" | ".join(cells))
@@ -426,10 +435,30 @@ def _license_blob(element: ET.Element) -> str:
     return norm_ws(hrefs + " " + "".join(element.itertext()))
 
 
+def _xml_lang(element: ET.Element) -> str:
+    for key, value in element.attrib.items():
+        if key == "lang" or key.endswith("}lang"):
+            return str(value or "").strip()
+    return ""
+
+
+def _front_matter(root: ET.Element) -> ET.Element:
+    """Paper-level metadata lives in front/article-meta, not sub-article or back."""
+    for child in list(root):
+        if local(child.tag) != "front":
+            continue
+        for nested in list(child):
+            if local(nested.tag) == "article-meta":
+                return nested
+        return child
+    return root
+
+
 def _closed_license(root: ET.Element) -> tuple[str | None, bool]:
     blobs: list[str] = []
     open_markers = ("creativecommons", "cc-by", "cc by", "public domain", "open access", "open-access")
-    for element in root.iter():
+    scope = _front_matter(root)
+    for element in scope.iter():
         if local(element.tag) != "license":
             continue
         blob = _license_blob(element)
@@ -448,7 +477,8 @@ def _closed_license(root: ET.Element) -> tuple[str | None, bool]:
 
 def _year(root: ET.Element) -> int | None:
     candidates: list[tuple[int, int]] = []
-    for element in root.iter():
+    scope = _front_matter(root)
+    for element in scope.iter():
         if local(element.tag) != "pub-date":
             continue
         year_text = ""
@@ -471,7 +501,8 @@ def _authors(root: ET.Element) -> list[str]:
     from publicpapers.textrepair import repair_text
 
     names: list[str] = []
-    for element in root.iter():
+    scope = _front_matter(root)
+    for element in scope.iter():
         if local(element.tag) != "contrib":
             continue
         if element.attrib.get("contrib-type", "author") not in {"author", ""}:
@@ -480,11 +511,11 @@ def _authors(root: ET.Element) -> list[str]:
         given = ""
         for child in element.iter():
             if local(child.tag) == "surname" and child.text:
-                surname = child.text.strip()
+                surname = repair_text(child.text)
             elif local(child.tag) == "given-names" and child.text:
-                given = child.text.strip()
+                given = repair_text(child.text)
         if surname or given:
-            names.append(repair_text(norm_ws(f"{given} {surname}")))
+            names.append(norm_ws(f"{given} {surname}"))
     return names
 
 
@@ -493,7 +524,8 @@ def _abstract(root: ET.Element) -> str:
     from publicpapers.textrepair import repair_text
 
     chunks: list[str] = []
-    for element in root.iter():
+    scope = _front_matter(root)
+    for element in scope.iter():
         if local(element.tag) != "abstract":
             continue
         kind = str(element.attrib.get("abstract-type") or "").casefold()
@@ -506,19 +538,52 @@ def _abstract(root: ET.Element) -> str:
 
 
 def _article_id(root: ET.Element, kind: str) -> str | None:
-    for element in root.iter():
+    scope = _front_matter(root)
+    for element in scope.iter():
         if local(element.tag) != "article-id":
             continue
         pub_type = str(element.attrib.get("pub-id-type") or "").casefold()
         if pub_type == kind and element.text:
-            return element.text.strip()
+            from publicpapers.textrepair import repair_text
+
+            return repair_text(element.text).strip()
     return None
 
 
-def parse_jats(xml: bytes) -> ParsedPaper:
-    from publicpapers.textrepair import prepare_xml_bytes, repair_text
+def _article_title(root: ET.Element) -> str:
+    scope = _front_matter(root)
+    for element in scope.iter():
+        if local(element.tag) == "article-title":
+            return _text(element)
+    return ""
 
-    xml = prepare_xml_bytes(xml)
+
+def _english_trans_title(root: ET.Element) -> str:
+    """English translated title from front/article-meta, when the paper supplies one."""
+    scope = _front_matter(root)
+    article_lang = _xml_lang(root).casefold()
+    for group in scope.iter():
+        if local(group.tag) != "trans-title-group":
+            continue
+        group_lang = _xml_lang(group).casefold()
+        for child in list(group):
+            if local(child.tag) != "trans-title":
+                continue
+            lang = _xml_lang(child).casefold() or group_lang
+            text = _text(child)
+            if not text:
+                continue
+            if lang.startswith("en"):
+                return text
+            if not lang and article_lang and not article_lang.startswith("en"):
+                return text
+    return ""
+
+
+def parse_jats(xml: bytes) -> ParsedPaper:
+    from publicpapers.textrepair import decode_xml_bytes, repair_text
+
+    xml = decode_xml_bytes(xml)
     try:
         root = ET.fromstring(xml)
     except ET.ParseError as exc:
@@ -529,20 +594,24 @@ def parse_jats(xml: bytes) -> ParsedPaper:
         if article is None:
             raise ValueError("not_jats")
         root = article
+    elif local(root.tag) == "pmc-articleset":
+        article = next((node for node in list(root) if local(node.tag) == "article"), None)
+        if article is None:
+            article = next((node for node in root.iter() if local(node.tag) == "article"), None)
+        if article is None:
+            raise ValueError("not_jats")
+        root = article
     parents = _parent_map(root)
     license_text, closed = _closed_license(root)
+    meta = _front_matter(root)
     subjects = [
         _text(element)
-        for element in root.iter()
+        for element in meta.iter()
         if local(element.tag) in {"subject", "kwd"} and _text(element)
     ]
-    title = ""
-    for element in root.iter():
-        if local(element.tag) == "article-title" and not title:
-            title = repair_text(_text(element))
-            break
     paper = ParsedPaper(
-        title=title,
+        title=_article_title(root),
+        trans_title=_english_trans_title(root),
         doi=_article_id(root, "doi"),
         pmcid=_article_id(root, "pmcid"),
         year=_year(root),

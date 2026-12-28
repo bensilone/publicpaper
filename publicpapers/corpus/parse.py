@@ -17,7 +17,7 @@ from publicpapers.corpus.license import classify_license, stricter
 from publicpapers.corpus.records import CorpusDraft, cap_abstract
 from publicpapers.fields import field_from_arxiv_metadata, field_from_text
 from publicpapers.intake.jats import local, parse_jats
-from publicpapers.textrepair import prepare_xml_bytes
+from publicpapers.textrepair import decode_xml_bytes, prepare_xml_bytes
 
 _TABLE = re.compile(br"<(?:[\w.-]+:)?table(?:-wrap)?(?:\s|/?>)", re.I)
 _SUPPL = re.compile(br"<(?:[\w.-]+:)?supplementary-material(?:\s|/?>)", re.I)
@@ -139,7 +139,7 @@ def archives_from(names: list[str], cursor: str | None) -> tuple[list[str], int]
 def iter_article_xml(payload: bytes) -> Iterator[bytes]:
     """Yield each article from a JATS document or a pmc-articleset, gzip or plain."""
     if payload[:2] != b"\x1f\x8b":
-        payload = prepare_xml_bytes(payload)
+        payload = decode_xml_bytes(payload)
     stream = _open_xml_stream(payload)
     try:
         yield from iter_article_xml_stream(stream)
@@ -220,7 +220,7 @@ def _iter_tar_members(stream) -> Iterator[bytes]:
             if member.size > 20_000_000 or not lower.endswith((".xml", ".nxml")):
                 _discard(extracted)
                 continue
-            yield prepare_xml_bytes(extracted.read())
+            yield decode_xml_bytes(extracted.read())
 
 
 def _discard(handle) -> None:
@@ -320,6 +320,7 @@ def draft_from_xml(
         pmid=clean_pmid(pmid or (pmid_match.group(1).decode() if pmid_match else None)),
         doi=clean_doi(doi or parsed.doi),
         title=(parsed.title or "")[:2000],
+        trans_title=(parsed.trans_title or None),
         journal=(journal_text or None),
         year=parsed.year,
         field=field,

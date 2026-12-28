@@ -52,6 +52,14 @@ _OPENALEX_SOURCE = "openalex"
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Maintain stored papers")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    repair_parser = sub.add_parser(
+        "repair-jats-metadata",
+        help="Re-extract title, authors, and English trans-title from stored JATS.",
+    )
+    repair_parser.add_argument("--doi", default="", help="Repair one DOI.")
+    repair_parser.add_argument("--pmcid", default="", help="Repair one PMCID.")
+    repair_parser.add_argument("--limit", type=int, default=200, help="Most papers to inspect.")
+    repair_parser.add_argument("--dry-run", action="store_true", help="Print repairs without writing them.")
     reclassify_parser = sub.add_parser("reclassify")
     reclassify_parser.add_argument(
         "--dry-run",
@@ -82,6 +90,13 @@ def main(argv: list[str] | None = None) -> int:
     reclassify_parser.add_argument("--from", dest="revert_from", default="", help="Only undo this old field.")
     reclassify_parser.add_argument("--to", dest="revert_to", default="", help="Only undo moves that landed on this field.")
     args = parser.parse_args(argv)
+    if args.cmd == "repair-jats-metadata":
+        return repair_jats_metadata_command(
+            doi=args.doi,
+            pmcid=args.pmcid,
+            limit=args.limit,
+            dry_run=bool(args.dry_run),
+        )
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
     if args.diagnose_fields:
@@ -1603,3 +1618,48 @@ def _revert_pr35_medicine_moves(session, moves, decided: set[str] | None = None)
                 corpus.field_source = None
         changed += 1
     return changed
+
+
+def repair_jats_metadata_command(
+    *,
+    doi: str = "",
+    pmcid: str = "",
+    limit: int = 200,
+    dry_run: bool = False,
+) -> int:
+    """Re-extract damaged JATS metadata. Safe to run more than once."""
+    from publicpapers.intake.repair import repair_jats_metadata
+    from publicpapers.storage import build_storage
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine, corpus_indexes=False)
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        reports = repair_jats_metadata(
+            session,
+            storage,
+            doi=doi.strip() or None,
+            pmcid=pmcid.strip() or None,
+            limit=limit,
+            dry_run=dry_run,
+        )
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
+    finally:
+        session.close()
+    changed = [row for row in reports if row.get("changed")]
+    print(
+        f"repair_jats_metadata inspected={len(reports)} changed={len(changed)} dry_run={dry_run}",
+        flush=True,
+    )
+    for row in changed:
+        print(
+            f"{row.get('pmcid') or row.get('doi') or row.get('paper_id')} "
+            f"fields={','.join(row.get('fields') or [])}",
+            flush=True,
+        )
+    return 0

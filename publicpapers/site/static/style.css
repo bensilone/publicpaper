@@ -1190,6 +1190,7 @@ select { min-width: 11rem; }
 
 .record h1, .paper-title { max-width: 28ch; }
 
+.trans-title { margin: 0.35rem 0 0.75rem; color: var(--muted); font-size: 1.05rem; }
 .authors { font-size: 1.05rem; }
 
 .finding { margin-top: 1rem; }

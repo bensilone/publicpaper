@@ -10,7 +10,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from publicpapers.intake.jats import _table_label, _table_text, _text, local, norm_ws
-from publicpapers.textrepair import prepare_xml_bytes, repair_text
+from publicpapers.textrepair import decode_xml_bytes, repair_text
 
 # A stored JATS file can be large. Keep one page parse bounded on a 1-vCPU host.
 _MAX_SNAPSHOT_BYTES = 4_000_000
@@ -66,7 +66,7 @@ def _from_jats(
     include_references: bool = True,
 ) -> dict | None:
     try:
-        xml = prepare_xml_bytes(raw)
+        xml = decode_xml_bytes(raw)
         root = ET.fromstring(xml)
     except (ET.ParseError, ValueError):
         return None
@@ -81,7 +81,7 @@ def _from_jats(
     budget = {"left": _MAX_BLOCKS}
     if include_back_matter:
         sections.extend(_front_matter_sections(article, budget))
-    body = _first_child(article, "body")
+    body = _direct_child(article, "body")
     if body is not None:
         loose, nested = _collect(
             body,
@@ -93,7 +93,28 @@ def _from_jats(
         if loose:
             sections.append({"heading": "", "level": 2, "blocks": loose, "sections": []})
         sections.extend(nested)
-    back = _first_child(article, "back")
+    floats = _direct_child(article, "floats-group")
+    if floats is not None:
+        loose, nested = _collect(
+            floats,
+            level=2,
+            depth=0,
+            budget=budget,
+            include_matter=include_back_matter,
+        )
+        float_blocks = list(loose)
+        for section in nested:
+            float_blocks.extend(section.get("blocks") or [])
+        if float_blocks or nested:
+            sections.append(
+                {
+                    "heading": "Figures and tables",
+                    "level": 2,
+                    "blocks": float_blocks,
+                    "sections": [],
+                }
+            )
+    back = _direct_child(article, "back")
     if back is not None:
         if include_back_matter:
             loose, nested = _collect(
@@ -106,6 +127,9 @@ def _from_jats(
             if loose:
                 sections.append({"heading": "", "level": 2, "blocks": loose, "sections": []})
             sections.extend(nested)
+        apps = _appendices(back, budget)
+        if apps:
+            sections.append(apps)
         if include_references:
             refs = _references(back, budget)
             if refs:
@@ -148,7 +172,7 @@ def _from_plain(text: str) -> dict | None:
 
 def _abstract_text(article: ET.Element) -> str:
     chunks: list[str] = []
-    front = _first_child(article, "front")
+    front = _direct_child(article, "front")
     scope = front if front is not None else article
     for element in scope.iter():
         if local(element.tag) != "abstract":
@@ -289,9 +313,9 @@ def _matter_section(element: ET.Element, *, level: int, depth: int, budget: dict
 
 
 def _front_matter_sections(article: ET.Element, budget: dict) -> list[dict]:
-    front = _first_child(article, "front")
+    front = _direct_child(article, "front")
     scope = front if front is not None else article
-    meta = _first_child(scope, "article-meta")
+    meta = _direct_child(scope, "article-meta")
     if meta is None:
         return []
     sections: list[dict] = []
@@ -317,15 +341,11 @@ def _block(element: ET.Element, budget: dict) -> dict | None:
         budget["left"] -= 1
         return _table_block(element)
     if name == "fig":
-        caption = ""
-        for child in element.iter():
-            if local(child.tag) == "caption":
-                caption = repair_text(_text(child))
-                break
-        if not caption:
+        text = _figure_text(element)
+        if not text:
             return None
         budget["left"] -= 1
-        return {"kind": "p", "text": caption}
+        return {"kind": "p", "text": text}
     if name == "list":
         items = []
         for child in list(element):
@@ -373,11 +393,11 @@ def _table_block(element: ET.Element) -> dict:
         saw_cell = False
         for cell in list(row):
             tag = local(cell.tag)
-            if tag not in {"td", "th", "cell"}:
+            if tag not in {"td", "th", "cell", "entry"}:
                 continue
             saw_cell = True
             cells.append(repair_text(_text(cell)))
-            if tag != "th":
+            if tag not in {"th"}:
                 header_row = False
         if not saw_cell or not any(cells):
             continue
@@ -392,6 +412,72 @@ def _table_block(element: ET.Element) -> dict:
         "headers": headers,
         "rows": rows,
         "text": text,
+    }
+
+
+def _figure_text(element: ET.Element) -> str:
+    """Label, caption, alt-text, and long-desc for one figure."""
+    chunks: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        cleaned = repair_text(value)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            chunks.append(cleaned)
+
+    for child in list(element):
+        tag = local(child.tag)
+        if tag in {"label", "caption", "long-desc"}:
+            add(_text(child))
+    for node in element.iter():
+        tag = local(node.tag)
+        if tag in {"long-desc", "alt-text"}:
+            add(_text(node))
+    return norm_ws(" ".join(chunks))
+
+
+def _appendices(back: ET.Element, budget: dict) -> dict | None:
+    """Accessibility long descriptions stored as back-matter appendices."""
+    blocks: list[dict] = []
+    for element in back.iter():
+        if local(element.tag) != "app":
+            continue
+        heading = ""
+        pieces: list[str] = []
+        for child in list(element):
+            tag = local(child.tag)
+            if tag in {"title", "label"} and not heading:
+                heading = _text(child)
+                continue
+            if tag in {"sec", "p", "disp-quote"}:
+                text = _text(child)
+                if text:
+                    pieces.append(text)
+        text = norm_ws(" ".join(part for part in ([heading] if heading else []) + pieces if part))
+        if not text:
+            text = _text(element)
+        if not text:
+            continue
+        blocks.append({"kind": "p", "text": text})
+        budget["left"] -= 1
+        if budget["left"] <= 0:
+            break
+    if not blocks:
+        return None
+    group_title = ""
+    for child in list(back):
+        if local(child.tag) != "app-group":
+            continue
+        for nested in list(child):
+            if local(nested.tag) == "title":
+                group_title = _text(nested)
+                break
+    return {
+        "heading": group_title or "Long descriptions",
+        "level": 2,
+        "blocks": blocks,
+        "sections": [],
     }
 
 
@@ -416,10 +502,17 @@ def _references(back: ET.Element, budget: dict) -> dict | None:
     }
 
 
-def _first_child(element: ET.Element, name: str) -> ET.Element | None:
+def _direct_child(element: ET.Element, name: str) -> ET.Element | None:
     for child in list(element):
         if local(child.tag) == name:
             return child
+    return None
+
+
+def _first_child(element: ET.Element, name: str) -> ET.Element | None:
+    found = _direct_child(element, name)
+    if found is not None:
+        return found
     for node in element.iter():
         if node is not element and local(node.tag) == name:
             return node

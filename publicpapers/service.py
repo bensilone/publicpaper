@@ -4244,6 +4244,7 @@ def _public_paper_payload(session: Session, paper: Paper) -> dict:
             "pmcid": paper.pmcid,
             "status": "unconfirmed",
             "title": _display_text(paper.title),
+            "trans_title": _display_text(paper.trans_title) if paper.trans_title else "",
             "year": paper.year,
             "content_hash": paper.content_hash,
             "notices": notices,
@@ -4282,6 +4283,7 @@ def _public_paper_payload(session: Session, paper: Paper) -> dict:
         "pmcid": paper.pmcid,
         "status": "confirmed",
         "title": _display_text(paper.title),
+        "trans_title": _display_text(paper.trans_title) if paper.trans_title else "",
         "authors": paper.authors,
         "year": paper.year,
         "field": paper.field,
@@ -4325,6 +4327,7 @@ def paper_page(
     result["journal"] = _paper_journal(session, paper)
     result["source_links"] = paper_source_links(paper)
     result["title"] = _display_text(result.get("title") or paper.title)
+    result["trans_title"] = _display_text(paper.trans_title) if paper.trans_title else ""
     result["abstract"] = strip_leading_abstract_heading(_display_text((paper.abstract_text or "").strip()))
     result["article"] = _stored_article(storage, paper)
     if result["article"] and result["article"].get("abstract"):

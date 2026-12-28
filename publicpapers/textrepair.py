@@ -267,3 +267,33 @@ def prepare_xml_bytes(payload: bytes) -> bytes:
     except UnicodeDecodeError:
         return payload
     return payload[: match.start(2)] + b"UTF-8" + payload[match.end(2) :]
+
+
+def decode_xml_bytes(payload: bytes) -> bytes:
+    """Return XML bytes that parse as UTF-8.
+
+    HTTP clients must keep the raw body. A missing charset is not Latin-1.
+    When a stored snapshot is UTF-8 of a Latin-1 misread of the original
+    UTF-8 file, the Latin-1 round trip restores the original bytes.
+    """
+    if not payload:
+        return payload
+    payload = prepare_xml_bytes(payload)
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload
+    try:
+        recovered = text.encode("latin-1")
+    except UnicodeEncodeError:
+        return payload
+    if recovered == payload:
+        return payload
+    try:
+        recovered.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload
+    head = recovered[:4000].lstrip().lower()
+    if b"<" not in head:
+        return payload
+    return prepare_xml_bytes(recovered)

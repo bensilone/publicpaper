@@ -65,6 +65,8 @@ class Paper(Base):
     pmcid: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
     doi: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     title: Mapped[str] = mapped_column(Text, default="")
+    # English translated title from JATS trans-title, when the paper supplies one.
+    trans_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     authors: Mapped[list] = mapped_column(JSONValue, default=list)
     year: Mapped[int | None] = mapped_column(Integer, nullable=True)
     field: Mapped[str] = mapped_column(String(32), default="medicine", index=True)
@@ -342,6 +344,8 @@ class CorpusPaper(Base):
     pmid: Mapped[str | None] = mapped_column(String(16), unique=True, nullable=True)
     doi: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     title: Mapped[str] = mapped_column(Text, default="")
+    # English translated title from JATS trans-title, when the paper supplies one.
+    trans_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Plain-text abstract. Kept when the XML itself is not redistributable.
     abstract_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     journal: Mapped[str | None] = mapped_column(Text, nullable=True)

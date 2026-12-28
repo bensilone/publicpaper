@@ -788,6 +788,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "review_min_accuracy": display_number(settings.review_min_accuracy),
                 "review_min_count": display_number(settings.review_min_count),
                 "review_min_model_families": display_number(settings.review_min_model_families),
+                "review_full_text_chars": f"{int(settings.review_full_text_chars):,}",
             },
         )
 
@@ -1699,10 +1700,17 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             body = ReviewIn.model_validate(payload)
         except ValidationError as exc:
+            details = []
+            for err in exc.errors():
+                loc = ".".join(str(part) for part in (err.get("loc") or ()) if part != "body")
+                msg = str(err.get("msg") or "invalid")
+                details.append(f"{loc}: {msg}" if loc else msg)
+            listed = "; ".join(details[:8]) or "See join.txt."
             raise ApiError(
                 422,
                 "bad_review",
-                "The review JSON did not match the Layer 2 schema. See join.txt.",
+                "The review JSON did not match the Layer 2 schema. " + listed,
+                extra={"fields": details},
             ) from exc
         review = accept_review(
             session,

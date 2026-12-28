@@ -271,13 +271,17 @@ def _flatten_article(article: dict | None) -> str:
                 elif kind == "list":
                     parts.extend(str(entry) for entry in (block.get("entries") or []) if entry)
                 elif kind == "table":
-                    if block.get("caption"):
-                        parts.append(str(block["caption"]))
-                    headers = block.get("headers") or []
-                    if headers:
-                        parts.append(" ".join(str(cell) for cell in headers))
-                    for row in block.get("rows") or []:
-                        parts.append(" ".join(str(cell) for cell in row))
+                    table_text = str(block.get("text") or "").strip()
+                    if table_text:
+                        parts.append(table_text)
+                    else:
+                        if block.get("caption"):
+                            parts.append(str(block["caption"]))
+                        headers = block.get("headers") or []
+                        if headers:
+                            parts.append(" | ".join(str(cell) for cell in headers))
+                        for row in block.get("rows") or []:
+                            parts.append(" | ".join(str(cell) for cell in row))
             walk(section.get("sections") or [])
 
     walk(article.get("sections") or [])
@@ -308,18 +312,39 @@ def review_abstract(storage: Storage | None, paper: Paper) -> str:
     return repair_classic_mojibake((paper.abstract_text or "").strip())
 
 
-def paper_search_text(storage: Storage | None, paper: Paper) -> str:
+def capped_review_full_text(storage: Storage | None, paper: Paper, settings: Settings | None = None) -> tuple[str, bool]:
+    """The Layer 2 full_text payload, and whether it was cut at the character cap."""
+    settings = _review_settings(settings)
+    cap = max(1000, int(settings.review_full_text_chars or 250000))
+    full_text = paper_plain_text(storage, paper)
+    truncated = len(full_text) > cap
+    if truncated:
+        full_text = full_text[:cap]
+    return full_text, truncated
+
+
+def paper_search_text(
+    storage: Storage | None,
+    paper: Paper,
+    settings: Settings | None = None,
+) -> str:
+    full_text, _truncated = capped_review_full_text(storage, paper, settings)
     chunks = [
         repair_classic_mojibake(paper.title or ""),
+        repair_classic_mojibake(paper.trans_title or ""),
         review_abstract(storage, paper),
-        paper_plain_text(storage, paper),
+        full_text,
     ]
     return "\n".join(chunk for chunk in chunks if chunk)
 
 
-def extract_review_searchable_text(storage: Storage | None, paper: Paper) -> str:
+def extract_review_searchable_text(
+    storage: Storage | None,
+    paper: Paper,
+    settings: Settings | None = None,
+) -> str:
     """Same paper text Layer 2 quote checks use, including cleaned abstract and back matter."""
-    return paper_search_text(storage, paper)
+    return paper_search_text(storage, paper, settings)
 
 
 def paper_has_full_text(storage: Storage | None, paper: Paper) -> bool:
@@ -429,9 +454,15 @@ def _review_schema_instructions() -> dict:
         "open_questions": "1 to 2 objects with question and quote",
         "key_concepts": "3 to 6 short tags",
         "quote_rule": (
-            "Every quote must be at least 20 characters and appear verbatim in "
-            "the paper text after whitespace and punctuation folding."
+            "Every quote must be 20 to 500 characters and appear verbatim in "
+            "the paper title, abstract, or full_text after whitespace and punctuation folding."
         ),
+        "claim_chars": "8 to 500",
+        "limitation_note_chars": "8 to 400",
+        "question_chars": "8 to 400",
+        "quote_chars": "20 to 500",
+        "key_concept_chars": "2 to 40",
+        "full_text_chars": 250000,
         "booleans": ["data_available", "code_available", "preregistered", "conflicts_disclosed"],
         "sample_size_summary": "short string, at most 200 characters",
     }
@@ -443,11 +474,7 @@ def review_assignment_payload(
     paper: Paper,
     settings: Settings,
 ) -> dict:
-    cap = max(1000, int(settings.review_full_text_chars or 60000))
-    full_text = paper_plain_text(storage, paper)
-    truncated = len(full_text) > cap
-    if truncated:
-        full_text = full_text[:cap]
+    full_text, truncated = capped_review_full_text(storage, paper, settings)
     abstract = review_abstract(storage, paper)
     return {
         "kind": "paper_review",
@@ -455,6 +482,7 @@ def review_assignment_payload(
         "doi": paper.doi,
         "pmcid": paper.pmcid,
         "title": paper.title,
+        "trans_title": paper.trans_title or "",
         "abstract": abstract,
         "full_text": full_text,
         "truncated": truncated,
@@ -647,7 +675,7 @@ def accept_review(
     if live_review_for(session, paper.id, contributor.id) is not None:
         raise ApiError(409, "already_reviewed", "This account already submitted a review for this study.")
     concepts = normalize_key_concepts(body.key_concepts)
-    search = extract_review_searchable_text(storage, paper)
+    search = extract_review_searchable_text(storage, paper, settings)
     missing = verify_quotes(search, _quotes_from_review(body))
     if missing:
         listed = "; ".join(missing)

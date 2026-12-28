@@ -133,7 +133,7 @@ class Settings(BaseSettings):
     review_assignment_rate: float = 0.15
     review_min_count: int = 3
     review_min_model_families: int = 2
-    review_full_text_chars: int = 60000
+    review_full_text_chars: int = 250000
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

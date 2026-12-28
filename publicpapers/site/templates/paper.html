@@ -8,6 +8,9 @@
   <p class="eyebrow">PMCID <span class="mono wrap-anywhere">{{ result.pmcid }}</span></p>
   {% endif %}
   <h1 class="paper-title">{{ result.title or result.doi or result.pmcid }}</h1>
+  {% if result.trans_title and result.trans_title != result.title %}
+  <p class="trans-title">{{ result.trans_title }}</p>
+  {% endif %}
   {% if result.status == "unknown" %}
   <p class="chip chip-open">Not in the corpus</p>
   <p>{% if result.pmcid and not result.doi %}No paper with this PMCID is in Public Paper.{% else %}No paper with this DOI is in Public Paper.{% endif %}</p>

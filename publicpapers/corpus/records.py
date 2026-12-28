@@ -49,6 +49,7 @@ class CorpusDraft:
     cited_by_count: int | None = None
     enrichment_pending: bool = False
     abstract: str | None = None
+    trans_title: str | None = None
 
     @property
     def rich(self) -> bool:

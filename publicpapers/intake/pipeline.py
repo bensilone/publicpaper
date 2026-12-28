@@ -46,6 +46,9 @@ def ingest_xml(
     retain_bytes: bool = True,
     record_code: bool = True,
 ) -> Paper:
+    from publicpapers.textrepair import decode_xml_bytes
+
+    xml = decode_xml_bytes(xml)
     parsed = parse_jats(xml)
     if parsed.closed:
         raise NotOpenAccess()
@@ -76,6 +79,7 @@ def ingest_xml(
         pmcid=pmcid,
         doi=doi,
         title=parsed.title,
+        trans_title=parsed.trans_title or None,
         authors=parsed.authors,
         year=year,
         field=field,

@@ -73,6 +73,8 @@ def fetch_pmc_xml(client: httpx.Client, pmcid: str, *, contact: str) -> bytes:
     response = _get(client, url, contact=contact)
     if response.status_code != 200:
         raise NotOpenAccess()
+    # Keep the raw body. application/xml often omits charset, and the bytes
+    # are UTF-8. Decoding with a default Latin-1 charset corrupts CJK titles.
     body = response.content
     head = body[:4000].lower()
     if b"<article" not in head and b":article" not in head:

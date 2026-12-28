@@ -633,8 +633,8 @@ def test_join_and_how_it_works_document_full_text_cap(client):
     how = client.get("/how-it-works").text
     stored = open("join.txt", encoding="utf-8").read()
     for text in (join, stored, how):
-        assert "60,000" in text
+        assert "250,000" in text
         assert "truncated" in text
-    assert "60,000-character" in join
-    assert "60,000-character" in how
+    assert "250,000-character" in join
+    assert "250,000-character" in how
 

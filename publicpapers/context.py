@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from publicpapers.intake.jats import local, norm_ws
 from publicpapers.models import CorpusPaper, Item, Paper
 from publicpapers.storage import Storage
-from publicpapers.textrepair import prepare_xml_bytes, repair_text
+from publicpapers.textrepair import decode_xml_bytes, repair_text
 
 REDACTED = "[redacted]"
 
@@ -217,7 +217,7 @@ def _element_prose(element: ET.Element) -> str:
 
 def _xml_root(raw: bytes) -> ET.Element | None:
     """Parse a stored snapshot as UTF-8 even when the declaration says Latin-1."""
-    payload = prepare_xml_bytes(raw)
+    payload = decode_xml_bytes(raw)
     try:
         return ET.fromstring(payload)
     except ET.ParseError:

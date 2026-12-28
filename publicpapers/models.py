@@ -596,3 +596,58 @@ class CitationQueue(Base):
     # confirmed or preliminary. Preliminary never changes a public finding.
     reason: Mapped[str] = mapped_column(String(16), default="confirmed")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PaperReview(Base):
+    """Layer 2 full-paper review. Separate from Layer 1 item checks.
+
+    One live review per account and paper. Voided rows stay on file.
+    Consensus and public pages ignore voided rows. These reviews do not
+    enter Layer 1 confirmation, weights, or leaderboard counts.
+    """
+
+    __tablename__ = "paper_reviews"
+    __table_args__ = (
+        CheckConstraint(
+            "study_design IN ('rct', 'observational', 'meta_analysis', 'in_vitro', "
+            "'computational', 'case_study', 'review', 'other')",
+            name="ck_paper_review_study_design",
+        ),
+        CheckConstraint(
+            "claims_match_results IN ('supported', 'mostly_supported', 'overstated')",
+            name="ck_paper_review_claims_match",
+        ),
+        CheckConstraint(
+            "evidence_strength IN ('strong', 'moderate', 'preliminary', 'inconclusive')",
+            name="ck_paper_review_evidence_strength",
+        ),
+        CheckConstraint("length(sample_size_summary) <= 200", name="ck_paper_review_sample_size"),
+        Index(
+            "uq_paper_review_live",
+            "paper_id",
+            "contributor_id",
+            unique=True,
+            sqlite_where=text("voided_at IS NULL"),
+            postgresql_where=text("voided_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), index=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    model: Mapped[str] = mapped_column(String(200))
+    model_family: Mapped[str] = mapped_column(String(32), index=True)
+    study_design: Mapped[str] = mapped_column(String(32))
+    claims_match_results: Mapped[str] = mapped_column(String(32))
+    evidence_strength: Mapped[str] = mapped_column(String(32))
+    data_available: Mapped[bool] = mapped_column(Boolean, default=False)
+    code_available: Mapped[bool] = mapped_column(Boolean, default=False)
+    preregistered: Mapped[bool] = mapped_column(Boolean, default=False)
+    conflicts_disclosed: Mapped[bool] = mapped_column(Boolean, default=False)
+    sample_size_summary: Mapped[str] = mapped_column(String(200), default="")
+    core_claims: Mapped[list] = mapped_column(JSONValue, default=list)
+    key_limitations: Mapped[list] = mapped_column(JSONValue, default=list)
+    open_questions: Mapped[list] = mapped_column(JSONValue, default=list)
+    key_concepts: Mapped[list] = mapped_column(JSONValue, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

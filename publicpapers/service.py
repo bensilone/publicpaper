@@ -4292,7 +4292,14 @@ def _public_paper_payload(session: Session, paper: Paper) -> dict:
     }
 
 
-def paper_page(session: Session, storage: Storage | None, doi: str = "", *, pmcid: str = "") -> dict:
+def paper_page(
+    session: Session,
+    storage: Storage | None,
+    doi: str = "",
+    *,
+    pmcid: str = "",
+    settings: Settings | None = None,
+) -> dict:
     """Public paper JSON plus the fields the HTML paper page needs.
 
     Full text comes from the snapshot stored at intake. Restricted licenses
@@ -4359,6 +4366,11 @@ def paper_page(session: Session, storage: Storage | None, doi: str = "", *, pmci
     result["item_count"] = len(presented["findings"])
     if not flagged and not consistent:
         result["status"] = "no_applicable_checks"
+        result["layer2"] = None
+        return result
+    from publicpapers.reviews import lookup_review_state
+
+    result["layer2"] = lookup_review_state(session, paper, settings)
     return result
 
 

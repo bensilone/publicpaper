@@ -96,6 +96,9 @@
     {% if result.status == "confirmed" %}
     <a href="#findings">Findings</a>
     {% endif %}
+    {% if result.layer2 %}
+    <a href="#layer2-review">Full-paper review</a>
+    {% endif %}
     <a href="#full-paper">Full paper</a>
   </nav>
   {% if result.status == "confirmed" %}
@@ -111,6 +114,9 @@
     {% set check_groups = result.check_groups %}
     {% include "finding_groups.html" %}
   </section>
+  {% endif %}
+  {% if result.layer2 %}
+  {% include "paper_review.html" %}
   {% endif %}
   <section id="full-paper" class="article-body" aria-labelledby="full-paper-heading">
     <h2 id="full-paper-heading">Full paper</h2>

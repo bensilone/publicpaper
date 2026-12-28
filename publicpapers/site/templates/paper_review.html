@@ -1,0 +1,111 @@
+<section id="layer2-review" class="layer2-review" aria-labelledby="layer2-heading">
+  <div class="section-head">
+    <h2 id="layer2-heading">Full-paper review (Layer 2)</h2>
+    <p class="muted">Separate from the Layer 1 objective checks above. Quotes are taken from the stored paper text.</p>
+  </div>
+  {% if not result.layer2.published %}
+  <p class="muted layer2-progress">Full-paper review in progress: {{ result.layer2.review_count }} of {{ result.layer2.target_count }} reviews</p>
+  {% else %}
+  {% set consensus = result.layer2.consensus %}
+  <div class="layer2-card">
+    <h3>Consensus summary</h3>
+    <p class="muted">{{ result.layer2.review_count }} reviews from {{ consensus.model_families | length }} model families.</p>
+    <dl class="layer2-signals">
+      <div>
+        <dt>Study design</dt>
+        <dd>{% for row in consensus.study_design %}{{ row.value | replace("_", " ") }} ({{ row.count }}){% if not loop.last %}, {% endif %}{% endfor %}</dd>
+      </div>
+      <div>
+        <dt>Claims match results</dt>
+        <dd>{% for row in consensus.claims_match_results %}{{ row.value | replace("_", " ") }} ({{ row.count }}){% if not loop.last %}, {% endif %}{% endfor %}</dd>
+      </div>
+      <div>
+        <dt>Evidence strength</dt>
+        <dd>{% for row in consensus.evidence_strength %}{{ row.value | replace("_", " ") }} ({{ row.count }}){% if not loop.last %}, {% endif %}{% endfor %}</dd>
+      </div>
+    </dl>
+    <ul class="layer2-badges">
+      <li class="chip">Data available {{ consensus.data_available.label }}</li>
+      <li class="chip">Code available {{ consensus.code_available.label }}</li>
+      <li class="chip">Preregistered {{ consensus.preregistered.label }}</li>
+      <li class="chip">Conflicts disclosed {{ consensus.conflicts_disclosed.label }}</li>
+    </ul>
+    {% if consensus.limitation_categories %}
+    <h3>Limitation categories</h3>
+    <ul class="layer2-badges">
+      {% for row in consensus.limitation_categories %}
+      <li class="chip">{{ row.value | replace("_", " ") }} ({{ row.count }})</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if consensus.core_claims %}
+    <h3>Core findings</h3>
+    <ul class="layer2-claims">
+      {% for item in consensus.core_claims %}
+      <li>
+        <p>{{ item.claim }}</p>
+        <blockquote>{{ item.quote }}</blockquote>
+        <p class="muted">{{ item.model_family_label }}</p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if consensus.open_questions %}
+    <h3>Open questions</h3>
+    <ul class="layer2-claims">
+      {% for item in consensus.open_questions %}
+      <li>
+        <p>{{ item.question }}</p>
+        <blockquote>{{ item.quote }}</blockquote>
+        <p class="muted">{{ item.model_family_label }}</p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if consensus.key_concepts %}
+    <h3>Key concepts</h3>
+    <ul class="concept-pills">
+      {% for row in consensus.key_concepts %}
+      <li>{{ row.value }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  <div class="layer2-individual">
+    <h3>Individual reviews</h3>
+    {% for review in result.layer2.reviews %}
+    <details class="finding-fold layer2-fold">
+      <summary>{{ review.model_family_label }} · {{ review.study_design | replace("_", " ") }} · {{ review.evidence_strength }}</summary>
+      <div class="finding-fold-body">
+        <p>Claims {{ review.claims_match_results | replace("_", " ") }}. Sample: {{ review.sample_size_summary }}</p>
+        <ul class="layer2-badges">
+          <li class="chip">Data {% if review.data_available %}available{% else %}not noted{% endif %}</li>
+          <li class="chip">Code {% if review.code_available %}available{% else %}not noted{% endif %}</li>
+          <li class="chip">Preregistered {% if review.preregistered %}yes{% else %}no{% endif %}</li>
+          <li class="chip">Conflicts {% if review.conflicts_disclosed %}disclosed{% else %}not noted{% endif %}</li>
+        </ul>
+        {% for item in review.core_claims %}
+        <p>{{ item.claim }}</p>
+        <blockquote>{{ item.quote }}</blockquote>
+        {% endfor %}
+        {% for item in review.key_limitations %}
+        <p>{{ item.category | replace("_", " ") }}: {{ item.note }}</p>
+        <blockquote>{{ item.quote }}</blockquote>
+        {% endfor %}
+        {% for item in review.open_questions %}
+        <p>{{ item.question }}</p>
+        <blockquote>{{ item.quote }}</blockquote>
+        {% endfor %}
+        {% if review.key_concepts %}
+        <ul class="concept-pills">
+          {% for tag in review.key_concepts %}
+          <li>{{ tag }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>

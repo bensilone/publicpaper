@@ -4284,7 +4284,7 @@ def _public_paper_payload(session: Session, paper: Paper) -> dict:
         "status": "confirmed",
         "title": _display_text(paper.title),
         "trans_title": _display_text(paper.trans_title) if paper.trans_title else "",
-        "authors": paper.authors,
+        "authors": _paper_authors(paper),
         "year": paper.year,
         "field": paper.field,
         "content_hash": paper.content_hash,

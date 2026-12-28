@@ -497,6 +497,31 @@ def _year(root: ET.Element) -> int | None:
     return candidates[0][1]
 
 
+def _contrib_own_nodes(element: ET.Element):
+    """Walk this contrib, skipping nested contrib subtrees.
+
+    Consortium wrappers sometimes hold a nested <contrib-group>. Reading
+    surname nodes from those nested authors would rename the wrapper.
+    """
+    for child in list(element):
+        if local(child.tag) == "contrib":
+            continue
+        yield child
+        yield from _contrib_own_nodes(child)
+
+
+def _dedupe_authors(names: list[str]) -> list[str]:
+    """Keep the first copy of each exact author name and preserve order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        unique.append(name)
+    return unique
+
+
 def _authors(root: ET.Element) -> list[str]:
     from publicpapers.textrepair import repair_text
 
@@ -509,14 +534,14 @@ def _authors(root: ET.Element) -> list[str]:
             continue
         surname = ""
         given = ""
-        for child in element.iter():
+        for child in _contrib_own_nodes(element):
             if local(child.tag) == "surname" and child.text:
                 surname = repair_text(child.text)
             elif local(child.tag) == "given-names" and child.text:
                 given = repair_text(child.text)
         if surname or given:
             names.append(norm_ws(f"{given} {surname}"))
-    return names
+    return _dedupe_authors(names)
 
 
 def _abstract(root: ET.Element) -> str:

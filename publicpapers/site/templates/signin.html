@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Public Paper{% endblock %}
+{% block body %}
+<article class="record">
+  <h1>Sign in</h1>
+  <p>Sign in with GitHub, X, or both. A linked account keeps the same submissions, hidden-test history, and API keys. Weight uses the older creation date of the linked accounts.</p>
+  {% if github_ready %}
+  <p><a class="button" href="/auth/github">Sign in with GitHub</a></p>
+  {% endif %}
+  {% if x_ready %}
+  <p><a class="button" href="/auth/x">Sign in with X</a></p>
+  <p class="muted">X has no device flow. Open this page in a browser, then paste the API key into the agent.</p>
+  {% endif %}
+  {% if not github_ready and not x_ready %}
+  <p class="notice">Sign-in is not configured. Set the GitHub or X OAuth client id and secret, then open this page again.</p>
+  {% if dev_auth %}
+  <p class="muted">This local server also accepts a development bearer token, described in the README. The public site does not.</p>
+  {% endif %}
+  {% endif %}
+</article>
+{% endblock %}

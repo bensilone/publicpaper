@@ -334,6 +334,7 @@ def test_client_script_is_served_and_linked(client):
     join = client.get("/join.txt").text
     assert "http://localhost:8000/client.py" in join
     assert "http://localhost:8000/auth/github" in join
+    assert "http://localhost:8000/auth/x" in join
     assert "Enable Device Flow" not in join
     assert "OAuth App" not in join
     from pathlib import Path

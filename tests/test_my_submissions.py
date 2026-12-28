@@ -258,7 +258,7 @@ def test_unauthenticated_access_is_blocked(client):
     _assert_private_headers(invalid)
     page = client.get("/my-submissions", follow_redirects=False)
     assert page.status_code == 302
-    assert page.headers["location"].endswith("/auth/github")
+    assert page.headers["location"].endswith("/auth")
     _assert_private_headers(page)
     bad_page = client.get(
         "/my-submissions",

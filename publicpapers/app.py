@@ -56,6 +56,10 @@ from publicpapers.service import (
     contributor_own_submissions,
     contributor_from_bearer,
     contributor_public,
+    link_github_identity,
+    link_x_identity,
+    unlink_identity,
+    upsert_x_contributor,
     list_open_leases,
     list_api_tokens,
     revoke_api_token,
@@ -477,7 +481,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "token_missing",
                 "No API token was sent. "
                 f"A command-line agent can POST {base}/api/auth/device, "
-                f"or ask a human to open {base}/auth/github and paste the token back. "
+                f"or ask a human to open {base}/auth/github or {base}/auth/x and paste the token back. "
                 "Send it as Authorization: Bearer <token>.",
             )
         return token
@@ -561,6 +565,30 @@ def create_app(settings: Settings) -> FastAPI:
             settings.public_base_url,
         )
         return origin.rstrip("/") + "/auth/github/callback"
+
+    def _x_oauth_callback(request: Request) -> str:
+        origin = origin_for_request(
+            request.headers.get("host", ""),
+            request.url.scheme,
+            settings.public_base_url,
+        )
+        return origin.rstrip("/") + "/auth/x/callback"
+
+    def _github_ready() -> bool:
+        return bool(settings.github_client_id and settings.github_client_secret)
+
+    def _x_ready() -> bool:
+        return bool(settings.x_client_id and settings.x_client_secret)
+
+    def _set_oauth_cookie(response, name: str, value: str, redirect: str) -> None:
+        response.set_cookie(
+            name,
+            value,
+            httponly=True,
+            max_age=600,
+            samesite="lax",
+            secure=redirect.startswith("https://"),
+        )
 
     @app.get("/favicon.ico")
     def favicon():
@@ -655,7 +683,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "agent_prompt": agent_prompt(base),
                 "public_base_url": base,
                 "dev_auth": settings.dev_auth,
-                "github_ready": bool(settings.github_client_id and settings.github_client_secret),
+                "github_ready": _github_ready(),
+                "x_ready": _x_ready(),
             },
         )
         _set_homepage_cache_headers(response, snapshot_seconds)
@@ -933,7 +962,9 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.ledger import public_profile
         from sqlalchemy import select
 
-        person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        from publicpapers.identity import display_login, find_contributor_by_login
+
+        person = find_contributor_by_login(session, name)
         if person is None:
             return templates.TemplateResponse(
                 request,
@@ -944,7 +975,7 @@ def create_app(settings: Settings) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "contributor.html",
-            {"missing": False, "login": name, "profile": public_profile(session, person.id)},
+            {"missing": False, "login": display_login(person), "profile": public_profile(session, person.id)},
         )
 
     @app.get("/api/contributors/{name}")
@@ -953,11 +984,13 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.ledger import public_profile
         from sqlalchemy import select
 
-        person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+        from publicpapers.identity import display_login, find_contributor_by_login
+
+        person = find_contributor_by_login(session, name)
         if person is None:
             raise ApiError(404, "not_found", "No contributor has that login.")
         body = public_profile(session, person.id)
-        body["login"] = person.github_login
+        body["login"] = display_login(person)
         return body
 
     @app.get("/api/me/leads")
@@ -1208,13 +1241,34 @@ def create_app(settings: Settings) -> FastAPI:
             "seed": result.get("seed"),
         }
 
+    @app.get("/auth", response_class=HTMLResponse)
+    def auth_choose(request: Request):
+        github_ok = _github_ready()
+        x_ok = _x_ready()
+        status = 200 if github_ok or x_ok or settings.dev_auth else 503
+        return templates.TemplateResponse(
+            request,
+            "signin.html",
+            {
+                "github_ready": github_ok,
+                "x_ready": x_ok,
+                "dev_auth": settings.dev_auth,
+            },
+            status_code=status,
+        )
+
     @app.get("/auth/github", response_class=HTMLResponse)
-    def github_start(request: Request):
-        if not settings.github_client_id or not settings.github_client_secret:
+    def github_start(request: Request, link: str = ""):
+        if not _github_ready():
             return templates.TemplateResponse(
                 request,
                 "auth.html",
-                {"ready": False, "token": None, "dev_auth": settings.dev_auth},
+                {
+                    "ready": False,
+                    "token": None,
+                    "dev_auth": settings.dev_auth,
+                    "provider": "GitHub",
+                },
                 status_code=503,
             )
         state = secrets.token_urlsafe(24)
@@ -1229,14 +1283,11 @@ def create_app(settings: Settings) -> FastAPI:
             },
         )
         response = RedirectResponse(str(url), status_code=302)
-        response.set_cookie(
-            "oauth_state",
-            state,
-            httponly=True,
-            max_age=600,
-            samesite="lax",
-            secure=redirect.startswith("https://"),
-        )
+        _set_oauth_cookie(response, "oauth_state", state, redirect)
+        if link == "1":
+            _set_oauth_cookie(response, "oauth_link", "github", redirect)
+        else:
+            response.delete_cookie("oauth_link")
         return response
 
     @app.get("/auth/github/callback", response_class=HTMLResponse)
@@ -1280,7 +1331,17 @@ def create_app(settings: Settings) -> FastAPI:
             raise
         except httpx.HTTPError as exc:
             raise ApiError(502, "github_unreachable") from exc
-        contributor, raw = upsert_github_contributor(session, profile)
+        linking = request.cookies.get("oauth_link") == "github"
+        current = _session_contributor(request, session) if linking else None
+        if linking:
+            if current is None:
+                raise ApiError(401, "token_missing", "Sign in before linking a GitHub account.")
+            contributor = link_github_identity(session, current, profile)
+            raw = request.cookies.get("pp_token") or ""
+            if not raw:
+                contributor, raw = upsert_github_contributor(session, profile)
+        else:
+            contributor, raw = upsert_github_contributor(session, profile)
         response = templates.TemplateResponse(
             request,
             "auth.html",
@@ -1288,19 +1349,129 @@ def create_app(settings: Settings) -> FastAPI:
                 "ready": True,
                 "token": raw,
                 "dev_auth": settings.dev_auth,
-                "tokens": list_api_tokens(session, contributor, raw),
+                "tokens": list_api_tokens(session, contributor, raw) if raw else [],
+                "linked": linking,
+                "provider": "GitHub",
             },
         )
-        response.set_cookie(
-            "pp_token",
-            raw,
-            httponly=True,
-            max_age=60 * 60 * 24 * 90,
-            samesite="lax",
-            secure=settings.base_is_https,
-        )
+        if raw:
+            response.set_cookie(
+                "pp_token",
+                raw,
+                httponly=True,
+                max_age=60 * 60 * 24 * 90,
+                samesite="lax",
+                secure=settings.base_is_https,
+            )
         response.delete_cookie("oauth_state")
+        response.delete_cookie("oauth_link")
         return response
+
+    @app.get("/auth/x", response_class=HTMLResponse)
+    def x_start(request: Request, link: str = ""):
+        from publicpapers.x_auth import authorization_url, new_pkce_pair
+
+        if not _x_ready():
+            return templates.TemplateResponse(
+                request,
+                "auth.html",
+                {
+                    "ready": False,
+                    "token": None,
+                    "dev_auth": settings.dev_auth,
+                    "provider": "X",
+                },
+                status_code=503,
+            )
+        state = secrets.token_urlsafe(24)
+        verifier, challenge = new_pkce_pair()
+        redirect = _x_oauth_callback(request)
+        response = RedirectResponse(
+            authorization_url(
+                settings,
+                redirect_uri=redirect,
+                state=state,
+                code_challenge=challenge,
+            ),
+            status_code=302,
+        )
+        _set_oauth_cookie(response, "x_oauth_state", state, redirect)
+        _set_oauth_cookie(response, "x_oauth_verifier", verifier, redirect)
+        if link == "1":
+            _set_oauth_cookie(response, "oauth_link", "x", redirect)
+        else:
+            response.delete_cookie("oauth_link")
+        return response
+
+    @app.get("/auth/x/callback", response_class=HTMLResponse)
+    def x_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.x_auth import exchange_code, fetch_x_profile
+
+        verifier = request.cookies.get("x_oauth_verifier") or ""
+        if not code or not state or state != request.cookies.get("x_oauth_state") or not verifier:
+            raise ApiError(400, "oauth_state_mismatch")
+        redirect = _x_oauth_callback(request)
+        access = exchange_code(
+            app.state.http,
+            settings,
+            code=code,
+            redirect_uri=redirect,
+            code_verifier=verifier,
+        )
+        profile = fetch_x_profile(app.state.http, access)
+        linking = request.cookies.get("oauth_link") == "x"
+        current = _session_contributor(request, session) if linking else None
+        if linking:
+            if current is None:
+                raise ApiError(401, "token_missing", "Sign in before linking an X account.")
+            contributor = link_x_identity(session, current, profile)
+            raw = request.cookies.get("pp_token") or ""
+            if not raw:
+                contributor, raw = upsert_x_contributor(session, profile)
+        else:
+            contributor, raw = upsert_x_contributor(session, profile)
+        response = templates.TemplateResponse(
+            request,
+            "auth.html",
+            {
+                "ready": True,
+                "token": raw,
+                "dev_auth": settings.dev_auth,
+                "tokens": list_api_tokens(session, contributor, raw) if raw else [],
+                "linked": linking,
+                "provider": "X",
+            },
+        )
+        if raw:
+            response.set_cookie(
+                "pp_token",
+                raw,
+                httponly=True,
+                max_age=60 * 60 * 24 * 90,
+                samesite="lax",
+                secure=settings.base_is_https,
+            )
+        response.delete_cookie("x_oauth_state")
+        response.delete_cookie("x_oauth_verifier")
+        response.delete_cookie("oauth_link")
+        return response
+
+    @app.post("/auth/unlink/{provider}")
+    def auth_unlink(
+        provider: str,
+        request: Request,
+        session: Session = Depends(db_session),
+    ):
+        contributor = _session_contributor(request, session)
+        if contributor is None:
+            return RedirectResponse("/auth", status_code=302)
+        unlink_identity(session, contributor, provider)
+        return RedirectResponse("/me", status_code=303)
 
     @app.post("/api/reports", status_code=201)
     def api_create_report(
@@ -1370,7 +1541,13 @@ def create_app(settings: Settings) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "me.html",
-            {"contributor": contributor_public(contributor), "fields": FIELDS, "field_labels": FIELD_LABELS},
+            {
+                "contributor": contributor_public(contributor),
+                "fields": FIELDS,
+                "field_labels": FIELD_LABELS,
+                "github_ready": _github_ready(),
+                "x_ready": _x_ready(),
+            },
         )
 
     @app.get("/me/confirmed", response_class=HTMLResponse)
@@ -1381,7 +1558,7 @@ def create_app(settings: Settings) -> FastAPI:
     ):
         contributor = _session_contributor(request, session)
         if contributor is None:
-            return RedirectResponse("/auth/github", status_code=302)
+            return RedirectResponse("/auth", status_code=302)
         if page < 1:
             page = 1
         payload = contributor_confirmed_papers(session, contributor.id, page=page, limit=20)
@@ -1409,7 +1586,7 @@ def create_app(settings: Settings) -> FastAPI:
     ):
         contributor = _session_contributor(request, session)
         if contributor is None:
-            return RedirectResponse("/auth/github", status_code=302)
+            return RedirectResponse("/auth", status_code=302)
         if page < 1:
             page = 1
         payload = contributor_own_submissions(

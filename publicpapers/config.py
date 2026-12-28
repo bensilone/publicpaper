@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     secret_key: str = "dev-only-change-me"
     github_client_id: str = ""
     github_client_secret: str = ""
+    # X OAuth 2.0 confidential web app. Both values are required for x_ready.
+    # PKCE S256 is always used. The secret is sent as HTTP Basic auth.
+    x_client_id: str = ""
+    x_client_secret: str = ""
     contact_email: str = "contact@publicpaper.org"
     # Paper pages and assignments look up publisher notices once. Tests turn
     # this off so a request never calls Crossref, Europe PMC, or PubMed.

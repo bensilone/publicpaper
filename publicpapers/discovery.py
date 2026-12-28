@@ -1975,14 +1975,18 @@ def reproduction_blocked(session: Session, item: Item, contributor: Contributor)
     )
     accounts = list(session.scalars(select(Contributor).where(Contributor.id.in_(prior or ["none"]))))
     for other in accounts:
-        if other.id == contributor.id or other.github_id == contributor.github_id:
+        from publicpapers.identity import same_linked_identity
+
+        if same_linked_identity(other, contributor):
             return "already_reproduced"
     return None
 
 
 def _same_github(session: Session, left_id: str, right: Contributor) -> bool:
     left = session.get(Contributor, left_id)
-    return left is not None and left.github_id == right.github_id
+    from publicpapers.identity import same_linked_identity
+
+    return left is not None and same_linked_identity(left, right)
 
 
 def _apply_reproduction(session: Session, item: Item, contributor: Contributor, verdict: str) -> None:
@@ -2258,11 +2262,14 @@ def _finding_credits(session: Session, lead: Lead, question: OpenQuestion | None
         person = session.get(Contributor, row.contributor_id)
         if person is None:
             continue
-        key = (person.github_login, row.role)
+        from publicpapers.identity import display_login
+
+        login = display_login(person)
+        key = (login, row.role)
         if key in seen:
             continue
         seen.add(key)
-        credits.append({"login": person.github_login, "role": row.role})
+        credits.append({"login": login, "role": row.role})
     return credits
 
 

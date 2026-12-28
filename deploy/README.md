@@ -52,6 +52,14 @@ have the columns and indexes.
    `publicpapers-github-client-id` and `publicpapers-github-client-secret`.
    Leaving `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` unset deploys the
    service without GitHub sign-in.
+   For X, create a confidential OAuth 2.0 app in the X developer portal.
+   The callback URL is `<base>/auth/x/callback`, for example
+   `https://publicpaper.org/auth/x/callback`. Request only `tweet.read` and
+   `users.read`, which cover `GET /2/users/me?user.fields=created_at`.
+   Set `X_CLIENT_ID` and `X_CLIENT_SECRET`. The site treats X as ready only
+   when both are set. Token exchange uses PKCE S256 and HTTP Basic
+   authentication with that secret. Leaving the X values unset hides X
+   sign-in and linking.
 4. Decide a globally unique bucket name, for example
    `YOUR_PROJECT-publicpapers`.
 
@@ -82,7 +90,9 @@ terraform apply \
   -var bucket_name=YOUR_PROJECT-publicpapers \
   -var image=us-east1-docker.pkg.dev/YOUR_PROJECT/publicpapers/api:TAG \
   -var github_client_id=YOUR_ID \
-  -var github_client_secret=YOUR_SECRET
+  -var github_client_secret=YOUR_SECRET \
+  -var x_client_id=YOUR_X_ID \
+  -var x_client_secret=YOUR_X_SECRET
 ```
 
 Omit the GitHub variables to deploy without those two secrets. When set, they
@@ -121,6 +131,9 @@ export GCP_BUCKET=YOUR_PROJECT-publicpapers
 # Optional. Omit both to deploy without GitHub sign-in.
 export GITHUB_CLIENT_ID=...
 export GITHUB_CLIENT_SECRET=...
+# Optional. Omit both to deploy without X sign-in.
+export X_CLIENT_ID=...
+export X_CLIENT_SECRET=...
 bash deploy/gcloud/deploy.sh
 gcloud run jobs execute publicpapers-intake --region "$GCP_REGION" --wait
 ```

@@ -211,7 +211,11 @@
       <li>
         <span class="rank">{{ loop.index }}</span>
         {% include "avatar.html" %}
+        {% if row.profile_url %}
+        <a class="who-link" href="{{ row.profile_url }}">{{ row.login }}</a>
+        {% else %}
         <a class="who-link" href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
+        {% endif %}
         <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed item{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed</span>
       </li>
       {% endfor %}
@@ -260,8 +264,8 @@
 
 {% if dev_auth %}
 <p class="notice">This local server accepts development tokens. The public deployment does not.</p>
-{% elif not github_ready %}
-<p class="notice">GitHub sign-in is not configured on this server yet.</p>
+{% elif not github_ready and not x_ready %}
+<p class="notice">Sign-in is not configured on this server yet.</p>
 {% endif %}
 
 <form class="search" id="lookup" action="/lookup" method="get">

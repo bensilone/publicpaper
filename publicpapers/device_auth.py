@@ -132,7 +132,7 @@ def poll_device_flow(client: httpx.Client, session: Session, settings: Settings,
     return {
         "token": token,
         "token_type": "Bearer",
-        "login": contributor.github_login,
+        "login": contributor.github_login or "",
         "message": (
             "This key does not expire. Signing in added it and left earlier keys active, "
             "up to 10 per account. List or revoke keys with GET /api/me/tokens."

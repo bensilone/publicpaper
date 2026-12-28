@@ -216,6 +216,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _add_nullable_text(engine, "submissions", "disproval_note")
     _ensure_corpus_field_counts(engine)
     _ensure_paper_reviews(engine)
+    _upgrade_contributor_identities(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -1236,6 +1237,168 @@ def _ensure_site_report(engine) -> None:
         )
         """,
     )
+
+
+def _upgrade_contributor_identities(engine) -> None:
+    """Allow X-only contributors and keep GitHub ids unique.
+
+    Existing GitHub rows stay intact. New X columns are nullable. GitHub
+    columns that were NOT NULL are relaxed so an X-only account does not
+    need a GitHub id. SQLite cannot drop NOT NULL in place, so that dialect
+    rebuilds the table once. A second boot finds the new shape and stops.
+    """
+    if "contributors" not in set(inspect(engine).get_table_names()):
+        return
+    _add_column(engine, "contributors", "x_id", "VARCHAR(64)", "VARCHAR(64)")
+    _add_column(engine, "contributors", "x_username", "VARCHAR(64)", "VARCHAR(64)")
+    _add_column(engine, "contributors", "x_created_at", "TIMESTAMPTZ", "DATETIME")
+    if engine.dialect.name == "postgresql":
+        _drop_not_null(engine, "contributors", "github_id")
+        _drop_not_null(engine, "contributors", "github_login")
+        _drop_not_null(engine, "contributors", "github_created_at")
+        _ensure_contributor_identity_check(engine)
+    else:
+        _sqlite_relax_contributor_identities(engine)
+    _run_ddl(
+        engine,
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_contributors_x_id "
+        "ON contributors (x_id) WHERE x_id IS NOT NULL",
+    )
+    _run_ddl(
+        engine,
+        "CREATE INDEX IF NOT EXISTS ix_contributors_x_username ON contributors (x_username)",
+    )
+
+
+def _drop_not_null(engine, table: str, column: str) -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = :table
+                  AND column_name = :column
+                """
+            ),
+            {"table": table, "column": column},
+        ).first()
+        if row is not None and row[0] == "NO":
+            conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            conn.execute(text(f'ALTER TABLE "{table}" ALTER COLUMN "{column}" DROP NOT NULL'))
+
+
+def _ensure_contributor_identity_check(engine) -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.connect() as conn:
+        present = conn.execute(
+            text("SELECT 1 FROM pg_constraint WHERE conname = 'ck_contributor_identity'")
+        ).first()
+    if present is not None:
+        return
+    _run_ddl(
+        engine,
+        "ALTER TABLE contributors ADD CONSTRAINT ck_contributor_identity "
+        "CHECK (github_id IS NOT NULL OR x_id IS NOT NULL)",
+    )
+
+
+def _sqlite_relax_contributor_identities(engine) -> None:
+    with engine.connect() as conn:
+        info = conn.execute(text("PRAGMA table_info(contributors)")).all()
+        defined = conn.execute(
+            text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contributors'")
+        ).scalar()
+    if not info:
+        return
+    not_null = {row[1]: bool(row[3]) for row in info}
+    needs_rebuild = any(not_null.get(column) for column in ("github_id", "github_login", "github_created_at"))
+    has_check = bool(defined) and "ck_contributor_identity" in defined
+    if not needs_rebuild and has_check:
+        return
+    columns = [row[1] for row in info]
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        conn.execute(text("ALTER TABLE contributors RENAME TO contributors_old_identity"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE contributors (
+                    id VARCHAR(36) NOT NULL,
+                    github_id VARCHAR(64),
+                    github_login VARCHAR(64),
+                    github_created_at DATETIME,
+                    x_id VARCHAR(64),
+                    x_username VARCHAR(64),
+                    x_created_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    fields JSON NOT NULL,
+                    kinds JSON NOT NULL,
+                    recency VARCHAR(16) NOT NULL,
+                    payout_account VARCHAR(255),
+                    test_correct INTEGER NOT NULL,
+                    test_total INTEGER NOT NULL,
+                    PRIMARY KEY (id),
+                    CONSTRAINT ck_contributor_identity CHECK (
+                        github_id IS NOT NULL OR x_id IS NOT NULL
+                    ),
+                    UNIQUE (github_id),
+                    UNIQUE (x_id)
+                )
+                """
+            )
+        )
+        select_cols = []
+        for name in (
+            "id",
+            "github_id",
+            "github_login",
+            "github_created_at",
+            "x_id",
+            "x_username",
+            "x_created_at",
+            "created_at",
+            "fields",
+            "kinds",
+            "recency",
+            "payout_account",
+            "test_correct",
+            "test_total",
+        ):
+            if name in columns:
+                select_cols.append(f'"{name}"')
+            elif name in {"x_id", "x_username", "x_created_at", "payout_account"}:
+                select_cols.append("NULL")
+            elif name == "kinds":
+                select_cols.append("'[]'")
+            elif name in {"test_correct", "test_total"}:
+                select_cols.append("0")
+            elif name == "fields":
+                select_cols.append("'[]'")
+            elif name == "recency":
+                select_cols.append("'any'")
+            else:
+                select_cols.append("NULL")
+        conn.execute(
+            text(
+                "INSERT INTO contributors ("
+                "id, github_id, github_login, github_created_at, x_id, x_username, "
+                "x_created_at, created_at, fields, kinds, recency, payout_account, "
+                "test_correct, test_total) SELECT "
+                + ", ".join(select_cols)
+                + " FROM contributors_old_identity"
+            )
+        )
+        conn.execute(text("DROP TABLE contributors_old_identity"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_github_id ON contributors (github_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_github_login ON contributors (github_login)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_x_id ON contributors (x_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_x_username ON contributors (x_username)"))
+        conn.execute(text("PRAGMA foreign_keys=ON"))
 
 
 def _add_column(engine, table: str, column: str, postgres_type: str, other_type: str) -> None:

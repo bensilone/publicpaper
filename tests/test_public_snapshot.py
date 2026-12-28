@@ -467,6 +467,8 @@ def test_snapshot_round_trip_on_this_database_includes_leaderboards(client):
         payload = dict(row.payload)
         boards = {window: [dict(item) for item in rows] for window, rows in payload["leaderboards"].items()}
         boards["all"][0]["login"] = "stored-hand"
+        boards["all"][0]["profile_url"] = "https://github.com/stored-hand"
+        boards["all"][0]["avatar_url"] = "https://github.com/stored-hand.png?size=64"
         payload["leaderboards"] = boards
         payload["leaders"] = [dict(boards["all"][0])]
         stats = dict(payload["stats"])

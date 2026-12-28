@@ -28,6 +28,7 @@ from publicpapers.models import (
     MetadataVote,
     Paper,
 )
+from publicpapers.identity import account_created_at
 from publicpapers.scoring import Person, new_account_cluster_ids, touch_weight
 
 METADATA_CHECK_KIND = "metadata_check"
@@ -168,7 +169,9 @@ def list_metadata_suggestions(session: Session, item_id: str) -> dict:
         }
         if row.status == "applied":
             suggester = session.get(Contributor, row.suggester_id)
-            entry["suggester"] = None if suggester is None else suggester.github_login
+            from publicpapers.identity import display_login
+
+            entry["suggester"] = None if suggester is None else display_login(suggester)
         body.append(entry)
     return {"item_id": item.id, "suggestions": body}
 
@@ -517,7 +520,7 @@ def metadata_vote_weight(session: Session, settings: Settings, contributor: Cont
     weight in, then cap it.
     """
     base = touch_weight(
-        github_created_at=_service().as_utc(contributor.github_created_at),
+        github_created_at=account_created_at(contributor),
         now=now,
         test_correct=contributor.test_correct,
         test_total=contributor.test_total,
@@ -556,7 +559,7 @@ def _weighted_sides(session: Session, settings: Settings, suggestion: MetadataSu
         [
             Person(
                 contributor.id,
-                service.as_utc(contributor.github_created_at),
+                account_created_at(contributor),
                 service.as_utc(contributor.created_at),
             )
             for contributor in voters
@@ -589,7 +592,9 @@ def _apply(session: Session, suggestion: MetadataSuggestion, confirmers: int, no
     suggestion.status = "applied"
     suggestion.resolved_at = now
     suggestion.reject_reason = None
-    login = suggester.github_login if suggester is not None else ""
+    from publicpapers.identity import display_login
+
+    login = display_login(suggester) if suggester is not None else ""
     session.add(
         MetadataChange(
             id=service.new_id(),

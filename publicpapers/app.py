@@ -31,6 +31,7 @@ from publicpapers.db import (
     make_session_factory,
 )
 from publicpapers.fields import FIELD_LABELS, FIELDS
+from publicpapers.homepage import homepage_data, wait_for_homepage_refresh, warm_homepage_snapshot
 from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
 from publicpapers.jointext import agent_prompt, display_number, render_join_text
@@ -288,6 +289,23 @@ def cors_allow_origins(canonical: str) -> list[str]:
     return origins
 
 
+def _set_homepage_cache_headers(response: Response, snapshot_seconds: int) -> None:
+    """Homepage HTML includes sign-in links, so shared caches must not reuse it.
+
+    The data snapshot is public. The rendered page is not: ``signed_in`` comes
+    from the session cookie or Authorization header.
+    """
+    response.headers["Vary"] = "Cookie, Authorization"
+    if snapshot_seconds > 0:
+        browser_age = min(60, snapshot_seconds)
+        stale = max(0, snapshot_seconds - browser_age)
+        response.headers["Cache-Control"] = (
+            f"private, max-age={browser_age}, stale-while-revalidate={stale}"
+        )
+        return
+    response.headers["Cache-Control"] = "private, no-cache"
+
+
 def create_app(settings: Settings) -> FastAPI:
     configure_logging()
     settings.assert_dev_auth_is_local()
@@ -325,7 +343,9 @@ def create_app(settings: Settings) -> FastAPI:
         # run from `python -m publicpapers submissions recheck`. Confirmation
         # demotion runs in the consensus job, in batches, so a lock on items
         # or papers cannot hold this process before /health.
+        warm_homepage_snapshot(app.state.Session, settings.homepage_snapshot_seconds)
         yield
+        wait_for_homepage_refresh(timeout=10)
         app.state.http.close()
         engine.dispose()
 
@@ -573,16 +593,28 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, session: Session = Depends(db_session)):
-        stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
-        findings = recent_finding_papers(session, limit=10)
-        leaders = leaderboard_rows(
-            session,
-            limit=10,
-            window="all",
-            cache_seconds=settings.stats_cache_seconds,
-        )
+        snapshot_seconds = settings.homepage_snapshot_seconds
+        if snapshot_seconds > 0:
+            snapshot = homepage_data(
+                session,
+                cache_seconds=snapshot_seconds,
+                session_factory=app.state.Session,
+            )
+            stats = snapshot["stats"]
+            findings_papers = snapshot["findings"]
+            leaders = snapshot["leaders"]
+        else:
+            stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
+            findings = recent_finding_papers(session, limit=10)
+            leaders = leaderboard_rows(
+                session,
+                limit=10,
+                window="all",
+                cache_seconds=settings.stats_cache_seconds,
+            )
+            findings_papers = findings["papers"]
         base = settings.public_base_url.rstrip("/")
-        return templates.TemplateResponse(
+        response = templates.TemplateResponse(
             request,
             "home.html",
             {
@@ -590,7 +622,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
                 "fields_opened": pie_wedges(stats.get("fields_opened") or []),
                 "models": pie_wedges(stats.get("checks_by_model") or []),
-                "findings": findings["papers"],
+                "findings": findings_papers,
                 "leaders": leaders,
                 "fields": FIELDS,
                 "field_labels": FIELD_LABELS,
@@ -600,10 +632,18 @@ def create_app(settings: Settings) -> FastAPI:
                 "github_ready": bool(settings.github_client_id and settings.github_client_secret),
             },
         )
+        _set_homepage_cache_headers(response, snapshot_seconds)
+        return response
 
     @app.get("/api/stats")
     def api_stats(session: Session = Depends(db_session)):
-        return public_stats(session, cache_seconds=settings.stats_cache_seconds)
+        payload = public_stats(session, cache_seconds=settings.stats_cache_seconds)
+        ttl = settings.stats_cache_seconds
+        if ttl > 0:
+            cache_control = f"public, max-age={ttl}, stale-while-revalidate={ttl}"
+        else:
+            cache_control = "no-store"
+        return JSONResponse(payload, headers={"Cache-Control": cache_control})
 
     @app.get("/api/topics")
     def api_topics():

@@ -95,6 +95,13 @@ class Settings(BaseSettings):
     test_item_rate: float = 0.1
     recency_cutoff_year: int = 2015
     stats_cache_seconds: int = 30
+    # Homepage snapshot cadence. GET / serves the last stored payload and
+    # refreshes it in the background after this many seconds. 0 disables the
+    # snapshot so a request reads the database live. Unset, the default is
+    # 30 minutes. PUBLICPAPERS_HOMEPAGE_SNAPSHOT_SECONDS overrides this.
+    # PUBLICPAPERS_STATS_CACHE_SECONDS still controls /api/stats and the
+    # other short public caches.
+    homepage_snapshot_seconds: int = 1800
     # Metadata suggestions. A suggestion is not a verdict and does not edit
     # the item until other accounts agree. See join.txt.
     metadata_suggestions_per_day: int = 10

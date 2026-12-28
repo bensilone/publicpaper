@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 
@@ -467,12 +468,9 @@ def test_sqlite_upgrade_relaxes_github_columns(tmp_path: Path):
 
 
 def test_postgres_upgrade_relaxes_github_columns():
-    url = os.environ.get(
-        "PUBLICPAPERS_TEST_DATABASE_URL",
-        "postgresql+psycopg://publicpapers:publicpapers@127.0.0.1:5432/publicpapers_test",
-    )
+    url = os.environ.get("PUBLICPAPERS_TEST_DATABASE_URL", "")
     if not url.startswith("postgresql"):
-        url = "postgresql+psycopg://publicpapers:publicpapers@127.0.0.1:5432/publicpapers_test"
+        pytest.skip("postgres migration runs when PUBLICPAPERS_TEST_DATABASE_URL is postgres")
     engine = make_engine(url)
     try:
         with engine.begin() as conn:

@@ -404,6 +404,24 @@ class CorpusFieldCount(Base):
     count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class HomepageSnapshot(Base):
+    """Last public homepage payload. One row, shared by every web process.
+
+    GET / reads this row instead of regrouping the corpus. A refresh writes a
+    new payload on the homepage snapshot cadence. ``refresh_started_at`` is a
+    short lease so two processes do not rebuild the same snapshot at once.
+    """
+
+    __tablename__ = "homepage_snapshots"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONValue, nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    refresh_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class CorpusCheckpoint(Base):
     """Resume cursor for one source and one mode (backfill or sync)."""
 

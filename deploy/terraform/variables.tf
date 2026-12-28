@@ -56,3 +56,17 @@ variable "github_client_secret" {
   default     = ""
   sensitive   = true
 }
+
+variable "x_client_id" {
+  type        = string
+  description = "X OAuth 2.0 client id. Stored as publicpapers-x-client-id when set. Callback is DOMAIN/auth/x/callback."
+  default     = ""
+  sensitive   = true
+}
+
+variable "x_client_secret" {
+  type        = string
+  description = "X OAuth 2.0 client secret. Stored as publicpapers-x-client-secret when set. Both X values are required for X sign-in."
+  default     = ""
+  sensitive   = true
+}

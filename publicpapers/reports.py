@@ -33,7 +33,8 @@ REPORTS_PER_DAY = 20
 
 
 def is_admin(contributor: Contributor) -> bool:
-    return contributor.github_login.casefold() == ADMIN_LOGIN
+    login = contributor.github_login or ""
+    return login.casefold() == ADMIN_LOGIN
 
 
 def create_report(
@@ -73,7 +74,7 @@ def list_reports(
     since: str | None = None,
 ) -> list[dict]:
     stmt = (
-        select(SiteReport, Contributor.github_login)
+        select(SiteReport, Contributor)
         .join(Contributor, Contributor.id == SiteReport.reporter_id)
         .order_by(SiteReport.created_at.desc(), SiteReport.id.desc())
     )
@@ -83,7 +84,9 @@ def list_reports(
     if parsed_since is not None:
         stmt = stmt.where(SiteReport.created_at >= parsed_since)
     rows = session.execute(stmt).all()
-    return [_public(report, login) for report, login in rows]
+    from publicpapers.identity import display_login
+
+    return [_public(report, display_login(person)) for report, person in rows]
 
 
 def set_report_status(session: Session, report_id: str, status: str) -> dict:

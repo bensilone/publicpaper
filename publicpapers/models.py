@@ -32,11 +32,23 @@ class Base(DeclarativeBase):
 
 class Contributor(Base):
     __tablename__ = "contributors"
+    __table_args__ = (
+        CheckConstraint(
+            "github_id IS NOT NULL OR x_id IS NOT NULL",
+            name="ck_contributor_identity",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    github_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    github_login: Mapped[str] = mapped_column(String(64), index=True)
-    github_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # GitHub and X identities are independently optional. At least one is
+    # required. Unique indexes allow several NULLs, so X-only rows can share
+    # a missing GitHub id and GitHub-only rows can share a missing X id.
+    github_id: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    github_login: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    github_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    x_id: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    x_username: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    x_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fields: Mapped[list] = mapped_column(JSONValue, default=list)
     # Empty means every kind. A non-empty list limits ordinary assignments.

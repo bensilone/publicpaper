@@ -12,7 +12,7 @@ SIGNED_OUT_LINKS = (
     ("/discoveries", "Discoveries"),
     ("/citations", "Citation web"),
     ("/lookup", "DOI Lookup"),
-    ("/auth/github", "Sign in"),
+    ("/auth", "Sign in"),
 )
 SIGNED_IN_LINKS = (
     ("/how-it-works", "How it works"),
@@ -89,7 +89,7 @@ def test_signed_in_header_lists_account_links_directly(client):
     nav = _nav(page.text)
     _assert_flat_menu(nav)
     _assert_nav_order(nav, SIGNED_IN_LINKS)
-    assert 'href="/auth/github"' not in nav
+    assert 'href="/auth"' not in nav
     assert ">Sign in</a>" not in nav
 
 

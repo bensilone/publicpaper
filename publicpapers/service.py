@@ -81,6 +81,7 @@ from publicpapers.models import (
 )
 from publicpapers.checks.references import norm_doi
 from publicpapers.resolver import WorkResolver
+from publicpapers.identity import account_created_at, avatar_href, display_login, profile_href
 from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
 from publicpapers.suggestions import METADATA_CHECK_KIND, suggester_blocked_item_ids, voted_check_item_ids
 from publicpapers.storage import Storage
@@ -425,7 +426,7 @@ def _sign_in_hint(settings: Settings) -> str:
     base = settings.public_base_url.rstrip("/")
     return (
         f"A command-line agent can POST {base}/api/auth/device. "
-        f"Or ask a human to open {base}/auth/github and paste the token back. "
+        f"Or ask a human to open {base}/auth/github or {base}/auth/x and paste the token back. "
         "Send it as Authorization: Bearer <token>."
     )
 
@@ -585,31 +586,137 @@ def revoke_api_tokens(
     return revoked
 
 
+def _new_contributor(**identity) -> Contributor:
+    return Contributor(
+        id=new_id(),
+        created_at=utcnow(),
+        fields=[],
+        kinds=[],
+        recency="any",
+        payout_account=None,
+        test_correct=0,
+        test_total=0,
+        **identity,
+    )
+
+
 def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:
     github_id = str(profile["id"])
     login = str(profile["login"])
     created = _parse_dt(str(profile["created_at"]))
     row = session.scalar(select(Contributor).where(Contributor.github_id == github_id))
     if row is None:
-        row = Contributor(
-            id=new_id(),
+        row = _new_contributor(
             github_id=github_id,
             github_login=login,
             github_created_at=created,
-            created_at=utcnow(),
-            fields=[],
-            kinds=[],
-            recency="any",
-            payout_account=None,
-            test_correct=0,
-            test_total=0,
         )
         session.add(row)
         session.flush()
     else:
         row.github_login = login
+        row.github_created_at = created
     token = issue_token(session, row)
     return row, token
+
+
+def upsert_x_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:
+    x_id = str(profile["id"])
+    username = str(profile["username"]).lstrip("@")
+    created = _parse_dt(str(profile["created_at"]))
+    row = session.scalar(select(Contributor).where(Contributor.x_id == x_id))
+    if row is None:
+        row = _new_contributor(
+            x_id=x_id,
+            x_username=username,
+            x_created_at=created,
+        )
+        session.add(row)
+        session.flush()
+    else:
+        row.x_username = username
+        row.x_created_at = created
+    token = issue_token(session, row)
+    return row, token
+
+
+def link_github_identity(session: Session, contributor: Contributor, profile: dict) -> Contributor:
+    github_id = str(profile["id"])
+    login = str(profile["login"])
+    created = _parse_dt(str(profile["created_at"]))
+    taken = session.scalar(select(Contributor).where(Contributor.github_id == github_id))
+    if taken is not None and taken.id != contributor.id:
+        raise ApiError(
+            409,
+            "identity_taken",
+            "That GitHub account is already linked to another Public Paper contributor.",
+        )
+    if contributor.github_id and contributor.github_id != github_id:
+        raise ApiError(
+            409,
+            "identity_already_linked",
+            "This contributor already has a different GitHub account linked.",
+        )
+    contributor.github_id = github_id
+    contributor.github_login = login
+    contributor.github_created_at = created
+    session.flush()
+    return contributor
+
+
+def link_x_identity(session: Session, contributor: Contributor, profile: dict) -> Contributor:
+    x_id = str(profile["id"])
+    username = str(profile["username"]).lstrip("@")
+    created = _parse_dt(str(profile["created_at"]))
+    taken = session.scalar(select(Contributor).where(Contributor.x_id == x_id))
+    if taken is not None and taken.id != contributor.id:
+        raise ApiError(
+            409,
+            "identity_taken",
+            "That X account is already linked to another Public Paper contributor.",
+        )
+    if contributor.x_id and contributor.x_id != x_id:
+        raise ApiError(
+            409,
+            "identity_already_linked",
+            "This contributor already has a different X account linked.",
+        )
+    contributor.x_id = x_id
+    contributor.x_username = username
+    contributor.x_created_at = created
+    session.flush()
+    return contributor
+
+
+def unlink_identity(session: Session, contributor: Contributor, provider: str) -> Contributor:
+    if provider not in {"github", "x"}:
+        raise ApiError(422, "bad_provider", "provider must be github or x.")
+    if provider == "github":
+        if not contributor.github_id:
+            raise ApiError(409, "identity_missing", "This contributor has no GitHub account linked.")
+        if not contributor.x_id:
+            raise ApiError(
+                409,
+                "identity_required",
+                "Link another account before unlinking the last remaining identity.",
+            )
+        contributor.github_id = None
+        contributor.github_login = None
+        contributor.github_created_at = None
+    else:
+        if not contributor.x_id:
+            raise ApiError(409, "identity_missing", "This contributor has no X account linked.")
+        if not contributor.github_id:
+            raise ApiError(
+                409,
+                "identity_required",
+                "Link another account before unlinking the last remaining identity.",
+            )
+        contributor.x_id = None
+        contributor.x_username = None
+        contributor.x_created_at = None
+    session.flush()
+    return contributor
 
 
 ITEM_KINDS = ("statistic", "table", "reference", "code_consistency", "metadata_check")
@@ -784,17 +891,31 @@ def lease_matches_preferences(
 
 
 def contributor_public(contributor: Contributor) -> dict:
+    from publicpapers.identity import (
+        account_age_weight_for,
+        account_created_at,
+        display_login,
+        linked_github,
+        linked_x,
+    )
+
     accuracy = None
     if contributor.test_total >= 3:
         accuracy = round(contributor.test_correct / contributor.test_total, 4)
+    created = account_created_at(contributor)
+    github_created = contributor.github_created_at
     return {
-        "login": contributor.github_login,
-        "github_created_at": as_utc(contributor.github_created_at).isoformat(),
+        "login": display_login(contributor),
+        "github_created_at": None if github_created is None else as_utc(github_created).isoformat(),
         "fields": list(contributor.fields or []),
         "kinds": _stored_kinds(contributor) or list(ITEM_KINDS),
         "recency": contributor.recency,
         "test_total": contributor.test_total,
         "test_accuracy": accuracy,
+        "github": linked_github(contributor),
+        "x": linked_x(contributor),
+        "account_created_at": created.isoformat(),
+        "account_age_weight": account_age_weight_for(contributor),
     }
 
 
@@ -2171,7 +2292,7 @@ def zeroed_contributor_ids(
     for contributor in rows:
         people_by_id[contributor.id] = Person(
             contributor.id,
-            as_utc(contributor.github_created_at),
+            account_created_at(contributor),
             as_utc(contributor.created_at),
         )
     people = list(people_by_id.values())
@@ -2470,7 +2591,7 @@ def _decision_for_submissions(
         if contributor is None:
             continue
         weight = touch_weight(
-            github_created_at=as_utc(contributor.github_created_at),
+            github_created_at=account_created_at(contributor),
             now=now,
             test_correct=contributor.test_correct,
             test_total=contributor.test_total,
@@ -2561,7 +2682,7 @@ def _zeroed_for_paper(
             continue
         people_by_id[contributor.id] = Person(
             contributor.id,
-            as_utc(contributor.github_created_at),
+            account_created_at(contributor),
             as_utc(contributor.created_at),
         )
     people = list(people_by_id.values())
@@ -6009,10 +6130,15 @@ def _compute_leaderboard_rows(
     ]
     if since is not None:
         filters.append(Submission.created_at >= since)
+    display = func.coalesce(Contributor.github_login, Contributor.x_username)
     rows = session.execute(
         select(
+            Contributor.id,
             Contributor.github_login,
+            Contributor.x_username,
             Contributor.github_created_at,
+            Contributor.x_created_at,
+            Contributor.created_at,
             Contributor.test_total,
             Contributor.test_correct,
             submissions,
@@ -6027,7 +6153,10 @@ def _compute_leaderboard_rows(
         .group_by(
             Contributor.id,
             Contributor.github_login,
+            Contributor.x_username,
             Contributor.github_created_at,
+            Contributor.x_created_at,
+            Contributor.created_at,
             Contributor.test_total,
             Contributor.test_correct,
         )
@@ -6035,26 +6164,51 @@ def _compute_leaderboard_rows(
             score.desc(),
             confirmed_checks.desc(),
             submissions.desc(),
-            Contributor.github_login,
+            display,
         )
         .limit(limit)
     ).all()
     result = []
-    for login, github_created_at, test_total, test_correct, submitted, confirmed, helped, points in rows:
+    for (
+        contributor_id,
+        github_login,
+        x_username,
+        github_created_at,
+        x_created_at,
+        joined_at,
+        test_total,
+        test_correct,
+        submitted,
+        confirmed,
+        helped,
+        points,
+    ) in rows:
+        person = Contributor(
+            id=contributor_id,
+            github_login=github_login,
+            x_username=x_username,
+            github_created_at=github_created_at,
+            x_created_at=x_created_at,
+            created_at=joined_at,
+        )
         accuracy = None
         if test_total >= 3:
             accuracy = round(test_correct / test_total, 4)
         submitted_n = int(submitted)
         confirmed_n = int(confirmed)
         helped_n = int(helped)
+        effective = account_created_at(person)
         result.append(
             {
-                "login": login,
+                "login": display_login(person),
                 "submissions": submitted_n,
                 "confirmed_checks": confirmed_n,
                 "papers_helped": helped_n,
                 "score": int(points) if points is not None else submitted_n + confirmed_n * 10 + helped_n * 25,
-                "github_since": as_utc(github_created_at).year,
+                "github_since": effective.year,
+                "account_since": effective.year,
+                "profile_url": profile_href(person),
+                "avatar_url": avatar_href(person),
                 "test_accuracy": accuracy,
             }
         )

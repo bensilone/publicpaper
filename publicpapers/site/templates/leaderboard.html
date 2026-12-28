@@ -16,12 +16,12 @@
   <thead>
     <tr>
       <th scope="col">Rank</th>
-      <th scope="col">GitHub login</th>
+      <th scope="col">Account</th>
       <th scope="col">Score</th>
       <th scope="col">Submissions</th>
       <th scope="col">Confirmed checks</th>
       <th scope="col">Papers confirmed</th>
-      <th scope="col">GitHub since</th>
+      <th scope="col">Account since</th>
       <th scope="col">Test accuracy</th>
     </tr>
   </thead>
@@ -31,7 +31,11 @@
       <td class="rank">{{ loop.index }}</td>
       <td class="who">
         {% include "avatar.html" %}
+        {% if row.profile_url %}
+        <a href="{{ row.profile_url }}">{{ row.login }}</a>
+        {% else %}
         <a href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
+        {% endif %}
       </td>
       <td>{{ row.score }}</td>
       <td>{{ row.submissions }}</td>

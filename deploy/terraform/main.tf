@@ -150,6 +150,50 @@ resource "google_secret_manager_secret_iam_member" "github_client_secret" {
   member    = "serviceAccount:${google_service_account.runner.email}"
 }
 
+resource "google_secret_manager_secret" "x_client_id" {
+  count      = local.x_oauth_configured ? 1 : 0
+  secret_id  = "publicpapers-x-client-id"
+  depends_on = [google_project_service.required]
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "x_client_id" {
+  count       = local.x_oauth_configured ? 1 : 0
+  secret      = google_secret_manager_secret.x_client_id[0].id
+  secret_data = var.x_client_id
+}
+
+resource "google_secret_manager_secret" "x_client_secret" {
+  count      = local.x_oauth_configured ? 1 : 0
+  secret_id  = "publicpapers-x-client-secret"
+  depends_on = [google_project_service.required]
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "x_client_secret" {
+  count       = local.x_oauth_configured ? 1 : 0
+  secret      = google_secret_manager_secret.x_client_secret[0].id
+  secret_data = var.x_client_secret
+}
+
+resource "google_secret_manager_secret_iam_member" "x_client_id" {
+  count     = local.x_oauth_configured ? 1 : 0
+  secret_id = google_secret_manager_secret.x_client_id[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runner.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "x_client_secret" {
+  count     = local.x_oauth_configured ? 1 : 0
+  secret_id = google_secret_manager_secret.x_client_secret[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runner.email}"
+}
+
 resource "google_project_iam_member" "cloudsql" {
   project = var.project_id
   role    = "roles/cloudsql.client"
@@ -164,6 +208,7 @@ resource "google_storage_bucket_iam_member" "snapshots" {
 
 locals {
   github_oauth_configured = var.github_client_id != "" && var.github_client_secret != ""
+  x_oauth_configured      = var.x_client_id != "" && var.x_client_secret != ""
   run_env = [
     { name = "PUBLICPAPERS_DEV_AUTH", value = "0" },
     { name = "PUBLICPAPERS_PUBLIC_BASE_URL", value = var.domain },
@@ -240,6 +285,30 @@ resource "google_cloud_run_v2_service" "api" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.github_client_secret[0].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
+        for_each = local.x_oauth_configured ? [1] : []
+        content {
+          name = "PUBLICPAPERS_X_CLIENT_ID"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.x_client_id[0].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
+        for_each = local.x_oauth_configured ? [1] : []
+        content {
+          name = "PUBLICPAPERS_X_CLIENT_SECRET"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.x_client_secret[0].secret_id
               version = "latest"
             }
           }

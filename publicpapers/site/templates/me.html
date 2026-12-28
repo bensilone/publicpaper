@@ -4,8 +4,44 @@
 <article class="record">
   <p class="eyebrow">Account</p>
   <h1>{{ contributor.login }}</h1>
-  <p>GitHub account created {{ contributor.github_created_at }}.</p>
+  <p>Effective account created {{ contributor.account_created_at }}. Age weight {{ contributor.account_age_weight }}.</p>
   <dl class="account-facts">
+    <div>
+      <dt>GitHub</dt>
+      <dd>
+        {% if contributor.github %}
+        <a href="https://github.com/{{ contributor.github.login | urlencode }}">{{ contributor.github.login }}</a>
+        · created {{ contributor.github.created_at }}
+        {% if contributor.x %}
+        <form method="post" action="/auth/unlink/github" class="inline-form">
+          <button type="submit" class="ghost">Unlink GitHub</button>
+        </form>
+        {% endif %}
+        {% elif github_ready %}
+        <a href="/auth/github?link=1">Link GitHub</a>
+        {% else %}
+        Not linked
+        {% endif %}
+      </dd>
+    </div>
+    <div>
+      <dt>X</dt>
+      <dd>
+        {% if contributor.x %}
+        <a href="https://x.com/{{ contributor.x.username | urlencode }}">@{{ contributor.x.username }}</a>
+        · created {{ contributor.x.created_at }}
+        {% if contributor.github %}
+        <form method="post" action="/auth/unlink/x" class="inline-form">
+          <button type="submit" class="ghost">Unlink X</button>
+        </form>
+        {% endif %}
+        {% elif x_ready %}
+        <a href="/auth/x?link=1">Link X</a>
+        {% else %}
+        Not linked
+        {% endif %}
+      </dd>
+    </div>
     <div>
       <dt>Fields</dt>
       <dd>{% if contributor.fields %}{% for field in contributor.fields %}{{ field_labels[field] if field in field_labels else field }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}any (default){% endif %}</dd>

@@ -304,7 +304,7 @@ def test_unauthenticated_api_is_401_and_page_requires_sign_in(client):
     assert invalid.status_code == 401
     page = client.get("/me/confirmed", follow_redirects=False)
     assert page.status_code == 302
-    assert page.headers["location"].endswith("/auth/github")
+    assert page.headers["location"].endswith("/auth")
     bad_page = client.get(
         "/me/confirmed",
         headers={"Authorization": "Bearer not-a-real-token"},

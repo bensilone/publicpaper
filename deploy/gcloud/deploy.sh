@@ -9,6 +9,8 @@ set -euo pipefail
 : "${GCP_CORPUS_BUCKET:=publicpapers-517500-corpus}"
 : "${GITHUB_CLIENT_ID:=}"
 : "${GITHUB_CLIENT_SECRET:=}"
+: "${X_CLIENT_ID:=}"
+: "${X_CLIENT_SECRET:=}"
 : "${PUBLIC_BASE_URL:=https://publicpaper.org}"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -107,6 +109,13 @@ if [ -n "${GITHUB_CLIENT_ID}" ] && [ -n "${GITHUB_CLIENT_SECRET}" ]; then
   SECRETS="${SECRETS},PUBLICPAPERS_GITHUB_CLIENT_ID=publicpapers-github-client-id:latest,PUBLICPAPERS_GITHUB_CLIENT_SECRET=publicpapers-github-client-secret:latest"
 else
   echo "GitHub OAuth not configured: deploying without GitHub secrets."
+fi
+if [ -n "${X_CLIENT_ID}" ] && [ -n "${X_CLIENT_SECRET}" ]; then
+  create_secret publicpapers-x-client-id "${X_CLIENT_ID}"
+  create_secret publicpapers-x-client-secret "${X_CLIENT_SECRET}"
+  SECRETS="${SECRETS},PUBLICPAPERS_X_CLIENT_ID=publicpapers-x-client-id:latest,PUBLICPAPERS_X_CLIENT_SECRET=publicpapers-x-client-secret:latest"
+else
+  echo "X OAuth not configured: deploying without X secrets."
 fi
 
 gcloud builds submit "${ROOT}" --config "${ROOT}/deploy/gcloud/cloudbuild.yaml" --substitutions "_IMAGE=${IMAGE}"

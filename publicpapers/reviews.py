@@ -205,7 +205,9 @@ def trust_gate_reason(
     now: datetime,
 ) -> str | None:
     """None when the account may take Layer 2 work. Otherwise a short reason."""
-    age_weight = account_age_weight(contributor.github_created_at, now)
+    from publicpapers.identity import account_created_at
+
+    age_weight = account_age_weight(account_created_at(contributor), now)
     if age_weight + 1e-12 < float(settings.review_min_age_weight):
         return "account_age"
     if layer1_submission_count(session, contributor.id) < int(settings.review_min_submissions):
@@ -654,7 +656,7 @@ def accept_review(
         raise ApiError(
             403,
             "review_trust_gate",
-            "Full-paper review needs a GitHub account at least 30 days old, "
+            "Full-paper review needs a linked GitHub or X account at least 30 days old, "
             "at least 5 Layer 1 submissions, and hidden-test accuracy of at least 0.7 "
             "once 3 hidden tests have been scored.",
         )

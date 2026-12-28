@@ -71,7 +71,6 @@ from publicpapers.service import (
     paper_page,
     pie_wedges,
     public_stats,
-    recent_confirmed,
     recent_finding_papers,
     recent_findings,
     release_lease,
@@ -567,7 +566,6 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, session: Session = Depends(db_session)):
-        papers = recent_confirmed(session)
         stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
         findings = recent_finding_papers(session, limit=10)
         leaders = leaderboard_rows(
@@ -581,7 +579,6 @@ def create_app(settings: Settings) -> FastAPI:
             request,
             "home.html",
             {
-                "papers": papers,
                 "stats": stats,
                 "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
                 "fields_opened": pie_wedges(stats.get("fields_opened") or []),
@@ -866,20 +863,37 @@ def create_app(settings: Settings) -> FastAPI:
         return {"leads": own_leads(session, contributor.id)}
 
     @app.get("/lookup", response_class=HTMLResponse)
-    def lookup(request: Request, doi: str = "", session: Session = Depends(db_session)):
-        if not doi.strip():
-            return templates.TemplateResponse(request, "lookup.html", {"result": None})
-        _refresh_paper_notices(session, doi)
-        try:
-            result = paper_page(session, request.app.state.storage, doi)
-        except ApiError as exc:
-            return templates.TemplateResponse(
-                request,
-                "lookup.html",
-                {"result": {"status": "invalid", "error": exc.code, "doi": doi}},
-                status_code=exc.status,
-            )
-        return templates.TemplateResponse(request, "paper.html", {"result": result})
+    def lookup(request: Request, doi: str = "", pmcid: str = "", session: Session = Depends(db_session)):
+        if doi.strip():
+            _refresh_paper_notices(session, doi)
+            try:
+                result = paper_page(session, request.app.state.storage, doi)
+            except ApiError as exc:
+                return templates.TemplateResponse(
+                    request,
+                    "lookup.html",
+                    {"result": {"status": "invalid", "error": exc.code, "doi": doi}},
+                    status_code=exc.status,
+                )
+            return templates.TemplateResponse(request, "paper.html", {"result": result})
+        if pmcid.strip():
+            try:
+                result = paper_page(session, request.app.state.storage, pmcid=pmcid)
+            except ApiError as exc:
+                return templates.TemplateResponse(
+                    request,
+                    "lookup.html",
+                    {"result": {"status": "invalid", "error": exc.code, "pmcid": pmcid}},
+                    status_code=exc.status,
+                )
+            if result.get("doi"):
+                _refresh_paper_notices(session, str(result["doi"]))
+                return RedirectResponse(
+                    url=f"/lookup?doi={quote(str(result['doi']), safe='/')}",
+                    status_code=302,
+                )
+            return templates.TemplateResponse(request, "paper.html", {"result": result})
+        return templates.TemplateResponse(request, "lookup.html", {"result": None})
 
     def _viewer_is_admin(request: Request, session: Session) -> bool:
         from publicpapers.reports import is_admin

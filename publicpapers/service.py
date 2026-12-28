@@ -60,9 +60,11 @@ from publicpapers.labels import (
 )
 from publicpapers.presentation import (
     decorate_finding_display,
+    paper_lookup_href,
     present_findings,
     quote_snippet,
     strip_leading_abstract_heading,
+    top_finding_label,
 )
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
 from publicpapers.models import (
@@ -4217,6 +4219,21 @@ def public_paper(session: Session, doi: str) -> dict:
     paper = session.scalar(select(Paper).where(Paper.doi == needle, Paper.public.is_(True)))
     if paper is None:
         return {"doi": needle, "status": "unknown"}
+    return _public_paper_payload(session, paper)
+
+
+def public_paper_by_pmcid(session: Session, pmcid: str) -> dict:
+    try:
+        key = normalize_pmcid(pmcid)
+    except ValueError as exc:
+        raise ApiError(422, "bad_pmcid", "Pass a PMCID such as PMC1234567.") from exc
+    paper = session.scalar(select(Paper).where(Paper.pmcid == key, Paper.public.is_(True)))
+    if paper is None:
+        return {"doi": None, "pmcid": key, "status": "unknown"}
+    return _public_paper_payload(session, paper)
+
+
+def _public_paper_payload(session: Session, paper: Paper) -> dict:
     from publicpapers.notices import stored_notices
 
     notices = stored_notices(session, paper.id)
@@ -4275,13 +4292,18 @@ def public_paper(session: Session, doi: str) -> dict:
     }
 
 
-def paper_page(session: Session, storage: Storage | None, doi: str) -> dict:
+def paper_page(session: Session, storage: Storage | None, doi: str = "", *, pmcid: str = "") -> dict:
     """Public paper JSON plus the fields the HTML paper page needs.
 
     Full text comes from the snapshot stored at intake. Restricted licenses
     keep only the abstract, so this never fetches a publisher or PMC URL.
     """
-    result = public_paper(session, doi)
+    if (doi or "").strip():
+        result = public_paper(session, doi)
+    elif (pmcid or "").strip():
+        result = public_paper_by_pmcid(session, pmcid)
+    else:
+        raise ApiError(422, "bad_doi", "Pass a DOI such as 10.1000/example, or a PMCID such as PMC1234567.")
     if result.get("status") == "unknown":
         return result
     paper = session.scalar(select(Paper).where(Paper.id == result.get("paper_id"), Paper.public.is_(True)))
@@ -5766,6 +5788,8 @@ def _paper_finding_entry(paper: Paper, items: list[Item]) -> dict:
         "substantive_count": presented["substantive_count"],
         "citation_note_count": presented["citation_note_count"],
         "finding_summary": presented["summary"],
+        "top_label": top_finding_label(presented),
+        "lookup_href": paper_lookup_href(doi=paper.doi, pmcid=paper.pmcid),
         "flagged": flagged,
         "consistent": consistent,
         "consistent_groups": _group_consistent_findings(consistent),

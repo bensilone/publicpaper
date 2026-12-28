@@ -131,8 +131,11 @@ def test_findings_and_lookup_collapse_table_flags_and_render_html_tables(client)
     assert "<th>Stimulus type</th>" in items.text
 
     home = client.get("/")
-    assert "finding-fold finding-fold-flagged" in home.text
-    assert 'class="finding-table"' in home.text
+    recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
+    assert "Table flag fold study" in recent
+    assert "finding-fold" not in recent
+    assert 'class="finding-table"' not in recent
+    assert "<details" not in recent
 
     lookup = client.get("/lookup", params={"doi": "10.9/table-flag-fold"})
     assert lookup.status_code == 200
@@ -214,7 +217,6 @@ def test_table_cells_are_escaped_on_public_pages(client):
         ("/findings", None),
         ("/findings", {"view": "items"}),
         ("/lookup", {"doi": "10.9/xss-table"}),
-        ("/", None),
     ):
         page = client.get(path, params=params)
         assert page.status_code == 200
@@ -224,3 +226,11 @@ def test_table_cells_are_escaped_on_public_pages(client):
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
         assert "&lt;img src=x onerror=alert(1)&gt;" in body
         assert 'class="finding-table"' in body
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "Escaped table study" in home.text
+    assert "<script>alert(1)</script>" not in home.text
+    assert "<img src=x onerror=alert(1)>" not in home.text
+    assert 'class="finding-table"' not in home.text
+    assert "<details" not in home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]

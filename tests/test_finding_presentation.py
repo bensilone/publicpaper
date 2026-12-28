@@ -22,8 +22,10 @@ from publicpapers.labels import (
 from publicpapers.models import Paper
 from publicpapers.presentation import (
     check_group_heading,
+    paper_lookup_href,
     present_findings,
     strip_leading_abstract_heading,
+    top_finding_label,
 )
 from publicpapers.service import finding_author_clause, finding_category_clauses, utcnow
 from tests.test_findings import _item, _paper
@@ -101,6 +103,30 @@ def test_present_findings_groups_by_check_type():
     assert references["heading"] == "References · 1 note · 1 consistent"
     assert references["citation_note_count"] == 1
     assert references["consistent_count"] == 1
+
+
+def test_paper_lookup_href_prefers_doi_then_pmcid():
+    assert paper_lookup_href(doi="10.9/example", pmcid="PMC123") == "/lookup?doi=10.9/example"
+    assert paper_lookup_href(doi="", pmcid="PMC1234567") == "/lookup?pmcid=PMC1234567"
+    assert paper_lookup_href() == "/lookup"
+
+
+def test_top_finding_label_prefers_a_substantive_flag():
+    mixed = present_findings(
+        [
+            {"kind": "statistic", "check": "grim", "label": "statistically_impossible", "label_text": "Statistically impossible"},
+            {"kind": "reference", "check": "reference", "label": "reference_unresolved", "label_text": "Cited identifier did not resolve"},
+        ]
+    )
+    assert top_finding_label(mixed) == "Statistically impossible"
+    notes = present_findings(
+        [
+            {"kind": "reference", "check": "reference", "label": "reference_metadata_mismatch", "label_text": "Reference metadata mismatch"},
+        ]
+    )
+    assert top_finding_label(notes) == "Reference metadata mismatch"
+    clean = present_findings([{"kind": "statistic", "check": "grim", "label": "consistent", "label_text": "Consistent"}])
+    assert top_finding_label(clean) == ""
 
 
 def test_strip_leading_abstract_heading_only_when_redundant():
@@ -306,11 +332,142 @@ def test_homepage_lists_a_confirmed_study_once_when_it_has_many_items(client):
     home = client.get("/")
     assert home.status_code == 200
     recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
-    assert recent.count("Many items confirmed study") == 1
+    assert recent.count('class="finding-feed-title"') == 1
+    assert "Many items confirmed study" in recent
     assert "12 items" in recent
+    assert "All checks consistent" in recent
+    assert 'href="/lookup?doi=10.9/many-items-home"' in recent
+    assert 'href="/findings"' in recent
+    assert "View all" in recent
+    assert "<details" not in recent
+    assert "finding-fold" not in recent
+    assert "finding-table" not in recent
+    assert "Confirmed item 0 on the many-items study." not in recent
     assert home.text.count("Many items confirmed study") < 10
+    assert 'aria-label="Confirmed papers"' not in home.text
+    assert ">Confirmed papers</h2>" not in home.text
     findings = client.get("/findings")
     assert findings.text.count("Many items confirmed study") == 1
+    assert "<details" in findings.text
+    lookup = client.get("/lookup", params={"doi": "10.9/many-items-home"})
+    assert lookup.status_code == 200
+    assert "<details" in lookup.text
+
+
+def test_homepage_recent_findings_is_a_compact_feed(client):
+    session = client.app.state.Session()
+    try:
+        paper = _paper(
+            session,
+            doi="10.9/home-feed",
+            title="A very long confirmed study title that should still appear in the compact homepage feed",
+            confirmed=True,
+            year=2021,
+        )
+        paper.field = "medicine"
+        paper.pmcid = "PMC5550001"
+        when = utcnow() - timedelta(hours=1)
+        _confirm_item(
+            session,
+            paper,
+            text="Impossible mean on the compact feed study.",
+            label="statistically_impossible",
+            quote="Impossible mean on the compact feed study.",
+            evidence={"check": "grim", "consistent": False, "mean": "4.51", "n": 10},
+            when=when,
+        )
+        _confirm_item(
+            session,
+            paper,
+            text="Mismatched citation on the compact feed study.",
+            label="reference_unresolved",
+            quote="Mismatched citation on the compact feed study.",
+            evidence={"check": "reference", "consistent": False},
+            when=when + timedelta(minutes=1),
+            position=1,
+            kind="reference",
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    home = client.get("/")
+    assert home.status_code == 200
+    recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
+    assert "A very long confirmed study title that should still appear in the compact homepage feed" in recent
+    assert 'class="finding-feed-title"' in recent
+    assert 'href="/lookup?doi=10.9/home-feed"' in recent
+    assert "2021" in recent
+    assert "Medicine" in recent
+    assert "2 items" in recent
+    assert "1 substantive flag · 1 citation note" in recent
+    assert "Statistically impossible" in recent
+    assert 'href="/findings"' in recent
+    assert "View all" in recent
+    assert "<details" not in recent
+    assert "finding-notes" not in recent
+    assert "finding-consistent" not in recent
+    assert "finding-fold" not in recent
+    assert "Impossible mean on the compact feed study." not in recent
+    assert "Mismatched citation on the compact feed study." not in recent
+    assert "Open on Public Paper" not in recent
+    assert "Citation web" not in recent
+    assert 'aria-label="Confirmed papers"' not in home.text
+    assert ">Confirmed papers</h2>" not in home.text
+    assert "PublicPapers" not in home.text
+    assert "fraud" not in home.text.casefold()
+    assert "prize" not in home.text.casefold()
+
+    findings = client.get("/findings")
+    assert "Impossible mean on the compact feed study." in findings.text
+    assert "<details" in findings.text
+    lookup = client.get("/lookup", params={"doi": "10.9/home-feed"})
+    assert "Impossible mean on the compact feed study." in lookup.text
+    assert "1 substantive flag · 1 citation note" in lookup.text
+
+
+def test_homepage_prefers_doi_and_lookup_accepts_pmcid(client):
+    session = client.app.state.Session()
+    try:
+        with_doi = _paper(session, doi="10.9/pmcid-home", title="DOI and PMCID confirmed study", confirmed=True)
+        with_doi.pmcid = "PMC7770001"
+        _confirm_item(
+            session,
+            with_doi,
+            text="DOI and PMCID consistent quote.",
+            label="consistent",
+            quote="DOI and PMCID consistent quote.",
+            evidence={"check": "grim", "consistent": True, "mean": "3.00", "n": 8},
+            when=utcnow(),
+        )
+        pmcid_only = _paper(session, doi="10.9/pmcid-only-home", title="PMCID only confirmed study", confirmed=True)
+        pmcid_only.doi = None
+        pmcid_only.pmcid = "PMC7770002"
+        _confirm_item(
+            session,
+            pmcid_only,
+            text="PMCID only consistent quote.",
+            label="consistent",
+            quote="PMCID only consistent quote.",
+            evidence={"check": "grim", "consistent": True, "mean": "3.00", "n": 8},
+            when=utcnow(),
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    home = client.get("/")
+    recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
+    assert "DOI and PMCID confirmed study" in recent
+    assert 'href="/lookup?doi=10.9/pmcid-home"' in recent
+    redirected = client.get("/lookup", params={"pmcid": "PMC7770001"}, follow_redirects=False)
+    assert redirected.status_code == 302
+    assert redirected.headers["location"] == "/lookup?doi=10.9/pmcid-home"
+    lookup = client.get("/lookup", params={"pmcid": "PMC7770002"})
+    assert lookup.status_code == 200
+    assert "PMCID only confirmed study" in lookup.text
+    assert "PMC7770002" in lookup.text
+    assert "PMCID only consistent quote." in lookup.text
 
 
 def test_findings_filter_sql_still_compiles_for_sqlite_and_postgres():

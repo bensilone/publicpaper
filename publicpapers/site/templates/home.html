@@ -168,9 +168,22 @@
       <a href="/findings">View all</a>
     </div>
     {% if findings %}
-    <ul class="paper-list">
+    <ul class="finding-feed">
       {% for paper in findings %}
-      <li>{% include "finding_paper.html" %}</li>
+      <li class="finding-feed-item">
+        <a class="finding-feed-title" href="{{ paper.lookup_href }}" title="{{ paper.title }}">{{ paper.title }}</a>
+        <p class="finding-feed-meta">
+          {% if paper.year %}<span>{{ paper.year }}</span>{% endif %}
+          {% if paper.year and paper.field_label %}<span aria-hidden="true">·</span>{% endif %}
+          {% if paper.field_label %}<span>{{ paper.field_label }}</span>{% endif %}
+          {% if paper.year or paper.field_label %}<span aria-hidden="true">·</span>{% endif %}
+          <span>{{ paper.item_count }} {% if paper.item_count == 1 %}item{% else %}items{% endif %}</span>
+        </p>
+        <p class="finding-feed-summary">
+          {{ paper.finding_summary }}
+          {% if paper.top_label %}<span aria-hidden="true"> · </span><span>{{ paper.top_label }}</span>{% endif %}
+        </p>
+      </li>
       {% endfor %}
     </ul>
     {% else %}
@@ -257,30 +270,4 @@
   </label>
   <button type="submit">Look up</button>
 </form>
-
-<section class="papers" aria-label="Confirmed papers">
-  <h2>Confirmed papers</h2>
-  {% if papers %}
-  <ul class="paper-list">
-    {% for paper in papers %}
-    <li class="paper-card">
-      <a href="/lookup?doi={{ paper.doi | urlencode }}">{{ paper.title or paper.doi }}</a>
-      <p class="paper-meta">
-        {% if paper.year %}<span>{{ paper.year }}</span>{% endif %}
-        <span class="chip chip-consistent">Confirmed</span>
-      </p>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <div class="empty">
-    <svg viewBox="0 0 80 64" aria-hidden="true">
-      <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
-      <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
-      <path d="M26 32h16M26 38h12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-    </svg>
-    <p>No paper has confirmed findings yet.</p>
-  </div>
-  {% endif %}
-</section>
 {% endblock %}

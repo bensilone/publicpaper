@@ -7,6 +7,7 @@ change consensus thresholds, FLAG_LABELS, trust weights, or scoring.
 from __future__ import annotations
 
 import re
+from urllib.parse import quote
 
 from publicpapers.labels import (
     FINDING_TIER_CITATION_NOTE,
@@ -15,6 +16,7 @@ from publicpapers.labels import (
     LABEL_DETAIL,
     finding_summary,
     finding_tier,
+    label_text,
 )
 
 _LEADING_ABSTRACT = re.compile(r"^\s*abstract(?:\s*:\s*|\s+)", re.I)
@@ -43,6 +45,33 @@ _NUMERIC_CELL = re.compile(
     r"|^[+\-−]?\s*(?:\d+(?:[.,]\d+)?|\.\d+)\s*%?$"
 )
 _SNIPPET_LIMIT = 140
+
+
+def paper_lookup_href(*, doi: str | None = None, pmcid: str | None = None) -> str:
+    """Public paper detail URL. Prefer DOI, then PMCID."""
+    cleaned_doi = (doi or "").strip()
+    if cleaned_doi:
+        return f"/lookup?doi={quote(cleaned_doi, safe='/')}"
+    cleaned_pmcid = (pmcid or "").strip()
+    if cleaned_pmcid:
+        return f"/lookup?pmcid={quote(cleaned_pmcid, safe='')}"
+    return "/lookup"
+
+
+def top_finding_label(presented: dict) -> str:
+    """One high-level outcome label for a compact findings feed."""
+    for key in ("substantive", "citation_notes"):
+        rows = presented.get(key) or []
+        if not rows:
+            continue
+        row = rows[0] if isinstance(rows[0], dict) else {}
+        text = str(row.get("label_text") or "").strip()
+        if text:
+            return text
+        label = str(row.get("label") or "").strip()
+        if label:
+            return label_text(label)
+    return ""
 
 
 def strip_leading_abstract_heading(text: str | None) -> str:

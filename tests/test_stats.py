@@ -140,7 +140,12 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "agent-recency" not in script
     assert "older research" not in script
     assert "newer research" not in script
-    assert "seeded random-number generator" in page.text
+    assert "How confirmation works" not in page.text
+    assert "seeded random-number generator" not in page.text
+    how = client.get("/how-it-works")
+    assert how.status_code == 200
+    assert "seeded random-number generator" in how.text
+    assert "What the server recomputes" in how.text
     assert "prize" not in page.text.casefold()
     assert 'id="theme-toggle"' in page.text
     assert CONFIRMED_TITLE in page.text
@@ -222,9 +227,8 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
     assert "min-height: 9.6rem;" in css
     assert "min-height: 12.2rem;" in css
-    note = css.split(".check-note {", 1)[1].split("}", 1)[0]
-    assert "65ch" not in note
-    assert "max-width: none" in note
+    assert ".check-note" not in css
+    assert ".impact-row-home" in css
 
 
 def test_stats_refresh_does_not_stampede(monkeypatch):

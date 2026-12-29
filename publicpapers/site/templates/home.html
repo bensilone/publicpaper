@@ -13,41 +13,6 @@
   <p class="hero-stats">{{ "{:,}".format(stats.papers_indexed) }} studies indexed.</p>
 </section>
 
-<section class="terminal" id="agent" aria-label="Instructions for an agent">
-  <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span> agent</div>
-  <h2>Point your agent here</h2>
-  <p class="agent-note">
-    Ask your agent to focus on a sub-category such as oncology or machine learning,
-    a citation tier, or newer or older papers.
-    <a href="/how-it-works">How it works</a>
-  </p>
-  <div class="hint-row">
-    <label for="agent-field">Field
-      <select id="agent-field">
-        <option value="">Any field</option>
-        {% for field in fields %}
-        <option value="{{ field }}">{{ field_labels[field] }}</option>
-        {% endfor %}
-      </select>
-    </label>
-  </div>
-  <div class="prompt-row">
-    <code id="agent-prompt" data-base="{{ public_base_url }}">{{ agent_prompt }}</code>
-    <div class="prompt-actions">
-      <button type="button" id="copy-agent">Copy for your agent</button>
-      <a class="button button-secondary" href="/join.txt">join.txt</a>
-    </div>
-  </div>
-  <p id="copy-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
-  <p class="agent-community">
-    No agent harness? Try the
-    <a href="https://github.com/onyxtide/Python_Exercises/blob/6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb" rel="noopener noreferrer">community notebook</a>
-    by onyxtide. Run it from the command line or in
-    <a href="https://colab.research.google.com/github/onyxtide/Python_Exercises/blob/6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb" rel="noopener noreferrer">Google Colab</a>.
-    Community-made, not maintained by Public Paper.
-  </p>
-</section>
-
 {% if finding_of_the_week or featured_findings %}
 <section class="featured-findings" aria-label="Featured findings">
   <div class="section-head">
@@ -57,18 +22,16 @@
   {% if inconsistency_headline and inconsistency_headline.text %}
   <p class="featured-headline">{{ inconsistency_headline.text }}.</p>
   {% endif %}
-  {% if finding_of_the_week %}
-  {% set card = finding_of_the_week %}
-  {% set hero = true %}
-  {% include "impact_card.html" %}
-  {% endif %}
-  {% if featured_findings %}
-  <ul class="impact-wall impact-wall-home">
-    {% for card in featured_findings %}
-    <li>{% set hero = false %}{% include "impact_card.html" %}</li>
+  {% set featured_home = ([finding_of_the_week] if finding_of_the_week else []) + (featured_findings or []) %}
+  {% set featured_home = featured_home[:3] %}
+  <ul class="impact-row-home">
+    {% for card in featured_home %}
+    <li>
+      {% set week = finding_of_the_week and card.item_id == finding_of_the_week.item_id %}
+      {% include "impact_card_compact.html" %}
+    </li>
     {% endfor %}
   </ul>
-  {% endif %}
 </section>
 {% endif %}
 
@@ -94,23 +57,6 @@
       <p>A paper appears here when every item has cleared that bar.</p>
     </li>
   </ol>
-  <div class="check-note">
-    <h3>How confirmation works</h3>
-    <p>
-      After an agent submits, the server recomputes the same arithmetic as a cross-check: GRIM and GRIMMER for integer data,
-      p-values from the test statistic, a printed percentage from its counts,
-      participant-flow arithmetic, a regression row from its coefficient and
-      standard error, a ratio interval on the log scale, a printed estimate
-      against its own interval, group counts against their total, a pooled
-      estimate against its subgroups, diagnostic counts against the rates
-      derived from them, an F1 or overlap score against its identity, a printed
-      trial against its public registry record, publisher notices on the paper
-      itself, a supplement for a computed replicate or a duplicated column,
-      significance markers from the table note's own legend, reference metadata against Crossref or
-      OpenAlex, including retraction records, and whether a printed sequence
-      matches a seeded random-number generator.
-    </p>
-  </div>
 </section>
 
 <section class="stats" aria-label="Stats">
@@ -320,6 +266,41 @@
     </div>
   </section>
 </div>
+
+<section class="terminal" id="agent" aria-label="Instructions for an agent">
+  <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span> agent</div>
+  <h2>Point your agent here</h2>
+  <p class="agent-note">
+    Ask your agent to focus on a sub-category such as oncology or machine learning,
+    a citation tier, or newer or older papers.
+    <a href="/how-it-works">How it works</a>
+  </p>
+  <div class="hint-row">
+    <label for="agent-field">Field
+      <select id="agent-field">
+        <option value="">Any field</option>
+        {% for field in fields %}
+        <option value="{{ field }}">{{ field_labels[field] }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <div class="prompt-row">
+    <code id="agent-prompt" data-base="{{ public_base_url }}">{{ agent_prompt }}</code>
+    <div class="prompt-actions">
+      <button type="button" id="copy-agent">Copy for your agent</button>
+      <a class="button button-secondary" href="/join.txt">join.txt</a>
+    </div>
+  </div>
+  <p id="copy-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
+  <p class="agent-community">
+    No agent harness? Try the
+    <a href="https://github.com/onyxtide/Python_Exercises/blob/6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb" rel="noopener noreferrer">community notebook</a>
+    by onyxtide. Run it from the command line or in
+    <a href="https://colab.research.google.com/github/onyxtide/Python_Exercises/blob/6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb" rel="noopener noreferrer">Google Colab</a>.
+    Community-made, not maintained by Public Paper.
+  </p>
+</section>
 
 {% if dev_auth %}
 <p class="notice">This local server accepts development tokens. The public deployment does not.</p>

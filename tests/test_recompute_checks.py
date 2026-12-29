@@ -265,5 +265,8 @@ def test_findings_filter_accepts_the_new_checks(client):
     assert "Ratio interval" in response.text
     assert "Significance markers" in response.text
     home = client.get("/")
-    assert "participant-flow" in home.text
+    assert "participant-flow" not in home.text
     assert "fraud" not in home.text.casefold()
+    how = client.get("/how-it-works")
+    assert how.status_code == 200
+    assert "participant-flow" in how.text

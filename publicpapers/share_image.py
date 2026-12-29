@@ -1,6 +1,6 @@
 """1200x630 share cards for confirmed inconsistent findings.
 
-The PNG is generated on first request and stored under ``share/{item_id}.png``.
+The PNG is generated on first request and stored under ``share/v3/{item_id}.png``.
 Only public, confirmed, inconsistent findings are rendered. Text is drawn
 with a local font; nothing is fetched from another origin.
 """
@@ -8,13 +8,14 @@ with a local font; nothing is fetched from another origin.
 from __future__ import annotations
 
 import io
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 1200
 HEIGHT = 630
-CACHE_PREFIX = "share/v2"
+CACHE_PREFIX = "share/v3"
 
 _BG = (18, 22, 28)
 _INK = (244, 246, 248)
@@ -25,6 +26,16 @@ _ACCENT = (110, 168, 254)
 _CARD = (28, 34, 44)
 _LINE = (58, 68, 82)
 
+_FONT_NAMES = {
+    False: ("DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf"),
+    True: ("DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf"),
+}
+_FONT_ROOTS = (
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+    Path(__file__).resolve().parent / "fonts",
+)
+
 
 def cache_key(item_id: str) -> str:
     cleaned = "".join(ch for ch in item_id if ch.isalnum() or ch in {"-", "_"})
@@ -33,16 +44,40 @@ def cache_key(item_id: str) -> str:
     return f"{CACHE_PREFIX}/{cleaned}.png"
 
 
-def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    names = (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    )
+@lru_cache(maxsize=8)
+def _font_path(*, bold: bool) -> str | None:
+    names = _FONT_NAMES[bold]
+    direct = []
     for name in names:
-        path = Path(name)
+        direct.extend(
+            (
+                Path("/usr/share/fonts/truetype/dejavu") / name,
+                Path("/usr/share/fonts/truetype/liberation") / name,
+                Path("/usr/share/fonts/truetype/liberation2") / name,
+                Path(__file__).resolve().parent / "fonts" / name,
+            )
+        )
+    for path in direct:
         if path.is_file():
-            return ImageFont.truetype(str(path), size=size)
-    return ImageFont.load_default()
+            return str(path)
+    for root in _FONT_ROOTS:
+        if not root.is_dir():
+            continue
+        for name in names:
+            matches = sorted(root.rglob(name))
+            if matches:
+                return str(matches[0])
+    return None
+
+
+def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    path = _font_path(bold=bold)
+    if path:
+        return ImageFont.truetype(path, size=size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_width: int, max_lines: int) -> list[str]:
@@ -118,11 +153,10 @@ def render_share_png(card: dict) -> bytes:
     ry = box_top + 52
     for line in _wrap(draw, reported, huge, WIDTH - 200, 2):
         draw.text((92, ry), line, font=huge, fill=_STRIKE)
-        # Strike through the reported value.
-        width = draw.textlength(line, font=huge)
-        mid = ry + 18
-        draw.line((92, mid, 92 + width, mid), fill=_STRIKE, width=2)
-        ry += 36
+        bbox = draw.textbbox((92, ry), line, font=huge)
+        mid = (bbox[1] + bbox[3]) / 2
+        draw.line((bbox[0], mid, bbox[2], mid), fill=_STRIKE, width=2)
+        ry += max(36, int(bbox[3] - bbox[1]) + 8)
 
     draw.text((92, box_top + 128), "Recomputed from the paper's own numbers", font=small, fill=_RECOMPUTED)
     cy = box_top + 156

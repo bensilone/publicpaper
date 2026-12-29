@@ -244,6 +244,43 @@ def _seed_visual(session):
         evidence={"check": "arm_sum", "parts": ["12", "15"], "total": "30", "summary": "12 + 15 does not sum to 30."},
         when=now - timedelta(minutes=20),
     )
+    third = _paper(
+        session,
+        doi="10.9/visual-c",
+        title="Cardiology trial enrollment figures",
+        confirmed=True,
+        year=2018,
+    )
+    third.cited_by_count = 41
+    third.field = "medicine"
+    session.add(
+        CorpusPaper(
+            id=new_id(),
+            doi=third.doi,
+            title=third.title,
+            journal="Example Cardiology",
+            year=2018,
+            field="medicine",
+            paper_id=third.id,
+            cited_by_count=41,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    enrollment = _confirm_item(
+        session,
+        third,
+        text="The trial enrolled 120 participants.",
+        label="registry_enrollment_mismatch",
+        quote="The trial enrolled 120 participants.",
+        evidence={
+            "check": "trial_registry",
+            "enrollment": "120",
+            "registry_enrollment": "98",
+            "nct_id": "NCT01234567",
+        },
+        when=now - timedelta(minutes=10),
+    )
     hidden = _paper(session, doi="10.9/visual-hidden", title="Unconfirmed queue study", confirmed=False)
     _item(
         session,
@@ -255,13 +292,13 @@ def _seed_visual(session):
         when=now,
     )
     session.commit()
-    return paper, item, grim, consistent, other, arms, hidden
+    return paper, item, grim, consistent, other, arms, hidden, third, enrollment
 
 
 def test_findings_card_wall_and_list_are_url_driven(client):
     session = client.app.state.Session()
     try:
-        paper, item, grim, consistent, other, arms, hidden = _seed_visual(session)
+        paper, item, grim, consistent, other, arms, hidden, third, enrollment = _seed_visual(session)
         item_id = item.id
         grim_id = grim.id
     finally:
@@ -312,13 +349,13 @@ def test_findings_card_wall_and_list_are_url_driven(client):
 
     missing = client.get("/findings", params={"q": "no such title"})
     assert "No confirmed findings match these filters." in missing.text
-    del grim_id, consistent, arms, hidden, paper
+    del grim_id, consistent, arms, hidden, paper, third, enrollment
 
 
 def test_finding_permalink_share_image_and_home_strip(client):
     session = client.app.state.Session()
     try:
-        paper, item, grim, consistent, other, arms, hidden = _seed_visual(session)
+        paper, item, grim, consistent, other, arms, hidden, third, enrollment = _seed_visual(session)
         item_id = item.id
         hidden_item = session.query(Item).filter(Item.paper_id == hidden.id).one()
         hidden_id = hidden_item.id
@@ -358,16 +395,30 @@ def test_finding_permalink_share_image_and_home_strip(client):
 
     home = client.get("/")
     assert home.status_code == 200
-    assert home.text.index('class="hero"') < home.text.index('id="agent"')
-    assert home.text.index('id="agent"') < home.text.index('aria-label="Featured findings"')
+    assert home.text.index('class="hero"') < home.text.index('aria-label="Featured findings"')
     assert home.text.index('aria-label="Featured findings"') < home.text.index('aria-label="How it works"')
     assert home.text.index('aria-label="How it works"') < home.text.index('aria-label="Stats"')
+    assert home.text.index(">Leaderboard</h2>") < home.text.index('id="agent"')
     featured = home.text.split('aria-label="Featured findings"', 1)[1].split('aria-label="How it works"', 1)[0]
     assert "Finding of the week" in featured
     assert "Sleep restriction and working memory" in featured
     assert "inconsistenc" in featured
     assert "Ada Smith" not in featured
-    del paper, grim, other, arms
+    assert featured.count('class="impact-card impact-card-compact') == 3
+    assert featured.count("Sleep restriction and working memory") == 1
+    assert "View finding" in featured
+    assert "finding-visual" not in featured
+    assert "How this was recomputed" not in featured
+    assert "This finding" not in featured
+    assert "Study page" not in featured
+    assert "How confirmation works" not in home.text
+    assert "Reported mean → this mean cannot occur" not in featured
+    how = client.get("/how-it-works")
+    assert how.status_code == 200
+    assert "What the server recomputes" in how.text
+    assert "GRIM and GRIMMER for integer data" in how.text
+    assert "seeded random-number generator" in how.text
+    del paper, grim, other, arms, third, enrollment
 
 
 def test_homepage_snapshot_includes_featured_findings(client):
@@ -393,3 +444,88 @@ def test_homepage_snapshot_includes_featured_findings(client):
         assert row.payload["finding_of_the_week"]["title"]
     finally:
         session.close()
+
+
+def test_grim_cards_show_reported_mean_and_n_from_evidence_or_quote():
+    from publicpapers.finding_cards import decorate_card, fill_reported_values
+
+    line = before_after_line({"check": "grim", "mean": "4.51", "n": 10}, "statistically_impossible")
+    assert "mean = 4.51" in line
+    assert "n = 10" in line
+    filled = fill_reported_values({"check": "grim"}, "Mean score was 4.51 with n = 10.")
+    assert filled["mean"] == "4.51"
+    assert filled["n"] == 10
+    card = decorate_card(
+        {
+            "item_id": "grim-quote",
+            "title": "Quoted mean study",
+            "label": "statistically_impossible",
+            "check": "grim",
+            "quote": "Mean score was 4.51 with n = 10.",
+            "evidence": {"check": "grim", "consistent": False},
+        }
+    )
+    assert "4.51" in card["before_after"]
+    assert "n = 10" in card["before_after"]
+    assert "Reported mean →" not in card["before_after"]
+
+
+def test_findings_request_does_not_score_missing_impact_rows(client):
+    from publicpapers.inconsistent import refresh_impact_scores
+
+    session = client.app.state.Session()
+    try:
+        paper, item, grim, consistent, other, arms, hidden, third, enrollment = _seed_visual(session)
+        for row in (item, grim, arms, enrollment):
+            row.impact_score = None
+            row.discrepancy_rel = None
+        session.commit()
+        item_id = item.id
+    finally:
+        session.close()
+
+    listed = client.get("/findings")
+    assert listed.status_code == 200
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Item, item_id)
+        assert stored is not None
+        assert stored.impact_score is None
+        refresh_impact_scores(session, limit=2)
+        session.commit()
+        scored = session.get(Item, item_id)
+        assert scored is not None
+        missing = (
+            session.query(Item)
+            .filter(Item.confirmed_label.is_not(None), Item.impact_score.is_(None), Item.is_hidden_test.is_(False))
+            .count()
+        )
+        assert missing >= 1
+    finally:
+        session.close()
+    del paper, grim, consistent, other, arms, hidden, third, enrollment
+
+
+def test_share_image_uses_a_real_font_and_a_versioned_cache_key():
+    from pathlib import Path
+
+    from publicpapers.share_image import CACHE_PREFIX, _font, cache_key, render_share_png
+
+    assert CACHE_PREFIX == "share/v3"
+    assert cache_key("item-1") == "share/v3/item-1.png"
+    font = _font(30, bold=True)
+    assert getattr(font, "path", None)
+    png = render_share_png(
+        {
+            "title": "Sleep restriction and working memory",
+            "journal": "Journal of Sleep Research",
+            "year": 2019,
+            "before_after": "Reported p = 0.03 → p = 0.41 from t(28) = 0.83",
+            "explanation": "The reported p-value does not match the printed test statistic.",
+            "cited_by_count": 86,
+            "supporters": 6,
+        }
+    )
+    assert png.startswith(b"\x89PNG")
+    docker = Path("Dockerfile").read_text()
+    assert "fonts-dejavu-core" in docker

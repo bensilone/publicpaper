@@ -477,6 +477,20 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
   flex-direction: column;
 }
 
+.stats .stat-grid li.stat-split-card {
+  min-height: 11.4rem;
+}
+
+.stat-grid li .stat-split {
+  margin-top: auto;
+  padding-top: 0.45rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+
 .stat-grid strong {
   display: block;
   width: max-content;
@@ -539,6 +553,7 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .field-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   margin: 0 0 1rem;
 }
@@ -553,14 +568,18 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 }
 
 #fields-indexed:checked ~ .field-tabs label[for="fields-indexed"],
-#fields-opened:checked ~ .field-tabs label[for="fields-opened"] {
+#fields-queued:checked ~ .field-tabs label[for="fields-queued"],
+#fields-progress:checked ~ .field-tabs label[for="fields-progress"],
+#fields-confirmed:checked ~ .field-tabs label[for="fields-confirmed"] {
   color: var(--ink);
   border-color: var(--line);
   background: var(--bg-elev);
 }
 
 #fields-indexed:focus-visible ~ .field-tabs label[for="fields-indexed"],
-#fields-opened:focus-visible ~ .field-tabs label[for="fields-opened"] {
+#fields-queued:focus-visible ~ .field-tabs label[for="fields-queued"],
+#fields-progress:focus-visible ~ .field-tabs label[for="fields-progress"],
+#fields-confirmed:focus-visible ~ .field-tabs label[for="fields-confirmed"] {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -568,7 +587,9 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 .field-panel { display: none; }
 
 #fields-indexed:checked ~ .is-indexed,
-#fields-opened:checked ~ .is-opened,
+#fields-queued:checked ~ .is-queued,
+#fields-progress:checked ~ .is-progress,
+#fields-confirmed:checked ~ .is-confirmed,
 .chart-grid {
   display: grid;
   grid-template-columns: minmax(11rem, 15rem) minmax(0, 1fr);
@@ -1757,12 +1778,16 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 @media (max-width: 1100px) {
   .stats .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats .stat-grid li { min-height: 12.2rem; }
+  .stats .stat-grid li.stat-split-card { min-height: 14.4rem; }
+  .stats .stat-grid li .stat-split { font-size: 0.78rem; }
 }
 
 @media (max-width: 800px) {
   .steps ol, .footer-grid, .home-split, .pair, .chart-row { grid-template-columns: 1fr; }
   #fields-indexed:checked ~ .is-indexed,
-  #fields-opened:checked ~ .is-opened,
+  #fields-queued:checked ~ .is-queued,
+  #fields-progress:checked ~ .is-progress,
+  #fields-confirmed:checked ~ .is-confirmed,
   .chart-grid { grid-template-columns: 1fr; }
   h1 { max-width: none; }
   .submission-card .paper-meta { flex-wrap: wrap; }

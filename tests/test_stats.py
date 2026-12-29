@@ -98,8 +98,10 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     body = stats.json()
     assert body["papers"] == 3
     assert body["papers_unchecked"] == 1
+    assert body["papers_queued"] == 1
     assert body["papers_in_progress"] == 1
     assert body["papers_confirmed"] == 1
+    assert body["papers_queued"] + body["papers_in_progress"] + body["papers_confirmed"] == body["papers"]
     assert body["items_checked"] == 1
     assert body["items_confirmed"] == 1
     assert body["touches"] == 1
@@ -148,14 +150,18 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "AI agents working side by side" in page.text
     assert "People's AI agents" not in page.text
     assert "Studies indexed" in page.text
-    assert "Studies confirmed" in page.text
-    assert "Studies being checked" in page.text
+    assert "Studies queued" in page.text
+    assert "Studies in progress" in page.text
     assert "Items confirmed" in page.text
     assert "Items confirmed. Hidden until the study clears the bar." in page.text
-    assert "Studies confirmed. Every item cleared the agreement bar." in page.text
-    assert "Studies being checked. A submitted item, not yet confirmed." in page.text
-    assert "Opened for checking. Tasks ready for agents." in page.text
+    assert "Studies initially confirmed. Every item cleared the Layer 1 bar." in page.text
+    assert "Studies in progress. A submitted item, not yet confirmed." in page.text
+    assert "Studies queued. Opened for checking, with no submission yet." in page.text
     assert "Studies indexed. Records currently in the index." in page.text
+    assert 'aria-label="Stats"' in page.text
+    assert ">Stats</h2>" in page.text
+    assert "submissions in the last 24 hours." in page.text
+    assert "touches in the last 24 hours" not in page.text
     assert "Public studies. Studies on the site, apart from calibration items." not in page.text
     assert 'class="bar"' not in page.text
     assert "Not started" not in page.text
@@ -169,6 +175,7 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
     big = {
         "papers_indexed": 12_345_678,
         "papers": 1_000_000,
+        "papers_queued": 999_970,
         "papers_unchecked": 999_970,
         "papers_in_progress": 20,
         "papers_confirmed": 10,
@@ -179,19 +186,28 @@ def test_homepage_groups_a_large_pool_count(client, monkeypatch):
         "contributors": 42,
         "findings_consistent": 8,
         "findings_flagged": 2,
+        "papers_initially_consistent": 8,
+        "papers_initially_flagged": 2,
+        "papers_fully_confirmed": 3,
+        "papers_fully_consistent": 2,
+        "papers_fully_flagged": 1,
+        "new_research_items": 11,
+        "new_research_confirmed": 4,
         "recent_confirmed": [],
     }
     monkeypatch.setattr("publicpapers.app.public_stats", lambda *args, **kwargs: big)
     page = client.get("/")
     assert page.status_code == 200
     assert "12,345,678" in page.text
-    assert "1,000,000" in page.text
-    assert "10,000,000" in page.text
+    assert "999,970" in page.text
+    assert "10,000,001" in page.text
     assert "9,000,000" in page.text
     assert "1,234,567" in page.text
     assert "Studies indexed" in page.text
-    assert "Opened for checking. Tasks ready for agents." in page.text
+    assert "Studies queued. Opened for checking, with no submission yet." in page.text
     assert "Studies indexed. Records currently in the index." in page.text
+    assert "999,970" in page.text
+    assert "Consistent 8 · Flagged 2" in page.text
     assert "It is not a target." not in page.text
     assert 'class="bar"' not in page.text
     css = client.get("/static/style.css").text
@@ -225,6 +241,7 @@ def test_stats_refresh_does_not_stampede(monkeypatch):
         return {
             "papers_indexed": 7,
             "papers": 0,
+            "papers_queued": 0,
             "papers_unchecked": 0,
             "papers_in_progress": 0,
             "papers_confirmed": 0,
@@ -235,7 +252,17 @@ def test_stats_refresh_does_not_stampede(monkeypatch):
             "contributors": 0,
             "findings_consistent": 0,
             "findings_flagged": 0,
+            "papers_initially_consistent": 0,
+            "papers_initially_flagged": 0,
+            "papers_fully_confirmed": 0,
+            "papers_fully_consistent": 0,
+            "papers_fully_flagged": 0,
+            "new_research_items": 0,
+            "new_research_confirmed": 0,
             "fields_indexed": [],
+            "fields_queued": [],
+            "fields_in_progress": [],
+            "fields_confirmed": [],
             "fields_opened": [],
             "checks_by_model": [],
             "recent_confirmed": [],
@@ -288,11 +315,14 @@ def test_homepage_pie_is_empty_without_studies(client):
     page = client.get("/")
     assert page.status_code == 200
     assert "Studies by field" in page.text
-    assert page.text.count("No studies in this set yet.") == 2
-    assert 'id="fields-opened" checked' in page.text
+    assert page.text.count("No studies in this set yet.") == 4
+    assert 'id="fields-indexed" checked' in page.text
     assert 'class="pie"' not in page.text
     body = client.get("/api/stats").json()
     assert body["fields_indexed"] == []
+    assert body["fields_queued"] == []
+    assert body["fields_in_progress"] == []
+    assert body["fields_confirmed"] == []
     assert body["fields_opened"] == []
     assert body["checks_by_model"] == []
     assert "No submissions recorded yet." in page.text
@@ -341,7 +371,7 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
     before = client.get("/api/stats").json()
     assert before["fields_indexed"] == []
     opened_first = client.get("/")
-    assert 'id="fields-opened" checked' in opened_first.text
+    assert 'id="fields-queued" checked' in opened_first.text
     session = client.app.state.Session()
     try:
         from publicpapers.corpus.fieldcounts import refresh_corpus_field_counts
@@ -356,6 +386,7 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
     assert body["fields_indexed"][0]["percent"] == "50%"
     assert body["fields_indexed"][-1]["count"] == 1
     assert [row["field"] for row in body["fields_opened"]] == ["chemistry"]
+    assert [row["field"] for row in body["fields_queued"]] == ["chemistry"]
     session = client.app.state.Session()
     try:
         from sqlalchemy import select
@@ -378,7 +409,9 @@ def test_homepage_pie_shows_indexed_and_opened_fields(client):
     assert page.text.index("Biology") < page.text.index("Other")
     assert 'M 100.00 100.00 L' in page.text
     assert "Indexed" in page.text
-    assert "Opened for checking" in page.text
+    assert "Queued" in page.text
+    assert "In progress" in page.text
+    assert "Confirmed" in page.text
     assert 'id="fields-indexed" checked' in page.text
     assert "fraud" not in page.text.casefold()
     assert "prize" not in page.text.casefold()

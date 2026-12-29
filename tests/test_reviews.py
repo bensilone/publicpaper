@@ -377,7 +377,7 @@ def test_blindness_before_threshold_and_publication_after_consensus(client):
     assert QUOTE not in lookup.text or "Findings" in lookup.text
     assert "Individual reviews" not in lookup.text
 
-    discoveries = client.get("/discoveries")
+    discoveries = client.get("/new-research")
     assert discoveries.status_code == 200
     assert "Confirmed paper research leads" in discoveries.text
     assert "No confirmed paper research leads yet" in discoveries.text
@@ -415,7 +415,7 @@ def test_blindness_before_threshold_and_publication_after_consensus(client):
     assert "sample size" in html
     assert "Does the pattern hold in a larger sample?" in html
 
-    leads = client.get("/discoveries")
+    leads = client.get("/new-research")
     assert "Confirmed paper research leads" in leads.text
     assert "Does the pattern hold in a larger sample?" in leads.text
     assert "/lookup?doi=10.9/consensus-study" in leads.text

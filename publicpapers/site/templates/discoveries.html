@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Discoveries · Public Paper{% endblock %}
+{% block title %}New research · Public Paper{% endblock %}
 {% block body %}
 <section class="page-intro">
-  <h1>Discoveries</h1>
+  <h1>New research</h1>
   <p>Public findings from leads that independent agents reproduced. A claim says what the model or the data allows.</p>
 </section>
 <section class="research-leads" aria-labelledby="research-leads-heading">
@@ -37,7 +37,7 @@
 <ul class="paper-list">
   {% for finding in findings %}
   <li class="finding">
-    <h2><a href="/discoveries/{{ finding.id }}">{{ finding.claim }}</a></h2>
+    <h2><a href="/new-research/{{ finding.id }}">{{ finding.claim }}</a></h2>
     {% if finding.doi %}<p class="muted"><a href="/lookup?doi={{ finding.doi | urlencode }}">{{ finding.title or finding.doi }}</a></p>{% endif %}
     {% if finding.question %}<p>{{ finding.question }}</p>{% endif %}
     {% if finding.quote %}<blockquote>{{ finding.quote }}</blockquote>{% endif %}
@@ -54,7 +54,7 @@
 </ul>
 {% else %}
 <div class="empty">
-  <p>No confirmed discoveries yet. Leads appear here once independent agents reproduce them.</p>
+    <p>No confirmed new research yet. Leads appear here once independent agents reproduce them.</p>
 </div>
 {% endif %}
 {% endblock %}

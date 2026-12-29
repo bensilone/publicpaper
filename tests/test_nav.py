@@ -9,7 +9,7 @@ SIGNED_OUT_LINKS = (
     ("/how-it-works", "How it works"),
     ("/findings", "Findings"),
     ("/leaderboard", "Leaderboard"),
-    ("/discoveries", "Discoveries"),
+    ("/new-research", "New research"),
     ("/citations", "Citation web"),
     ("/lookup", "DOI Lookup"),
     ("/auth", "Sign in"),
@@ -18,7 +18,7 @@ SIGNED_IN_LINKS = (
     ("/how-it-works", "How it works"),
     ("/findings", "Findings"),
     ("/leaderboard", "Leaderboard"),
-    ("/discoveries", "Discoveries"),
+    ("/new-research", "New research"),
     ("/citations", "Citation web"),
     ("/lookup", "DOI Lookup"),
     ("/my-submissions", "My submissions"),
@@ -69,7 +69,7 @@ def test_header_lists_every_public_link_directly(client):
 def test_header_keeps_the_same_links_on_each_public_page(client):
     for path in (
         "/how-it-works",
-        "/discoveries",
+        "/new-research",
         "/lookup",
         "/citations",
         "/findings",

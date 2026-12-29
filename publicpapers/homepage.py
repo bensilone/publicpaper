@@ -31,6 +31,7 @@ from publicpapers.service import (
     parse_leaderboard_window,
     public_stats,
     recent_finding_papers,
+    stats_are_complete,
     utcnow,
 )
 
@@ -93,7 +94,7 @@ def wait_for_homepage_refresh(*, timeout: float = 5) -> None:
 
 def payload_is_complete(payload: dict) -> bool:
     """True when the stored payload can serve stats and every leaderboard window."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("stats"), dict):
+    if not isinstance(payload, dict) or not stats_are_complete(payload.get("stats")):
         return False
     boards = payload.get("leaderboards")
     if not isinstance(boards, dict):
@@ -154,6 +155,8 @@ def homepage_data(
     cached = _memory_get(bind_id)
     if cached is not None:
         captured_at, payload = cached
+        if not payload_is_complete(payload):
+            return _complete_sync(session, bind_id)
         if _snapshot_is_fresh(captured_at, payload, now, cache_seconds):
             return copy.deepcopy(payload)
         with _sqlite_db_guard(session):
@@ -161,6 +164,8 @@ def homepage_data(
         if loaded is not None and loaded[0] > captured_at:
             captured_at, payload = loaded
             _memory_put(bind_id, captured_at, payload)
+            if not payload_is_complete(payload):
+                return _complete_sync(session, bind_id)
             if _snapshot_is_fresh(captured_at, payload, now, cache_seconds):
                 return copy.deepcopy(payload)
         _schedule_refresh(session_factory, bind_id)
@@ -175,6 +180,8 @@ def homepage_data(
         else:
             stale = False
     if loaded is not None:
+        if not payload_is_complete(payload):
+            return _complete_sync(session, bind_id)
         if stale:
             _schedule_refresh(session_factory, bind_id)
         return copy.deepcopy(payload)
@@ -197,11 +204,11 @@ def snapshot_stats(
         session_factory=session_factory,
     )
     stats = payload.get("stats")
-    if isinstance(stats, dict):
+    if stats_are_complete(stats):
         return copy.deepcopy(stats)
     payload = _complete_sync(session, _bind_id(session))
     stats = payload.get("stats")
-    if isinstance(stats, dict):
+    if stats_are_complete(stats):
         return copy.deepcopy(stats)
     return public_stats(session, cache_seconds=0)
 
@@ -265,8 +272,10 @@ def warm_homepage_snapshot(
             return
         captured_at, payload = loaded
         _memory_put(bind_id, captured_at, payload)
-        if not _snapshot_is_fresh(captured_at, payload, utcnow(), cache_seconds):
-            _schedule_refresh(session_factory, bind_id)
+        if not payload_is_complete(payload) or not _snapshot_is_fresh(
+            captured_at, payload, utcnow(), cache_seconds
+        ):
+            _schedule_refresh(session_factory, bind_id, fill_if_missing=not payload_is_complete(payload))
     except Exception:
         logger.warning("homepage snapshot warm skipped", exc_info=True)
         session.rollback()

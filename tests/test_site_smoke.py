@@ -82,7 +82,7 @@ def test_public_pages_render_without_banned_words(client):
     pages = [
         "/",
         "/how-it-works",
-        "/discoveries",
+        "/new-research",
         "/lookup",
         "/citations",
         "/leaderboard",

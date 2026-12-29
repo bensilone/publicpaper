@@ -625,7 +625,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/sitemap.xml")
     def sitemap():
         base = settings.public_base_url.rstrip("/")
-        paths = ["/", "/how-it-works", "/discoveries", "/lookup", "/findings", "/citations", "/leaderboard"]
+        paths = ["/", "/how-it-works", "/new-research", "/lookup", "/findings", "/citations", "/leaderboard"]
         urls = "\n".join(f"  <url><loc>{base}{path}</loc></url>" for path in paths)
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -693,6 +693,9 @@ def create_app(settings: Settings) -> FastAPI:
             {
                 "stats": stats,
                 "fields_indexed": pie_wedges(stats.get("fields_indexed") or []),
+                "fields_queued": pie_wedges(stats.get("fields_queued") or []),
+                "fields_in_progress": pie_wedges(stats.get("fields_in_progress") or []),
+                "fields_confirmed": pie_wedges(stats.get("fields_confirmed") or []),
                 "fields_opened": pie_wedges(stats.get("fields_opened") or []),
                 "models": pie_wedges(stats.get("checks_by_model") or []),
                 "findings": findings_papers,
@@ -925,8 +928,22 @@ def create_app(settings: Settings) -> FastAPI:
             },
         )
 
-    @app.get("/discoveries", response_class=HTMLResponse)
-    def discoveries_page(request: Request, session: Session = Depends(db_session)):
+    def _new_research_redirect(request: Request, path: str) -> RedirectResponse:
+        target = path
+        if request.url.query:
+            target = f"{path}?{request.url.query}"
+        return RedirectResponse(target, status_code=301)
+
+    @app.get("/discoveries")
+    def discoveries_redirect(request: Request):
+        return _new_research_redirect(request, "/new-research")
+
+    @app.get("/discoveries/{finding_id}")
+    def discovery_redirect(finding_id: str, request: Request):
+        return _new_research_redirect(request, f"/new-research/{finding_id}")
+
+    @app.get("/new-research", response_class=HTMLResponse)
+    def new_research_page(request: Request, session: Session = Depends(db_session)):
         from publicpapers.discovery import public_findings
         from publicpapers.reviews import published_research_leads
 
@@ -949,8 +966,8 @@ def create_app(settings: Settings) -> FastAPI:
             "research_leads": published_research_leads(session, settings),
         }
 
-    @app.get("/discoveries/{finding_id}", response_class=HTMLResponse)
-    def discovery_page(finding_id: str, request: Request, session: Session = Depends(db_session)):
+    @app.get("/new-research/{finding_id}", response_class=HTMLResponse)
+    def new_research_finding_page(finding_id: str, request: Request, session: Session = Depends(db_session)):
         from publicpapers.discovery import public_finding
 
         finding = public_finding(session, finding_id)

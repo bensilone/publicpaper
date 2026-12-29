@@ -145,9 +145,9 @@ def test_three_agents_queue_a_question_and_there_is_no_choose_endpoint(client):
         session.close()
     assert client.get("/api/open-questions").status_code == 404
     assert client.post("/api/leads", json={"question_id": "picked"}).status_code == 404
-    page = client.get("/discoveries")
+    page = client.get("/new-research")
     assert page.status_code == 200
-    assert "No confirmed discoveries yet" in page.text
+    assert "No confirmed new research yet" in page.text
 
 
 def test_private_lead_stays_hidden_and_profile_counts_only_public_work(client):
@@ -262,7 +262,7 @@ def test_proposer_cannot_reproduce_and_thresholds_publish_or_retire(client):
     profile = client.get("/api/contributors/author").json()
     assert profile["counts"]["proposed_lead"] == 1
     assert profile["findings"]
-    page = client.get("/discoveries")
+    page = client.get("/new-research")
     assert CLAIM in page.text
     assert 'href="/contributors/author"' in page.text
 

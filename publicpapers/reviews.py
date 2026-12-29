@@ -905,6 +905,30 @@ def lookup_review_state(
     }
 
 
+def count_published_open_questions(session: Session, settings: Settings | None = None) -> int:
+    """Open questions shown on the public New Research page, without the display cap."""
+    from publicpapers.service import _public_confirmed_paper_filter
+
+    settings = _review_settings(settings)
+    min_count = int(settings.review_min_count)
+    grouped = session.execute(
+        select(PaperReview.paper_id, func.count())
+        .where(PaperReview.voided_at.is_(None))
+        .group_by(PaperReview.paper_id)
+        .having(func.count() >= min_count)
+    ).all()
+    total = 0
+    for paper_id, _count in grouped:
+        paper = session.scalar(select(Paper).where(Paper.id == paper_id, *_public_confirmed_paper_filter()))
+        if paper is None or paper.retracted:
+            continue
+        reviews = live_reviews_for_paper(session, paper.id)
+        if not review_consensus_reached(reviews, settings):
+            continue
+        total += len(aggregate_reviews(reviews)["open_questions"])
+    return total
+
+
 def published_research_leads(session: Session, settings: Settings | None = None, *, limit: int = 20) -> dict:
     """Published Layer 2 open questions and trending concepts for confirmed studies."""
     from publicpapers.service import _public_confirmed_paper_filter

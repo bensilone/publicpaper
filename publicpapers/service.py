@@ -105,7 +105,7 @@ _stats_cached: dict | None = None
 # longer so a backfill does not regroup the corpus on every refresh.
 _FIELD_CACHE_SECONDS = 600
 _field_cached_at: datetime | None = None
-_field_cached: tuple[list[dict], list[dict], list[dict]] | None = None
+_field_cached: tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict]] | None = None
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
@@ -5080,10 +5080,47 @@ def _stale_stats() -> dict | None:
     return dict(_stats_cached)
 
 
+# Homepage and /api/stats snapshots must carry these keys. An older stored
+# payload missing any of them is rebuilt instead of served.
+REQUIRED_STATS_KEYS = (
+    "papers_indexed",
+    "papers",
+    "papers_queued",
+    "papers_unchecked",
+    "papers_in_progress",
+    "papers_confirmed",
+    "items_confirmed",
+    "touches",
+    "touches_24h",
+    "contributors",
+    "findings_consistent",
+    "findings_flagged",
+    "papers_initially_consistent",
+    "papers_initially_flagged",
+    "papers_fully_confirmed",
+    "papers_fully_consistent",
+    "papers_fully_flagged",
+    "new_research_items",
+    "new_research_confirmed",
+    "fields_indexed",
+    "fields_queued",
+    "fields_in_progress",
+    "fields_confirmed",
+    "fields_opened",
+    "checks_by_model",
+)
+
+
+def stats_are_complete(stats: dict | None) -> bool:
+    """True when a stats payload has every field the current homepage needs."""
+    return isinstance(stats, dict) and all(key in stats for key in REQUIRED_STATS_KEYS)
+
+
 def _blank_stats() -> dict:
     return {
         "papers_indexed": 0,
         "papers": 0,
+        "papers_queued": 0,
         "papers_unchecked": 0,
         "papers_in_progress": 0,
         "papers_confirmed": 0,
@@ -5094,7 +5131,17 @@ def _blank_stats() -> dict:
         "contributors": 0,
         "findings_consistent": 0,
         "findings_flagged": 0,
+        "papers_initially_consistent": 0,
+        "papers_initially_flagged": 0,
+        "papers_fully_confirmed": 0,
+        "papers_fully_consistent": 0,
+        "papers_fully_flagged": 0,
+        "new_research_items": 0,
+        "new_research_confirmed": 0,
         "fields_indexed": [],
+        "fields_queued": [],
+        "fields_in_progress": [],
+        "fields_confirmed": [],
         "fields_opened": [],
         "checks_by_model": [],
         "recent_confirmed": [],
@@ -5145,10 +5192,16 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         or 0
     )
     papers_unchecked = papers - papers_finished - papers_in_progress
+    papers_queued = papers_unchecked
     papers_indexed = _papers_indexed(session)
-    fields_indexed, fields_opened, checks_by_model = _field_breakdowns(
-        session, cache_seconds=cache_seconds
-    )
+    (
+        fields_indexed,
+        fields_opened,
+        fields_queued,
+        fields_in_progress,
+        fields_confirmed,
+        checks_by_model,
+    ) = _field_breakdowns(session, cache_seconds=cache_seconds)
     public_touch = (
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
@@ -5224,6 +5277,19 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
             findings_consistent += int(count)
         elif label in FLAG_LABELS:
             findings_flagged += int(count)
+    confirmed_ids = list(
+        session.scalars(
+            select(Paper.id).where(
+                *paper_filter,
+                Paper.confirmed_at.is_not(None),
+                _substantive_finding_exists(),
+            )
+        )
+    )
+    initially_consistent, initially_flagged = _study_outcome_splits(session, confirmed_ids)
+    fully_ids = _fully_confirmed_paper_ids(session, confirmed_ids)
+    fully_consistent, fully_flagged = _study_outcome_splits(session, fully_ids)
+    new_research_items, new_research_confirmed = _new_research_counts(session)
     recent = []
     for paper in session.scalars(
         select(Paper)
@@ -5242,6 +5308,7 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
     return {
         "papers_indexed": papers_indexed,
         "papers": papers,
+        "papers_queued": papers_queued,
         "papers_unchecked": papers_unchecked,
         "papers_in_progress": papers_in_progress,
         "papers_confirmed": papers_confirmed,
@@ -5252,7 +5319,17 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         "contributors": contributors,
         "findings_consistent": findings_consistent,
         "findings_flagged": findings_flagged,
+        "papers_initially_consistent": initially_consistent,
+        "papers_initially_flagged": initially_flagged,
+        "papers_fully_confirmed": len(fully_ids),
+        "papers_fully_consistent": fully_consistent,
+        "papers_fully_flagged": fully_flagged,
+        "new_research_items": new_research_items,
+        "new_research_confirmed": new_research_confirmed,
         "fields_indexed": fields_indexed,
+        "fields_queued": fields_queued,
+        "fields_in_progress": fields_in_progress,
+        "fields_confirmed": fields_confirmed,
         "fields_opened": fields_opened,
         "checks_by_model": checks_by_model,
         "recent_confirmed": recent,
@@ -5410,13 +5487,23 @@ def pie_wedges(slices: list[dict]) -> list[dict]:
     return wedges
 
 
+def _touched_paper_ids():
+    return (
+        select(Item.paper_id)
+        .join(Submission, Submission.item_id == Item.id)
+        .where(Item.is_hidden_test.is_(False))
+        .distinct()
+    )
+
+
 def _field_breakdowns(
     session: Session, *, cache_seconds: int
-) -> tuple[list[dict], list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict]]:
     """Field groups and checks by model.
 
     Production keeps them for ten minutes. A caller that disables the stats
-    cache, including the test suite, reads the tables directly.
+    cache, including the test suite, reads the tables directly. Queued, in
+    progress, and confirmed counts stay on ``papers``, not ``corpus_papers``.
     """
     global _field_cached_at, _field_cached
     if cache_seconds > 0:
@@ -5427,17 +5514,121 @@ def _field_breakdowns(
                     return _field_cached
     from publicpapers.corpus.fieldcounts import indexed_field_pairs
 
+    paper_filter = _public_paper_filter()
+    touched = _touched_paper_ids()
     indexed = arrange_field_counts(indexed_field_pairs(session))
-    opened = arrange_field_counts(
-        _field_pairs(session, Paper.field, *_public_paper_filter())
+    opened = arrange_field_counts(_field_pairs(session, Paper.field, *paper_filter))
+    queued = arrange_field_counts(
+        _field_pairs(
+            session,
+            Paper.field,
+            *paper_filter,
+            Paper.confirmed_at.is_(None),
+            Paper.id.not_in(touched),
+        )
+    )
+    in_progress = arrange_field_counts(
+        _field_pairs(
+            session,
+            Paper.field,
+            *paper_filter,
+            Paper.confirmed_at.is_(None),
+            Paper.id.in_(touched),
+        )
+    )
+    confirmed = arrange_field_counts(
+        _field_pairs(
+            session,
+            Paper.field,
+            *paper_filter,
+            Paper.confirmed_at.is_not(None),
+            _substantive_finding_exists(),
+        )
     )
     models = arrange_model_counts(_model_pairs(session))
-    payload = (indexed, opened, models)
+    payload = (indexed, opened, queued, in_progress, confirmed, models)
     if cache_seconds > 0:
         with _stats_lock:
             _field_cached = payload
             _field_cached_at = utcnow()
     return payload
+
+
+def _study_outcome_splits(session: Session, paper_ids: list[str]) -> tuple[int, int]:
+    """Consistent / flagged Layer 1 confirmed studies.
+
+    A study is Flagged when any of its confirmed, non-hidden items has a
+    flag label. Otherwise it is Consistent. Empty input returns zeros.
+    """
+    if not paper_ids:
+        return 0, 0
+    rows = session.execute(
+        select(
+            Item.paper_id,
+            func.max(case((Item.confirmed_label.in_(tuple(FLAG_LABELS)), 1), else_=0)),
+        )
+        .where(
+            Item.paper_id.in_(paper_ids),
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_at.is_not(None),
+            Item.confirmed_label.is_not(None),
+        )
+        .group_by(Item.paper_id)
+    ).all()
+    flagged = sum(1 for _paper_id, flag in rows if int(flag or 0) == 1)
+    consistent = len(paper_ids) - flagged
+    return consistent, flagged
+
+
+def _fully_confirmed_paper_ids(session: Session, paper_ids: list[str]) -> list[str]:
+    """Layer 1 confirmed studies that also reached Layer 2 review consensus."""
+    if not paper_ids:
+        return []
+    from publicpapers.reviews import live_reviews_for_paper, review_consensus_reached
+
+    from publicpapers.config import Settings
+    from publicpapers.models import PaperReview
+
+    settings = Settings()
+    min_count = int(settings.review_min_count)
+    candidates = {
+        paper_id
+        for paper_id, _count in session.execute(
+            select(PaperReview.paper_id, func.count())
+            .where(
+                PaperReview.voided_at.is_(None),
+                PaperReview.paper_id.in_(paper_ids),
+            )
+            .group_by(PaperReview.paper_id)
+            .having(func.count() >= min_count)
+        ).all()
+    }
+    reached: list[str] = []
+    for paper_id in paper_ids:
+        if paper_id not in candidates:
+            continue
+        reviews = live_reviews_for_paper(session, paper_id)
+        if review_consensus_reached(reviews, settings):
+            reached.append(paper_id)
+    return reached
+
+
+def _new_research_counts(session: Session) -> tuple[int, int]:
+    """Public New Research counts. Private leads are never included.
+
+    Items are the public entries on the New Research page: each Layer 2
+    consensus open question, plus each public finding (a lead with
+    ``status == "public"``). Confirmed items are those public findings,
+    which appear only after independent reproduction.
+    """
+    from publicpapers.models import Lead
+    from publicpapers.reviews import count_published_open_questions
+
+    public_findings = int(
+        session.scalar(select(func.count()).select_from(Lead).where(Lead.status == "public")) or 0
+    )
+    questions = count_published_open_questions(session)
+    return questions + public_findings, public_findings
 
 
 def _field_pairs(session: Session, column, *filters) -> list[tuple[str, int]]:

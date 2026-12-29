@@ -1260,11 +1260,17 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
     return progress
 
 
+_unprocessable_cache_guard = threading.Lock()
+_unprocessable_cache: dict[int, tuple[float, dict[str, str]]] = {}
+
+
 def reset_frontier_cache() -> None:
     """Drop cached cohort ids. Tests call this between cases."""
     with _frontier_cache_guard:
         _frontier_cache.clear()
         _frontier_fill_locks.clear()
+    with _unprocessable_cache_guard:
+        _unprocessable_cache.clear()
 
 
 def _frontier_cache_ttl_seconds(settings: Settings) -> float:
@@ -1315,42 +1321,74 @@ def _unprocessable_reference_filter():
     )
 
 
+def _load_unprocessable_references(session: Session) -> dict[str, str]:
+    """Unprocessable reference ids mapped to their study."""
+    rows = session.execute(
+        select(Item.id, Item.paper_id).where(_unprocessable_reference_filter())
+    ).all()
+    return {item_id: paper_id for item_id, paper_id in rows}
+
+
+def _unprocessable_references(
+    session: Session,
+    settings: Settings | None = None,
+) -> dict[str, str]:
+    """Blocked references, reused for the same TTL as the cohort ranking.
+
+    The grouped cannot_process scan is cheap once, but repeating it on every
+    assignment adds tens to hundreds of milliseconds. A value of 0 or less
+    skips the cache. Callers only read the returned mapping.
+    """
+    ttl = _frontier_cache_ttl_seconds(settings) if settings is not None else 0.0
+    if ttl <= 0:
+        return _load_unprocessable_references(session)
+    bind = session.get_bind()
+    key = id(bind) if bind is not None else 0
+    now = time.monotonic()
+    with _unprocessable_cache_guard:
+        cached = _unprocessable_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+    loaded = _load_unprocessable_references(session)
+    with _unprocessable_cache_guard:
+        _unprocessable_cache[key] = (time.monotonic() + ttl, loaded)
+    return loaded
+
+
 def _unprocessable_reference_counts(
     session: Session,
     paper_ids: list[str] | None = None,
+    settings: Settings | None = None,
 ) -> dict[str, int]:
     """Per-study counts of references the near-complete boost must ignore."""
-    statement = (
-        select(Item.paper_id, func.count())
-        .where(_unprocessable_reference_filter())
-        .group_by(Item.paper_id)
-    )
-    if paper_ids is not None:
-        if not paper_ids:
-            return {}
-        counts: dict[str, int] = {}
-        for chunk in _id_chunks(paper_ids):
-            rows = session.execute(statement.where(Item.paper_id.in_(chunk))).all()
-            for paper_id, count in rows:
-                counts[paper_id] = int(count or 0)
-        return counts
-    return {paper_id: int(count or 0) for paper_id, count in session.execute(statement).all()}
+    blocked = _unprocessable_references(session, settings)
+    if paper_ids is not None and not paper_ids:
+        return {}
+    wanted = None if paper_ids is None else set(paper_ids)
+    counts: dict[str, int] = {}
+    for paper_id in blocked.values():
+        if wanted is not None and paper_id not in wanted:
+            continue
+        counts[paper_id] = counts.get(paper_id, 0) + 1
+    return counts
 
 
-def _unprocessable_reference_ids(session: Session, item_ids: list[str]) -> set[str]:
+def _unprocessable_reference_ids(
+    session: Session,
+    item_ids: list[str],
+    settings: Settings | None = None,
+) -> set[str]:
     if not item_ids:
         return set()
-    found: set[str] = set()
-    for chunk in _id_chunks(item_ids):
-        found.update(
-            session.scalars(
-                select(Item.id).where(Item.id.in_(chunk), _unprocessable_reference_filter())
-            )
-        )
-    return found
+    blocked = _unprocessable_references(session, settings)
+    return {item_id for item_id in item_ids if item_id in blocked}
 
 
-def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tuple[int, int]]:
+def _paper_open_counts(
+    session: Session,
+    paper_ids: list[str],
+    settings: Settings | None = None,
+) -> dict[str, tuple[int, int]]:
     """Processable open-item and open non-reference counts for the given studies.
 
     One GROUP BY over the candidate paper ids. Hidden tests and retired items
@@ -1360,7 +1398,7 @@ def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tupl
     counts: dict[str, tuple[int, int]] = {paper_id: (0, 0) for paper_id in paper_ids}
     if not paper_ids:
         return counts
-    blocked = _unprocessable_reference_counts(session, paper_ids)
+    blocked = _unprocessable_reference_counts(session, paper_ids, settings)
     for chunk in _id_chunks(paper_ids):
         rows = session.execute(
             select(
@@ -1390,7 +1428,7 @@ def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> li
     papers that still have an open item.
     """
     progress = _open_paper_progress(session)
-    blocked = _unprocessable_reference_counts(session)
+    blocked = _unprocessable_reference_counts(session, settings=settings)
     ranked = [
         paper_id
         for paper_id, (_share, touches, _confirmed, open_n, _open_nonref) in progress.items()
@@ -1656,8 +1694,8 @@ def _choose_frontier_item(
     if not assignable:
         return None
     paper_ids = list({item.paper_id for item in assignable})
-    open_counts = _paper_open_counts(session, paper_ids)
-    blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable])
+    open_counts = _paper_open_counts(session, paper_ids, settings)
+    blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable], settings)
 
     def _finish_tier(item: Item) -> tuple[int, int]:
         open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))

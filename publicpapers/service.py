@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import String, and_, case, cast, delete, exists, false, func, or_, select, text, union
+from sqlalchemy import String, and_, case, cast, delete, exists, false, func, literal, or_, select, text, union, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, load_only
 
@@ -6690,19 +6690,99 @@ def leaderboard_rows(
         return _copy_leaderboard_rows(stored)
 
 
+def _leaderboard_layer(stmt, name, windows, contributor, timestamp, metrics):
+    """Aggregate one scoring source once for the union and its detail join.
+
+    When building a snapshot, compute every time window in the same pass over
+    the source tables. Only the small per-contributor aggregates are expanded
+    back into separate windows.
+    """
+    if windows is None:
+        return stmt.cte(name).prefix_with("MATERIALIZED", dialect="postgresql")
+
+    columns = [contributor.label("contributor_id")]
+    for index, cutoff in enumerate(windows.values()):
+        window_filter = timestamp >= cutoff if cutoff is not None else None
+        presence = func.count() if window_filter is None else func.count(
+            case((window_filter, 1))
+        )
+        columns.append(presence.label(f"w{index}_present"))
+        for metric, value, condition, distinct in metrics:
+            conditions = [c for c in (condition, window_filter) if c is not None]
+            counted = case((and_(*conditions), value)) if conditions else value
+            aggregate = (
+                func.count(func.distinct(counted)) if distinct else func.count(counted)
+            )
+            columns.append(aggregate.label(f"w{index}_{metric}"))
+
+    wide = (
+        stmt.with_only_columns(*columns, maintain_column_froms=True)
+        .cte(name + "_windows")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    parts = []
+    for index, window in enumerate(windows):
+        parts.append(
+            select(
+                cast(literal(window, type_=String()), String()).label("lb_window"),
+                wide.c.contributor_id,
+                *[
+                    wide.c[f"w{index}_{metric}"].label(metric)
+                    for metric, _, _, _ in metrics
+                ],
+            ).where(wide.c[f"w{index}_present"] > 0)
+        )
+    return (
+        union_all(*parts)
+        .cte(name)
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+
+
+def leaderboard_snapshot_rows(
+    session: Session,
+    windows: dict[str, datetime | None],
+    limit: int = 100,
+) -> dict[str, list[dict]]:
+    """Build all public leaderboard windows for one snapshot in a single pass."""
+    if not windows:
+        return {}
+    boards: dict[str, list[dict]] = {window: [] for window in windows}
+    _compute_leaderboard_rows(session, limit, windows=windows, boards=boards)
+    return boards
+
+
 def _compute_leaderboard_rows(
     session: Session,
     limit: int = 100,
     *,
     since: datetime | None = None,
     settings: Settings | None = None,
+    windows: dict[str, datetime | None] | None = None,
+    boards: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
     resolved = _leaderboard_settings(settings)
     confirmed_match = Submission.in_confirmed_result.is_(True) & Paper.confirmed_at.is_not(None)
     # Public confirmed-paper credit matches /findings and /api/stats: a paper
     # whose confirmed items are all not_applicable is finished, but it is not
     # a public confirmed study.
-    confirmed_paper_match = confirmed_match & _substantive_finding_exists()
+    # Build the credited paper set once and reuse it for every window instead
+    # of using a correlated EXISTS inside each distinct count.
+    substantive = aliased(Item)
+    credited_papers = (
+        select(substantive.paper_id)
+        .where(
+            substantive.is_hidden_test.is_(False),
+            substantive.confirmed_at.is_not(None),
+            substantive.confirmed_label.in_(tuple(SUBSTANTIVE_LABELS)),
+        )
+        .distinct()
+        .cte("leaderboard_credited_papers")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    confirmed_paper_match = confirmed_match & Item.paper_id.in_(
+        select(credited_papers.c.paper_id)
+    )
     layer1_filters = [
         Submission.voided_at.is_(None),
         Item.is_hidden_test.is_(False),
@@ -6711,20 +6791,30 @@ def _compute_leaderboard_rows(
     ]
     if since is not None:
         layer1_filters.append(Submission.created_at >= since)
-    layer1 = (
-        select(
-            Submission.contributor_id.label("contributor_id"),
-            func.count(Submission.id).label("submissions"),
-            func.count(case((confirmed_match, Submission.id))).label("confirmed_checks"),
-            func.count(func.distinct(case((confirmed_paper_match, Item.paper_id)))).label(
-                "papers_helped"
-            ),
-        )
-        .join(Item, Item.id == Submission.item_id)
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*layer1_filters)
-        .group_by(Submission.contributor_id)
-        .subquery()
+    layer1 = _leaderboard_layer(
+        (
+            select(
+                Submission.contributor_id.label("contributor_id"),
+                func.count(Submission.id).label("submissions"),
+                func.count(case((confirmed_match, Submission.id))).label("confirmed_checks"),
+                func.count(func.distinct(case((confirmed_paper_match, Item.paper_id)))).label(
+                    "papers_helped"
+                ),
+            )
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*layer1_filters)
+            .group_by(Submission.contributor_id)
+        ),
+        "leaderboard_layer1",
+        windows,
+        Submission.contributor_id,
+        Submission.created_at,
+        [
+            ("submissions", Submission.id, None, False),
+            ("confirmed_checks", Submission.id, confirmed_match, False),
+            ("papers_helped", Item.paper_id, confirmed_paper_match, True),
+        ],
     )
 
     consensus_ids = _layer2_consensus_paper_ids(session, resolved)
@@ -6737,18 +6827,27 @@ def _compute_leaderboard_rows(
     ]
     if since is not None:
         layer2_filters.append(PaperReview.created_at >= since)
-    layer2 = (
-        select(
-            PaperReview.contributor_id.label("contributor_id"),
-            func.count(PaperReview.id).label("layer2_reviews"),
-            func.count(case((consensus_match, PaperReview.id))).label(
-                "layer2_consensus_reviews"
-            ),
-        )
-        .join(Paper, Paper.id == PaperReview.paper_id)
-        .where(*layer2_filters)
-        .group_by(PaperReview.contributor_id)
-        .subquery()
+    layer2 = _leaderboard_layer(
+        (
+            select(
+                PaperReview.contributor_id.label("contributor_id"),
+                func.count(PaperReview.id).label("layer2_reviews"),
+                func.count(case((consensus_match, PaperReview.id))).label(
+                    "layer2_consensus_reviews"
+                ),
+            )
+            .join(Paper, Paper.id == PaperReview.paper_id)
+            .where(*layer2_filters)
+            .group_by(PaperReview.contributor_id)
+        ),
+        "leaderboard_layer2",
+        windows,
+        PaperReview.contributor_id,
+        PaperReview.created_at,
+        [
+            ("layer2_reviews", PaperReview.id, None, False),
+            ("layer2_consensus_reviews", PaperReview.id, consensus_match, False),
+        ],
     )
 
     question_match = and_(
@@ -6780,37 +6879,54 @@ def _compute_leaderboard_rows(
     ]
     if since is not None:
         discovery_filters.append(Contribution.created_at >= since)
-    discovery = (
-        select(
-            Contribution.contributor_id.label("contributor_id"),
-            func.count(case((question_match, Contribution.id))).label("raised_questions"),
-            func.count(case((finding_match, Contribution.id))).label("discovery_findings"),
-            func.count(case((proposed_match, Contribution.id))).label("public_leads"),
-        )
-        .outerjoin(
-            OpenQuestion,
-            and_(
-                Contribution.target_type == "open_question",
-                OpenQuestion.id == Contribution.target_id,
-            ),
-        )
-        .outerjoin(
-            Lead,
-            and_(
-                Contribution.target_type.in_(("lead", "finding")),
-                Lead.id == Contribution.target_id,
-            ),
-        )
-        .where(*discovery_filters)
-        .group_by(Contribution.contributor_id)
-        .subquery()
+    discovery = _leaderboard_layer(
+        (
+            select(
+                Contribution.contributor_id.label("contributor_id"),
+                func.count(case((question_match, Contribution.id))).label("raised_questions"),
+                func.count(case((finding_match, Contribution.id))).label("discovery_findings"),
+                func.count(case((proposed_match, Contribution.id))).label("public_leads"),
+            )
+            .outerjoin(
+                OpenQuestion,
+                and_(
+                    Contribution.target_type == "open_question",
+                    OpenQuestion.id == Contribution.target_id,
+                ),
+            )
+            .outerjoin(
+                Lead,
+                and_(
+                    Contribution.target_type.in_(("lead", "finding")),
+                    Lead.id == Contribution.target_id,
+                ),
+            )
+            .where(*discovery_filters)
+            .group_by(Contribution.contributor_id)
+        ),
+        "leaderboard_discovery",
+        windows,
+        Contribution.contributor_id,
+        Contribution.created_at,
+        [
+            ("raised_questions", Contribution.id, question_match, False),
+            ("discovery_findings", Contribution.id, finding_match, False),
+            ("public_leads", Contribution.id, proposed_match, False),
+        ],
     )
 
-    active = union(
-        select(layer1.c.contributor_id),
-        select(layer2.c.contributor_id),
-        select(discovery.c.contributor_id),
-    ).subquery()
+    if windows is None:
+        active = union(
+            select(layer1.c.contributor_id),
+            select(layer2.c.contributor_id),
+            select(discovery.c.contributor_id),
+        ).subquery()
+    else:
+        active = union(
+            select(layer1.c.lb_window, layer1.c.contributor_id),
+            select(layer2.c.lb_window, layer2.c.contributor_id),
+            select(discovery.c.lb_window, discovery.c.contributor_id),
+        ).subquery()
 
     submissions = func.coalesce(layer1.c.submissions, 0)
     confirmed_checks = func.coalesce(layer1.c.confirmed_checks, 0)
@@ -6832,40 +6948,66 @@ def _compute_leaderboard_rows(
         + public_leads * int(resolved.leaderboard_public_lead_points)
     )
     display = func.coalesce(Contributor.github_login, Contributor.x_username)
-    rows = session.execute(
-        select(
-            Contributor.id,
-            Contributor.github_login,
-            Contributor.x_username,
-            Contributor.github_created_at,
-            Contributor.x_created_at,
-            Contributor.created_at,
-            Contributor.test_total,
-            Contributor.test_correct,
-            submissions,
-            confirmed_checks,
-            papers_helped,
-            layer2_reviews,
-            layer2_consensus_reviews,
-            raised_questions,
-            discovery_findings,
-            public_leads,
-            discoveries,
-            score,
+    columns = [
+        Contributor.id,
+        Contributor.github_login,
+        Contributor.x_username,
+        Contributor.github_created_at,
+        Contributor.x_created_at,
+        Contributor.created_at,
+        Contributor.test_total,
+        Contributor.test_correct,
+        submissions,
+        confirmed_checks,
+        papers_helped,
+        layer2_reviews,
+        layer2_consensus_reviews,
+        raised_questions,
+        discovery_findings,
+        public_leads,
+        discoveries,
+        score,
+    ]
+    ordering = (
+        score.desc(),
+        confirmed_checks.desc(),
+        submissions.desc(),
+        display,
+    )
+
+    row_windows: list[str] = []
+    if windows is None:
+        query = select(*columns)
+    else:
+        query = select(
+            active.c.lb_window.label("lb_window"),
+            func.row_number()
+            .over(partition_by=active.c.lb_window, order_by=ordering)
+            .label("lb_rank"),
+            *[column.label(f"lb_{index}") for index, column in enumerate(columns)],
         )
-        .select_from(active)
-        .join(Contributor, Contributor.id == active.c.contributor_id)
-        .outerjoin(layer1, layer1.c.contributor_id == Contributor.id)
-        .outerjoin(layer2, layer2.c.contributor_id == Contributor.id)
-        .outerjoin(discovery, discovery.c.contributor_id == Contributor.id)
-        .order_by(
-            score.desc(),
-            confirmed_checks.desc(),
-            submissions.desc(),
-            display,
-        )
-        .limit(limit)
-    ).all()
+    query = query.select_from(active).join(
+        Contributor, Contributor.id == active.c.contributor_id
+    )
+    for layer in (layer1, layer2, discovery):
+        join = layer.c.contributor_id == Contributor.id
+        if windows is not None:
+            join = and_(join, layer.c.lb_window == active.c.lb_window)
+        query = query.outerjoin(layer, join)
+    if windows is None:
+        rows = session.execute(query.order_by(*ordering).limit(limit)).all()
+    else:
+        ranked = query.subquery()
+        fetched = session.execute(
+            select(
+                *[ranked.c[f"lb_{index}"] for index in range(len(columns))],
+                ranked.c.lb_window,
+            )
+            .where(ranked.c.lb_rank <= limit)
+            .order_by(ranked.c.lb_window, ranked.c.lb_rank)
+        ).all()
+        rows = [row[:-1] for row in fetched]
+        row_windows = [row[-1] for row in fetched]
     result = []
     for (
         contributor_id,
@@ -6939,6 +7081,9 @@ def _compute_leaderboard_rows(
                 "test_accuracy": accuracy,
             }
         )
+    if boards is not None:
+        for window, entry in zip(row_windows, result, strict=True):
+            boards[window].append(entry)
     return result
 
 

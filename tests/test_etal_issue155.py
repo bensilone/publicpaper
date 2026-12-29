@@ -9,11 +9,11 @@ from publicpapers.checks.references import (
     reference_result,
     work_from_crossref,
 )
-from publicpapers.etal_restore import restore_dropped_etal
+from publicpapers.etal_restore import restore_dropped_etal, restore_dropped_etal_batched
 from publicpapers.intake.jats import parse_jats
 from publicpapers.intake.pipeline import ingest_xml
 from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH
-from publicpapers.models import Item, Lease, Submission
+from publicpapers.models import Item, Lease, Paper, Submission
 from publicpapers.service import new_id, utcnow
 from tests.test_api import make_user
 
@@ -366,7 +366,7 @@ def test_restore_etal_dry_run_then_corrects_stored_mismatch(client):
         stored_row = session.get(Submission, submission_id)
         assert "et al." not in stored_item.text
         assert stored_row.server_label == REFERENCE_METADATA_MISMATCH
-        result = restore_dropped_etal(session, storage, settings, dry_run=False)
+        result = restore_dropped_etal_batched(session, storage, settings, batch_size=1, sleep_seconds=0)
         session.commit()
         assert result["items_updated"] == 1
         assert result["submissions_corrected"] == 1
@@ -375,7 +375,7 @@ def test_restore_etal_dry_run_then_corrects_stored_mismatch(client):
         assert "et al." in stored_item.text
         assert stored_row.server_label == CONSISTENT
         assert stored_row.server_evidence["authors_match"] is True
-        again = restore_dropped_etal(session, storage, settings, dry_run=False)
+        again = restore_dropped_etal_batched(session, storage, settings, batch_size=1, sleep_seconds=0)
         session.commit()
         assert again["items_updated"] == 0
         assert again["submissions_corrected"] == 0
@@ -442,8 +442,8 @@ def test_restore_etal_leaves_a_real_author_mismatch(client):
         )
         session.add(row)
         session.commit()
-        result = restore_dropped_etal(
-            session, storage, client.app.state.settings, dry_run=False
+        result = restore_dropped_etal_batched(
+            session, storage, client.app.state.settings, batch_size=1, sleep_seconds=0
         )
         session.commit()
         assert result["submissions_corrected"] == 0
@@ -460,3 +460,123 @@ def test_historical_quote_still_grounds_after_etal_is_restored():
     assert quote_in_item(old, new)
     assert quote_in_item(new, new)
     assert not quote_in_item("Smith Z. Hong C.G. Inhibition of autophagy 2021", new)
+
+
+def _prepare_dropped(client, login: str, pmcid: str):
+    """Store one citing paper whose reference lost 'et al.', plus a mismatch row."""
+    from sqlalchemy import select
+
+    from publicpapers.models import Contributor
+
+    make_user(client, login)
+    storage = client.app.state.storage
+    session = client.app.state.Session()
+    xml = _ETAL_XML.replace(b"PMC11765033", pmcid.encode()).replace(
+        b"10.3390/ijms26020520", f"10.3390/test.{pmcid[3:]}".encode()
+    )
+    paper = ingest_xml(session, storage, pmcid=pmcid, xml=xml)
+    session.commit()
+    item = session.scalar(
+        select(Item).where(
+            Item.paper_id == paper.id,
+            Item.kind == "reference",
+            Item.text.contains("10.7150/thno.47408"),
+        )
+    )
+    dropped = item.text.replace(" et al.", "").replace("et al. ", "").replace("et al.", "")
+    item.text = dropped
+    session.commit()
+    person = session.scalar(select(Contributor).where(Contributor.github_login == login))
+    submission_id = _store_mismatch(session, item.id, person.id, dropped)
+    return session, paper.id, item.id, submission_id
+
+
+def test_batched_apply_matches_dry_run_and_is_idempotent(client):
+    from sqlalchemy import select
+
+    prepared = [
+        _prepare_dropped(client, f"etal-batch-{n}", f"PMC9000000{n}") for n in range(3)
+    ]
+    session = prepared[0][0]
+    storage = client.app.state.storage
+    settings = client.app.state.settings
+    try:
+        preview = restore_dropped_etal(session, storage, settings, dry_run=True)
+        session.rollback()
+        assert preview["submissions_corrected"] == 3
+        seen = []
+        result = restore_dropped_etal_batched(
+            session,
+            storage,
+            settings,
+            batch_size=1,
+            sleep_seconds=0,
+            progress=lambda batches, done, total, counts: seen.append((batches, done, total)),
+        )
+        assert result["items_updated"] == preview["items_updated"]
+        assert result["submissions_corrected"] == preview["submissions_corrected"]
+        assert result["batches"] >= 3
+        assert len(seen) == result["batches"]
+        for _session, _paper_id, item_id, submission_id in prepared:
+            session.expire_all()
+            assert "et al." in session.get(Item, item_id).text
+            assert session.get(Submission, submission_id).server_label == CONSISTENT
+        again = restore_dropped_etal_batched(
+            session, storage, settings, batch_size=2, sleep_seconds=0
+        )
+        assert again["items_updated"] == 0
+        assert again["submissions_corrected"] == 0
+        assert again["items_recomputed"] == 0
+        after = restore_dropped_etal(session, storage, settings, dry_run=True)
+        session.rollback()
+        assert after["items_updated"] == 0
+        assert after["submissions_corrected"] == 0
+        assert session.scalar(select(Paper.id).limit(1)) is not None
+    finally:
+        session.close()
+
+
+def test_batched_apply_resumes_after_an_interrupted_batch(client, monkeypatch):
+    import publicpapers.etal_restore as module
+
+    prepared = [
+        _prepare_dropped(client, f"etal-resume-{n}", f"PMC9100000{n}") for n in range(3)
+    ]
+    session = prepared[0][0]
+    storage = client.app.state.storage
+    settings = client.app.state.settings
+    original = module._apply_batch
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        original(*args, **kwargs)
+        if calls["n"] == 2:
+            raise KeyboardInterrupt
+
+    try:
+        monkeypatch.setattr(module, "_apply_batch", flaky)
+        try:
+            restore_dropped_etal_batched(
+                session, storage, settings, batch_size=1, sleep_seconds=0
+            )
+        except KeyboardInterrupt:
+            session.rollback()
+        monkeypatch.setattr(module, "_apply_batch", original)
+        session.expire_all()
+        labels = [session.get(Submission, sid).server_label for _s, _p, _i, sid in prepared]
+        assert labels.count(CONSISTENT) == 1
+        rest = restore_dropped_etal_batched(
+            session, storage, settings, batch_size=1, sleep_seconds=0
+        )
+        assert rest["submissions_corrected"] == 2
+        session.expire_all()
+        for _session, _paper_id, item_id, submission_id in prepared:
+            assert "et al." in session.get(Item, item_id).text
+            assert session.get(Submission, submission_id).server_label == CONSISTENT
+        final = restore_dropped_etal(session, storage, settings, dry_run=True)
+        session.rollback()
+        assert final["submissions_corrected"] == 0
+        assert final["items_updated"] == 0
+    finally:
+        session.close()

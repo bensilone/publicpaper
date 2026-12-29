@@ -16,7 +16,7 @@ import argparse
 
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
-from publicpapers.etal_restore import restore_dropped_etal
+from publicpapers.etal_restore import restore_dropped_etal, restore_dropped_etal_batched
 from publicpapers.pvalue_reopen import confirmed_pvalue_flags, reopen_confirmed_pvalue_flags
 from publicpapers.service import ApiError, repair_item_texts
 from publicpapers.storage import build_storage
@@ -34,6 +34,18 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run",
         action="store_true",
         help="Print the counts that would change and write nothing.",
+    )
+    restore.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Papers per committed batch when writing corrections (default 50).",
+    )
+    restore.add_argument(
+        "--sleep",
+        type=float,
+        default=1.0,
+        help="Seconds to pause between committed batches (default 1).",
     )
     flags = sub.add_parser(
         "pvalue-flags",
@@ -62,42 +74,69 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "repair-encoding":
         return repair_encoding()
     if args.cmd == "restore-etal":
-        return restore_etal(dry_run=bool(args.dry_run))
+        return restore_etal(
+            dry_run=bool(args.dry_run),
+            batch_size=int(args.batch_size),
+            sleep_seconds=float(args.sleep),
+        )
     if args.cmd == "pvalue-flags":
         return pvalue_flags(args)
     parser.error(f"unknown command {args.cmd}")
     return 2
 
 
-def restore_etal(*, dry_run: bool) -> int:
+def restore_etal(*, dry_run: bool, batch_size: int = 50, sleep_seconds: float = 1.0) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
-    # No init_db here: a dry run must not run startup schema checks or
-    # backfills, which can write.
+    # No init_db here: startup schema checks and backfills can write.
     session = make_session_factory(engine)()
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     try:
-        if dry_run and engine.dialect.name == "postgresql":
-            from sqlalchemy import text
-
-            # The database itself refuses any write in this transaction.
-            session.execute(text("SET TRANSACTION READ ONLY"))
-            session.execute(text("SET LOCAL statement_timeout = '120s'"))
-        result = restore_dropped_etal(session, storage, settings, dry_run=dry_run)
         if dry_run:
+            if engine.dialect.name == "postgresql":
+                from sqlalchemy import text
+
+                # The database itself refuses any write in this transaction.
+                session.execute(text("SET TRANSACTION READ ONLY"))
+                session.execute(text("SET LOCAL statement_timeout = '120s'"))
+            result = restore_dropped_etal(session, storage, settings, dry_run=True)
             session.rollback()
         else:
-            session.commit()
+            if batch_size < 1:
+                print("--batch-size must be at least 1", flush=True)
+                return 2
+
+            def progress(batches, done, total, counts):
+                print(
+                    f"restore-etal batch={batches} papers={done}/{total} "
+                    f"items_updated={counts.items_updated} "
+                    f"submissions_corrected={counts.submissions_corrected} "
+                    f"items_recomputed={counts.items_recomputed}",
+                    flush=True,
+                )
+
+            result = restore_dropped_etal_batched(
+                session,
+                storage,
+                settings,
+                batch_size=batch_size,
+                sleep_seconds=sleep_seconds,
+                progress=progress,
+            )
     finally:
         session.close()
     mode = "dry-run" if dry_run else "wrote"
+    extra = "" if dry_run else (
+        f" items_recomputed={result['items_recomputed']} batches={result['batches']}"
+    )
     print(
         f"restore-etal {mode} "
         f"papers_scanned={result['papers_scanned']} "
         f"papers_without_snapshot={result['papers_without_snapshot']} "
         f"items_updated={result['items_updated']} "
         f"submissions_corrected={result['submissions_corrected']} "
-        f"skipped_unpaired={result['skipped_unpaired']}",
+        f"skipped_unpaired={result['skipped_unpaired']}"
+        f"{extra}",
         flush=True,
     )
     return 0

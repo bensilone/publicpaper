@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     # Optional. Sent only to api.github.com when pinning a repository.
     # GITHUB_TOKEN is also read when this is empty. The token is not required.
     github_token: str = ""
+    # Numeric GitHub user id allowed to review reports and toggle preliminary
+    # citation graphs. Empty keeps the code default. A login string is not used.
+    admin_github_id: str = "81483518"
     reclassify_doi_cap: int = 2000
     openalex_remaining_floor: int = 1000
     # Consensus promotes this many stored corpus rows per field per run.

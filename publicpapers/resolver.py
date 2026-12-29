@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import logging
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,6 +52,28 @@ def _candidate_rank(
     return (overlap, int(year_ok), int(not review), score)
 from publicpapers.intake.fetch import UpstreamError, user_agent
 
+logger = logging.getLogger("publicpapers")
+
+# Crossref and OpenAlex answer a short burst with 429, and a reused connection
+# can be closed by the far side. Both usually clear within a second, so one
+# lookup retries a couple of times before the submission is refused.
+_RETRY_DELAYS = (0.4, 1.2)
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_RETRY_AFTER = 2.0
+
+
+
+def _retry_delay(response: httpx.Response, default: float) -> float:
+    """Wait the server's Retry-After when it is short, otherwise the default."""
+    raw = response.headers.get("retry-after", "").strip()
+    try:
+        asked = float(raw)
+    except ValueError:
+        return default
+    if asked <= 0:
+        return default
+    return min(asked, _MAX_RETRY_AFTER)
+
 
 class WorkResolver:
     def resolve(self, extraction: dict) -> ResolvedWork:
@@ -80,27 +104,70 @@ class CrossrefResolver(WorkResolver):
     def _headers(self) -> dict[str, str]:
         return {"User-Agent": user_agent(self.contact), "Accept": "application/json"}
 
+    def _get_with_retry(
+        self, url: str, code: str, *, follow_redirects: bool = False, **kwargs
+    ) -> httpx.Response:
+        """GET, retrying a 429, a 5xx, or a network error a couple of times.
+
+        A timeout is not retried: the caller has already waited the full
+        client timeout, and waiting again would hold the request open.
+        """
+        attempts = len(_RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            delay = _RETRY_DELAYS[attempt] if attempt < len(_RETRY_DELAYS) else None
+            try:
+                response = self.client.get(
+                    url, headers=self._headers(), follow_redirects=follow_redirects, **kwargs
+                )
+            except httpx.TimeoutException as exc:
+                logger.warning("upstream_error source=%s reason=timeout", code)
+                raise UpstreamError(code) from exc
+            except httpx.HTTPError as exc:
+                if delay is None:
+                    logger.warning("upstream_error source=%s reason=%s attempts=%s", code, type(exc).__name__, attempts)
+                    raise UpstreamError(code) from exc
+                time.sleep(delay)
+                continue
+            if response.status_code in _RETRY_STATUSES and delay is not None:
+                time.sleep(_retry_delay(response, delay))
+                continue
+            if response.status_code in _RETRY_STATUSES:
+                logger.warning("upstream_error source=%s status=%s attempts=%s", code, response.status_code, attempts)
+            return response
+        raise UpstreamError(code)
+
     def _by_doi(self, doi: str) -> ResolvedWork:
         url = f"https://api.crossref.org/works/{quote(doi, safe='')}"
+        crossref_error: UpstreamError | None = None
+        response = None
         try:
-            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise UpstreamError("crossref_failed") from exc
-        if response.status_code == 404:
+            response = self._get_with_retry(url, "crossref_failed")
+        except UpstreamError as exc:
+            crossref_error = exc
+        if response is not None and response.status_code == 404:
             return self._openalex(doi) or ResolvedWork(found=False, doi=doi)
-        if response.status_code != 200:
-            raise UpstreamError("crossref_failed")
-        message = self._json_object(response, "crossref_failed").get("message") or {}
-        if not isinstance(message, dict):
-            raise UpstreamError("crossref_failed")
-        return work_from_crossref(message, self.retraction_dois)
+        if response is not None and response.status_code == 200:
+            message = self._json_object(response, "crossref_failed").get("message") or {}
+            if not isinstance(message, dict):
+                raise UpstreamError("crossref_failed")
+            return work_from_crossref(message, self.retraction_dois)
+        # Crossref did not answer, even after retries. OpenAlex often has the
+        # same DOI. Use it only when it finds the record: a miss there does not
+        # show the DOI is unknown, so that case stays an outage.
+        try:
+            found = self._openalex(doi)
+        except UpstreamError:
+            found = None
+        if found is not None:
+            logger.info("upstream_fallback crossref_to_openalex")
+            return found
+        if crossref_error is not None:
+            raise crossref_error
+        raise UpstreamError("crossref_failed")
 
     def _openalex(self, doi: str) -> ResolvedWork | None:
         url = f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}"
-        try:
-            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise UpstreamError("openalex_failed") from exc
+        response = self._get_with_retry(url, "openalex_failed")
         if response.status_code == 404:
             return None
         if response.status_code != 200:
@@ -173,16 +240,13 @@ class CrossrefResolver(WorkResolver):
         404 and other 4xx responses are empty results. 429, 5xx, and network
         errors are outages.
         """
-        try:
-            response = self.client.get(
-                url,
-                params=params,
-                headers=self._headers(),
-                follow_redirects=True,
-                timeout=20.0,
-            )
-        except httpx.HTTPError as exc:
-            raise UpstreamError(code) from exc
+        response = self._get_with_retry(
+            url,
+            code,
+            params=params,
+            follow_redirects=True,
+            timeout=20.0,
+        )
         if response.status_code in {400, 404, 410, 414, 422}:
             return None
         if response.status_code == 429 or response.status_code >= 500:

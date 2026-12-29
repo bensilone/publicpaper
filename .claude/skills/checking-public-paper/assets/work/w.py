@@ -105,7 +105,7 @@ if a[0]=="lease":
     try: nrev=sum(1 for r in map(json.loads,open(D+"/reviews.jsonl")) if r["slot"]==a[1] and r["event"]=="assigned")
     except FileNotFoundError: nrev=0
     if not a[1].startswith("RB") and mine(a[1])+3*nrev>=40: print("QUOTA: stop and report"); sys.exit()
-    t0=time.time(); token=speed.reserve(D,25)   # None: nothing came free, let the server decide
+    t0=time.time(); held=speed.reserve(D,25)   # None: none came free, let the server decide
     def ask(reviews):
         s,d=retry("POST","/api/assignments?include_reviews="+("true" if reviews else "false"),{},a[1],max(5,50-(time.time()-t0)))
         return s,d or {}
@@ -124,8 +124,8 @@ if a[0]=="lease":
         if why:
             add("reviews.jsonl",{"ts":now(),"slot":a[1],"paper_id":pid,"lease_id":d.get("lease_id"),"event":"skipped","why":why})
             s,d=ask(False); r=paper_of(d) if s in (200,201) else None
-            if r: speed.closed(D,token); print("SKIP: no usable item this time. Run lease again."); sys.exit()
-    speed.closed(D,token)
+            if r: speed.closed(D,held); print("SKIP: no usable item this time. Run lease again."); sys.exit()
+    speed.closed(D,held)
     if s in (200,201) and d.get("lease_id"): speed.opened(D,d["lease_id"],d.get("expires_at"))
     if s in (200,201) and d.get("lease_id") and (d.get("item") or {}).get("text"):
         t_=d["item"]["text"]; done,released=speed.known(D,t_)

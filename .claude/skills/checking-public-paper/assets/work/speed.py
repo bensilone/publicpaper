@@ -39,16 +39,16 @@ def _live(path, now):
 
 
 def reserve(D, wait):
-    """Wait up to `wait` seconds for a free slot. Returns a token, or None if none came free."""
+    """Wait up to `wait` seconds for a free slot. Returns a reservation name, or None if none came free."""
     end = time.time() + wait
     while True:
         with _locked(D, ".slots.lock"):
             d, now = _slot_dir(D), time.time()
             if sum(_live(os.path.join(d, f), now) for f in os.listdir(d)) < CAP:
-                token = "pending-" + uuid.uuid4().hex
-                with open(os.path.join(d, token), "w") as h:
+                name = "pending-" + uuid.uuid4().hex
+                with open(os.path.join(d, name), "w") as h:
                     h.write(str(now + PENDING_SECONDS))
-                return token
+                return name
         if time.time() >= end:
             return None
         time.sleep(0.5)

@@ -13,9 +13,9 @@ def lease(i, text):
 
 
 # slots
-tokens = [speed.reserve(D, 0) for _ in range(speed.CAP)]
-assert all(tokens) and speed.reserve(D, 0) is None, "cap not enforced"
-speed.closed(D, tokens[0])
+held = [speed.reserve(D, 0) for _ in range(speed.CAP)]
+assert all(held) and speed.reserve(D, 0) is None, "cap not enforced"
+speed.closed(D, held[0])
 assert speed.reserve(D, 0), "freed slot not reusable"
 for f in os.listdir(f"{D}/open"):
     os.remove(f"{D}/open/{f}")

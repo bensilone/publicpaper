@@ -231,6 +231,12 @@ _INDEXES = (
     # A signed-in account lists its own submissions newest first.
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_created ON submissions (contributor_id, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+    # Near-complete ranking skips references that two accounts marked cannot_process.
+    """
+    CREATE INDEX IF NOT EXISTS ix_leases_cannot_process_item
+    ON leases (item_id, contributor_id)
+    WHERE release_reason = 'cannot_process'
+    """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_lease_open_contributor_item
     ON leases (contributor_id, item_id)

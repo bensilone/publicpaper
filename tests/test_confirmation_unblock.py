@@ -20,6 +20,7 @@ from publicpapers.service import (
     _contributor_advisory_key,
     canonical_not_applicable_fingerprint,
     consensus_fingerprint,
+    new_id,
     utcnow,
 )
 from tests.test_api import MEAN_OK, add_paper, auth, confirm_model, make_user
@@ -183,6 +184,69 @@ def test_near_complete_study_prefers_untouched_references(client):
     assert disputed[0] not in drawn
 
 
+def _release_cannot_process(client, login: str, item_id: str) -> None:
+    make_user(client, login)
+    session = client.app.state.Session()
+    try:
+        person = session.scalar(select(Contributor).where(Contributor.github_login == login))
+        session.add(
+            Lease(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=item_id,
+                created_at=utcnow(),
+                expires_at=utcnow(),
+                released_at=utcnow(),
+                release_reason="cannot_process",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_unprocessable_references_are_not_boosted(client):
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.active_frontier_size = 25
+    leftover = add_paper(
+        client,
+        doi="10.9/blocked-refs",
+        field="biology",
+        texts=[
+            ("statistic", MEAN_OK),
+            ("reference", REFERENCE),
+            ("reference", "John Smith. Another cited work. 2012."),
+        ],
+    )
+    disputed = add_paper(
+        client,
+        doi="10.9/open-stat",
+        field="biology",
+        texts=[("statistic", MEAN_OK + " Disputed."), ("statistic", MEAN_OK + " Other.")],
+    )
+    make_user(client, "block-seed")
+    _submit(client, "block-seed", leftover[0])
+    _submit(client, "block-seed", disputed[0])
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, leftover[0])
+        item.confirmed_at = utcnow()
+        item.confirmed_label = "consistent"
+        session.commit()
+    finally:
+        session.close()
+    for item_id in leftover[1:]:
+        _release_cannot_process(client, f"block-a-{item_id[:8]}", item_id)
+        _release_cannot_process(client, f"block-b-{item_id[:8]}", item_id)
+    make_user(client, "block-reader")
+    drawn = {_draw(client, "block-reader")["id"] for _ in range(8)}
+    assert leftover[1] not in drawn
+    assert leftover[2] not in drawn
+    assert disputed[0] in drawn
+
+
 def test_alias_and_code_na_fingerprints_confirm_after_recompute(client):
     item_ids = add_paper(
         client,
@@ -307,10 +371,19 @@ def test_normalize_fingerprints_dry_run_lists_lost_confirmation(client):
         client,
         doi="10.9/lose-confirm",
         field="biology",
-        texts=[("statistic", MEAN_OK)],
+        texts=[("statistic", PVALUE_QUOTE)],
     )
     make_user(client, "lose-a")
     make_user(client, "lose-b")
+    extraction = {
+        "check": "pvalue",
+        "test": "chi2",
+        "statistic": "3.84",
+        "df": 1,
+        "p": "0.05",
+        "comparison": "=",
+        "tails": 1,
+    }
     session = client.app.state.Session()
     try:
         for index, login in enumerate(("lose-a", "lose-b")):
@@ -318,10 +391,10 @@ def test_normalize_fingerprints_dry_run_lists_lost_confirmation(client):
                 session,
                 login=login,
                 item_id=item_ids[0],
-                extraction={"check": "grim", "mean": "5.20", "n": 10},
-                quote=MEAN_OK,
+                extraction=extraction,
+                quote=PVALUE_QUOTE,
                 label="consistent",
-                fingerprint_value=fingerprint({"check": "grim", "mean": "5.20", "n": 10}, "statistic"),
+                fingerprint_value=_legacy_pvalue_fingerprint(extraction),
                 model=confirm_model(index),
             )
         item = session.get(Item, item_ids[0])
@@ -336,6 +409,43 @@ def test_normalize_fingerprints_dry_run_lists_lost_confirmation(client):
         assert stored.confirmed_at is not None
         assert item_ids[0] in preview["lost_confirmation_ids"]
         assert preview["dry_run"] is True
+        assert preview["submissions_rewritten"] == 2
+    finally:
+        session.close()
+
+
+def test_normalize_fingerprints_skips_stale_and_discovery_items(client):
+    stale_id = add_paper(
+        client,
+        doi="10.9/stale-confirm",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    names = [f"stale-{index}" for index in range(5)]
+    for name in names:
+        make_user(client, name)
+    session = client.app.state.Session()
+    try:
+        for index, login in enumerate(names):
+            _store_submission(
+                session,
+                login=login,
+                item_id=stale_id,
+                extraction={"check": "grim", "mean": "5.20", "n": 10},
+                quote=MEAN_OK,
+                label="consistent",
+                fingerprint_value=fingerprint({"check": "grim", "mean": "5.20", "n": 10}, "statistic"),
+                model=confirm_model(index),
+            )
+        session.commit()
+        preview = preview_fingerprint_normalization(
+            session, client.app.state.storage, client.app.state.settings
+        )
+        session.rollback()
+        assert stale_id not in preview["gained_confirmation_ids"]
+        assert preview["items_recomputed"] == 0
+        stored = session.get(Item, stale_id)
+        assert stored.confirmed_at is None
     finally:
         session.close()
 

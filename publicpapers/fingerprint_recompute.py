@@ -3,25 +3,33 @@
 Code-consistency ``not_applicable`` now shares the generic not_applicable
 hash. Statistical test names such as chi2 and chi_square share one hash.
 This job rewrites stored submission fingerprints and recomputes consensus
-for the affected items. Dry-run writes nothing and lists every currently
-confirmed item that would lose confirmation. Apply commits in small
-batches and can be resumed: a second run changes nothing.
+only for ordinary items whose stored fingerprints actually change. Dry-run
+writes nothing and lists every confirmed item in that set that would lose
+confirmation. Apply commits in small batches and can be resumed: a second
+run changes nothing.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from publicpapers.config import Settings
-from publicpapers.models import Contributor, Item, Submission
+from publicpapers.discovery import DISCOVERY_KINDS
+from publicpapers.identity import account_created_at
+from publicpapers.models import ClusterFlag, Contributor, Item, Submission
+from publicpapers.scoring import Person, new_account_cluster_ids
+from publicpapers.suggestions import METADATA_CHECK_KIND
 from publicpapers.service import (
     _decision_for_submissions,
+    as_utc,
     normalized_stored_fingerprint,
     recompute_item,
     utcnow,
@@ -29,6 +37,9 @@ from publicpapers.service import (
 from publicpapers.storage import Storage
 
 logger = logging.getLogger("publicpapers")
+
+_SKIP_KINDS = frozenset({*DISCOVERY_KINDS, METADATA_CHECK_KIND})
+_LOAD_BATCH = 500
 
 
 @dataclass
@@ -53,136 +64,213 @@ def _is_retryable(exc: OperationalError) -> bool:
     return "lock timeout" in message or "deadlock" in message
 
 
-def _live_submissions(session: Session, item_id: str) -> list[Submission]:
-    return list(
-        session.scalars(
-            select(Submission).where(
-                Submission.item_id == item_id,
-                Submission.voided_at.is_(None),
+def _eligible_item(item: Item | None) -> bool:
+    return (
+        item is not None
+        and not item.is_hidden_test
+        and item.retired_at is None
+        and item.kind not in _SKIP_KINDS
+    )
+
+
+def _chunks(values: list[str], size: int = _LOAD_BATCH):
+    for index in range(0, len(values), size):
+        yield values[index : index + size]
+
+
+def _load_items(session: Session, item_ids: list[str]) -> dict[str, Item]:
+    found: dict[str, Item] = {}
+    for chunk in _chunks(item_ids):
+        for item in session.scalars(select(Item).where(Item.id.in_(chunk))):
+            found[item.id] = item
+    return found
+
+
+def _load_live_submissions(session: Session, item_ids: list[str]) -> dict[str, list[Submission]]:
+    grouped: dict[str, list[Submission]] = defaultdict(list)
+    for chunk in _chunks(item_ids):
+        rows = session.scalars(
+            select(Submission)
+            .options(
+                load_only(
+                    Submission.id,
+                    Submission.item_id,
+                    Submission.contributor_id,
+                    Submission.fingerprint,
+                    Submission.extraction,
+                    Submission.server_label,
+                    Submission.bot_label,
+                    Submission.quote,
+                    Submission.model,
+                    Submission.created_at,
+                    Submission.voided_at,
+                    Submission.label_amendments,
+                    Submission.server_evidence,
+                )
             )
+            .where(Submission.item_id.in_(chunk), Submission.voided_at.is_(None))
         )
-    )
+        for row in rows:
+            grouped[row.item_id].append(row)
+    return grouped
 
 
-def _item_ids_with_live_submissions(session: Session) -> list[str]:
-    return list(
-        session.scalars(
-            select(Submission.item_id)
-            .where(Submission.voided_at.is_(None))
-            .distinct()
-            .order_by(Submission.item_id)
-        )
-    )
-
-
-def _rewrite_item_fingerprints(session: Session, item: Item, now) -> int:
-    rewritten = 0
-    for submission in _live_submissions(session, item.id):
+def _fingerprint_changes(item: Item, submissions: list[Submission]) -> list[tuple[Submission, str]]:
+    changed: list[tuple[Submission, str]] = []
+    for submission in submissions:
         digest = normalized_stored_fingerprint(submission, item)
         if digest is None or digest == submission.fingerprint:
             continue
-        submission.fingerprint = digest
-        submission.touched_at = now
-        rewritten += 1
-    return rewritten
+        changed.append((submission, digest))
+    return changed
 
 
-def _zeroed_readonly(session: Session, item: Item, settings: Settings, now) -> set[str]:
-    """Cluster ids already on file, plus a fresh cluster, without writing."""
-    from datetime import timedelta
-
-    from publicpapers.identity import account_created_at
-    from publicpapers.models import ClusterFlag, Paper
-    from publicpapers.scoring import Person, new_account_cluster_ids
-    from publicpapers.service import as_utc
-
-    paper = session.get(Paper, item.paper_id)
-    if paper is None:
-        return set()
-    contributor_ids = list(
-        session.scalars(
-            select(Contributor.id)
-            .join(Submission, Submission.contributor_id == Contributor.id)
-            .join(Item, Item.id == Submission.item_id)
-            .where(Item.paper_id == paper.id, Item.is_hidden_test.is_(False))
-            .distinct()
-        )
-    )
-    rows = (
-        session.scalars(select(Contributor).where(Contributor.id.in_(contributor_ids))).all()
-        if contributor_ids
-        else []
-    )
-    people = [
-        Person(row.id, account_created_at(row), as_utc(row.created_at))
-        for row in rows
-    ]
-    fresh = new_account_cluster_ids(
-        people,
-        now=now,
-        min_accounts=settings.cluster_min_accounts,
-        new_account_age=timedelta(days=settings.new_account_days),
-    )
-    sticky: set[str] = set()
-    for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper.id)):
-        if flag.reason == "new_account_cluster":
-            sticky.update(flag.contributor_ids or [])
-    sticky.update(fresh)
-    return sticky
-
-
-def _simulate_confirmed(session: Session, storage: Storage, item: Item, settings: Settings, now) -> bool:
-    del storage
-    if item.is_hidden_test:
-        return item.confirmed_at is not None
-    submissions = list(session.scalars(select(Submission).where(Submission.item_id == item.id)))
-    contributors = {
-        row.id: row
-        for row in session.scalars(
-            select(Contributor).where(
-                Contributor.id.in_({row.contributor_id for row in submissions} or {""})
+def _affected_item_ids(session: Session) -> list[str]:
+    """Ordinary items with at least one live submission whose fingerprint changes."""
+    affected: list[str] = []
+    last_id = ""
+    while True:
+        item_ids = list(
+            session.scalars(
+                select(Submission.item_id)
+                .where(Submission.voided_at.is_(None), Submission.item_id > last_id)
+                .distinct()
+                .order_by(Submission.item_id)
+                .limit(_LOAD_BATCH)
             )
         )
-    }
-    zeroed = _zeroed_readonly(session, item, settings, now)
-    decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now, item)
-    return decision is not None
+        if not item_ids:
+            break
+        last_id = item_ids[-1]
+        items = _load_items(session, item_ids)
+        submissions = _load_live_submissions(session, item_ids)
+        for item_id in item_ids:
+            item = items.get(item_id)
+            if not _eligible_item(item):
+                continue
+            if _fingerprint_changes(item, submissions.get(item_id, [])):
+                affected.append(item_id)
+        session.expire_all()
+    return affected
 
 
-def _scan_item(
+def _load_contributors(session: Session, contributor_ids: set[str]) -> dict[str, Contributor]:
+    found: dict[str, Contributor] = {}
+    ids = list(contributor_ids)
+    for chunk in _chunks(ids):
+        for row in session.scalars(select(Contributor).where(Contributor.id.in_(chunk))):
+            found[row.id] = row
+    return found
+
+
+def _zeroed_by_paper(
     session: Session,
-    storage: Storage,
     settings: Settings,
-    item: Item,
+    paper_ids: list[str],
+    now,
+) -> dict[str, set[str]]:
+    zeroed: dict[str, set[str]] = {paper_id: set() for paper_id in paper_ids}
+    if not paper_ids:
+        return zeroed
+    paper_contributors: dict[str, set[str]] = defaultdict(set)
+    for chunk in _chunks(paper_ids):
+        rows = session.execute(
+            select(Item.paper_id, Submission.contributor_id)
+            .join(Submission, Submission.item_id == Item.id)
+            .where(
+                Item.paper_id.in_(chunk),
+                Item.is_hidden_test.is_(False),
+                Submission.voided_at.is_(None),
+            )
+            .distinct()
+        ).all()
+        for paper_id, contributor_id in rows:
+            paper_contributors[paper_id].add(contributor_id)
+    all_ids = {contributor_id for ids in paper_contributors.values() for contributor_id in ids}
+    contributors = _load_contributors(session, all_ids)
+    flags_by_paper: dict[str, list[ClusterFlag]] = defaultdict(list)
+    for chunk in _chunks(paper_ids):
+        for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id.in_(chunk))):
+            flags_by_paper[flag.paper_id].append(flag)
+    for paper_id in paper_ids:
+        people = [
+            Person(contributor_id, account_created_at(contributors[contributor_id]), as_utc(contributors[contributor_id].created_at))
+            for contributor_id in paper_contributors.get(paper_id, set())
+            if contributor_id in contributors
+        ]
+        fresh = new_account_cluster_ids(
+            people,
+            now=now,
+            min_accounts=settings.cluster_min_accounts,
+            new_account_age=timedelta(days=settings.new_account_days),
+        )
+        sticky: set[str] = set()
+        for flag in flags_by_paper.get(paper_id, []):
+            if flag.reason == "new_account_cluster":
+                sticky.update(flag.contributor_ids or [])
+        sticky.update(fresh)
+        zeroed[paper_id] = sticky
+    return zeroed
+
+
+def _simulate_batch(
+    session: Session,
+    settings: Settings,
+    item_ids: list[str],
     counts: _Counts,
     *,
     write: bool,
+    storage: Storage,
 ) -> None:
+    if not item_ids:
+        return
     now = utcnow()
-    pending = 0
-    for submission in _live_submissions(session, item.id):
-        digest = normalized_stored_fingerprint(submission, item)
-        if digest is not None and digest != submission.fingerprint:
-            pending += 1
-    was_confirmed = item.confirmed_at is not None
-    would_confirm = _simulate_confirmed(session, storage, item, settings, now)
-    if pending == 0 and was_confirmed == would_confirm:
-        return
-    if was_confirmed and not would_confirm:
-        counts.items_unconfirmed += 1
-        counts.lost_confirmation_ids.append(item.id)
-    elif would_confirm and not was_confirmed:
-        counts.items_confirmed += 1
-        counts.gained_confirmation_ids.append(item.id)
-    if not write:
-        counts.submissions_rewritten += pending
-        if pending or was_confirmed != would_confirm:
+    items = _load_items(session, item_ids)
+    submissions = _load_live_submissions(session, item_ids)
+    paper_ids = list({item.paper_id for item in items.values() if _eligible_item(item)})
+    zeroed = {} if write else _zeroed_by_paper(session, settings, paper_ids, now)
+    contributor_ids = {
+        row.contributor_id
+        for rows in submissions.values()
+        for row in rows
+    }
+    contributors = _load_contributors(session, contributor_ids)
+    for item_id in item_ids:
+        item = items.get(item_id)
+        if not _eligible_item(item):
+            continue
+        rows = submissions.get(item_id, [])
+        changed = _fingerprint_changes(item, rows)
+        if not changed:
+            continue
+        was_confirmed = item.confirmed_at is not None
+        if write:
+            for submission, digest in changed:
+                submission.fingerprint = digest
+                submission.touched_at = now
+            counts.submissions_rewritten += len(changed)
+            session.flush()
+            recompute_item(session, storage, item, settings, now)
             counts.items_recomputed += 1
-        return
-    rewritten = _rewrite_item_fingerprints(session, item, now)
-    counts.submissions_rewritten += rewritten
-    recompute_item(session, storage, item, settings, now)
-    counts.items_recomputed += 1
+            would_confirm = item.confirmed_at is not None
+        else:
+            decision = _decision_for_submissions(
+                rows,
+                contributors,
+                zeroed.get(item.paper_id, set()),
+                settings,
+                now,
+                item,
+            )
+            would_confirm = decision is not None
+            counts.submissions_rewritten += len(changed)
+            counts.items_recomputed += 1
+        if was_confirmed and not would_confirm:
+            counts.items_unconfirmed += 1
+            counts.lost_confirmation_ids.append(item.id)
+        elif would_confirm and not was_confirmed:
+            counts.items_confirmed += 1
+            counts.gained_confirmation_ids.append(item.id)
 
 
 def preview_fingerprint_normalization(
@@ -192,11 +280,10 @@ def preview_fingerprint_normalization(
 ) -> dict:
     """Report fingerprint rewrites and confirmation changes. Writes nothing."""
     counts = _Counts()
-    for item_id in _item_ids_with_live_submissions(session):
-        item = session.get(Item, item_id)
-        if item is None or item.is_hidden_test:
-            continue
-        _scan_item(session, storage, settings, item, counts, write=False)
+    affected = _affected_item_ids(session)
+    for chunk in _chunks(affected):
+        _simulate_batch(session, settings, chunk, counts, write=False, storage=storage)
+        session.expire_all()
     return _result(counts, dry_run=True)
 
 
@@ -212,7 +299,7 @@ def apply_fingerprint_normalization_batched(
     """Rewrite fingerprints and recompute consensus in committed batches."""
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
-    item_ids = _item_ids_with_live_submissions(session)
+    item_ids = _affected_item_ids(session)
     session.rollback()
     counts = _Counts()
     batches = 0
@@ -222,11 +309,14 @@ def apply_fingerprint_normalization_batched(
             batch_counts = _Counts()
             try:
                 _set_batch_timeouts(session)
-                for item_id in chunk:
-                    item = session.get(Item, item_id)
-                    if item is None or item.is_hidden_test:
-                        continue
-                    _scan_item(session, storage, settings, item, batch_counts, write=True)
+                _simulate_batch(
+                    session,
+                    settings,
+                    chunk,
+                    batch_counts,
+                    write=True,
+                    storage=storage,
+                )
                 session.commit()
                 break
             except OperationalError as exc:

@@ -457,6 +457,14 @@ def create_app(settings: Settings) -> FastAPI:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        from publicpapers.security_headers import apply_security_headers
+
+        response = await call_next(request)
+        apply_security_headers(response.headers)
+        return response
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def _refresh_paper_notices(session, doi: str) -> None:
@@ -532,7 +540,7 @@ def create_app(settings: Settings) -> FastAPI:
     def require_admin(contributor=Depends(require_contributor)):
         from publicpapers.reports import is_admin
 
-        if not is_admin(contributor):
+        if not is_admin(contributor, settings):
             raise ApiError(403, "admin_required", "This account cannot review reports.")
         return contributor
 
@@ -1085,7 +1093,7 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.reports import is_admin
 
         contributor = _session_contributor(request, session)
-        return bool(contributor is not None and is_admin(contributor))
+        return bool(contributor is not None and is_admin(contributor, settings))
 
     def _citation_graph_payload(
         request: Request,

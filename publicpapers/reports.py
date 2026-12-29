@@ -24,7 +24,9 @@ REPORT_KINDS = (
 )
 REPORT_STATUSES = ("open", "resolved", "dismissed")
 REVIEW_STATUSES = ("resolved", "dismissed")
-ADMIN_LOGIN = "bensilone"
+# Numeric GitHub user id for the site operator. Logins can be renamed and
+# reused; the id cannot. PUBLICPAPERS_ADMIN_GITHUB_ID overrides this.
+ADMIN_GITHUB_ID = "81483518"
 MESSAGE_MIN = 10
 MESSAGE_MAX = 2000
 URL_MAX = 2000
@@ -32,9 +34,19 @@ ID_MAX = 36
 REPORTS_PER_DAY = 20
 
 
-def is_admin(contributor: Contributor) -> bool:
-    login = contributor.github_login or ""
-    return login.casefold() == ADMIN_LOGIN
+def admin_github_id(settings=None) -> str:
+    if settings is not None:
+        override = str(getattr(settings, "admin_github_id", "") or "").strip()
+        if override:
+            return override
+    return ADMIN_GITHUB_ID
+
+
+def is_admin(contributor: Contributor, settings=None) -> bool:
+    github_id = (contributor.github_id or "").strip()
+    if not github_id:
+        return False
+    return github_id == admin_github_id(settings)
 
 
 def create_report(

@@ -709,6 +709,13 @@ select { min-width: 11rem; }
   color: var(--muted);
 }
 
+.agent-community {
+  margin: 0.85rem 0 0;
+  max-width: 46rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
 .prompt-row { margin-top: 0.9rem; align-items: stretch; }
 
 .prompt-actions {

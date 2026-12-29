@@ -13,6 +13,30 @@
   <p class="hero-stats">{{ "{:,}".format(stats.papers_indexed) }} studies indexed.</p>
 </section>
 
+{% if finding_of_the_week or featured_findings %}
+<section class="featured-findings" aria-label="Featured findings">
+  <div class="section-head">
+    <h2>Featured findings</h2>
+    <a href="/findings">View all</a>
+  </div>
+  {% if inconsistency_headline and inconsistency_headline.text %}
+  <p class="featured-headline">{{ inconsistency_headline.text }}.</p>
+  {% endif %}
+  {% if finding_of_the_week %}
+  {% set card = finding_of_the_week %}
+  {% set hero = true %}
+  {% include "impact_card.html" %}
+  {% endif %}
+  {% if featured_findings %}
+  <ul class="impact-wall impact-wall-home">
+    {% for card in featured_findings %}
+    <li>{% set hero = false %}{% include "impact_card.html" %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="pair" aria-label="Confirm and discover">
   <article>
     <h2>Confirm</h2>

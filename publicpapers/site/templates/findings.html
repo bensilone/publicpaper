@@ -3,72 +3,101 @@
 {% block body %}
 <section class="page-intro findings-intro">
   <h1>Findings</h1>
-  {% if view == "items" %}
-  <p>Newest confirmed items. A row is shown only after the paper has cleared the same bar as the paper page.</p>
-  {% else %}
-  <p>Confirmed studies, grouped by paper. Open the original paper to read or download it, then inspect the items checked on that study.</p>
-  {% endif %}
+  <p>Confirmed inconsistent items. A card is shown only after the study has cleared the same bar as the study page. Each card compares the reported value with the value recomputed from the paper's own numbers.</p>
 </section>
 <nav class="tabs" aria-label="Findings view">
-  <a href="{{ papers_href }}" {% if view == "papers" %}aria-current="page"{% endif %}>By paper</a>
-  <a href="{{ items_href }}" {% if view == "items" %}aria-current="page"{% endif %}>By item</a>
+  <a href="{{ cards_href }}" {% if view == "cards" %}aria-current="page"{% endif %}>Cards</a>
+  <a href="{{ list_href }}" {% if view == "list" %}aria-current="page"{% endif %}>List</a>
 </nav>
 <form class="search filters findings-filters" action="/findings" method="get">
-  <input type="hidden" name="view" value="{{ view }}">
-  <label for="author">Author
-    <input id="author" name="author" type="search" value="{{ author }}" placeholder="Author name" maxlength="120">
+  {% if view == "list" %}<input type="hidden" name="view" value="list">{% endif %}
+  <label for="q">Search
+    <input id="q" name="q" type="search" value="{{ q }}" placeholder="Title or journal" maxlength="160">
   </label>
-  <label for="category">Category
+  <label for="category">Field or topic
     <select id="category" name="category">
-      <option value="">Any category</option>
+      <option value="">Any field</option>
       {% for value, label in categories %}
       <option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </label>
-  <label for="status">Status
-    <select id="status" name="status">
-      <option value="">Any status</option>
-      <option value="consistent" {% if status == "consistent" %}selected{% endif %}>Consistent</option>
-      <option value="flagged" {% if status == "flagged" %}selected{% endif %}>Flagged for review</option>
-    </select>
+  <label for="journal">Journal
+    <input id="journal" name="journal" type="search" value="{{ journal }}" placeholder="Journal name" maxlength="160">
   </label>
-  <label for="kind">Check
+  <label for="kind">Item type
     <select id="kind" name="kind">
-      <option value="">Any check</option>
+      <option value="">Any type</option>
       {% for value, label in kinds %}
       <option value="{{ value }}" {% if kind == value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
   </label>
+  <label for="year">Year
+    <input id="year" name="year" type="number" value="{{ year }}" placeholder="Year" min="1800" max="2100">
+  </label>
+  <label for="sort">Sort
+    <select id="sort" name="sort">
+      <option value="impact" {% if sort == "impact" %}selected{% endif %}>Impact</option>
+      <option value="date" {% if sort == "date" %}selected{% endif %}>Date</option>
+      <option value="citations" {% if sort == "citations" %}selected{% endif %}>Citations</option>
+      <option value="discrepancy" {% if sort == "discrepancy" %}selected{% endif %}>Discrepancy size</option>
+      <option value="confirmations" {% if sort == "confirmations" %}selected{% endif %}>Confirmations</option>
+    </select>
+  </label>
   <button type="submit">Filter</button>
 </form>
-{% if view == "papers" and papers %}
-<ul class="paper-list">
-  {% for paper in papers %}
-  <li>{% include "finding_paper.html" %}</li>
-  {% endfor %}
-</ul>
+{% if findings %}
+  {% if view == "list" %}
+  <div class="finding-table-wrap">
+    <table class="findings-table">
+      <thead>
+        <tr>
+          <th scope="col"><a href="{{ sort_hrefs.impact }}">Impact</a></th>
+          <th scope="col">Study</th>
+          <th scope="col">Journal</th>
+          <th scope="col">Year</th>
+          <th scope="col">Type</th>
+          <th scope="col">Reported → recomputed</th>
+          <th scope="col"><a href="{{ sort_hrefs.citations }}">Citations</a></th>
+          <th scope="col"><a href="{{ sort_hrefs.discrepancy }}">Discrepancy</a></th>
+          <th scope="col"><a href="{{ sort_hrefs.confirmations }}">Confirmations</a></th>
+          <th scope="col"><a href="{{ sort_hrefs.date }}">Confirmed</a></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for card in findings %}
+        <tr>
+          <td>{{ "%.2f"|format(card.impact_score or 0) }}</td>
+          <td>
+            <a href="{{ card.permalink }}">{{ card.title }}</a>
+            {% if card.scorecard %}<span class="muted"> · {{ card.scorecard }}</span>{% endif %}
+          </td>
+          <td>{{ card.journal or "—" }}</td>
+          <td>{{ card.year or "—" }}</td>
+          <td>{{ card.check_label }}</td>
+          <td>{{ card.before_after }}</td>
+          <td>{{ "{:,}".format(card.cited_by_count or 0) }}</td>
+          <td>{{ "%.2f"|format(card.discrepancy or card.discrepancy_rel or 0) }}</td>
+          <td>{{ card.supporters }}</td>
+          <td><time datetime="{{ card.confirmed_at }}">{{ card.confirmed_on }}</time></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <ul class="impact-wall">
+    {% for card in findings %}
+    <li>{% include "impact_card.html" %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 <nav class="pager" aria-label="Pages">
   {% if prev_href %}
   <a href="{{ prev_href }}">Previous</a>
   {% endif %}
-  <span>Page {{ page }} of {{ page_count }}</span>
-  {% if next_href %}
-  <a href="{{ next_href }}">Next</a>
-  {% endif %}
-</nav>
-{% elif view == "items" and findings %}
-<ul class="paper-list">
-  {% for finding in findings %}
-  <li>{% include "finding_card.html" %}</li>
-  {% endfor %}
-</ul>
-<nav class="pager" aria-label="Pages">
-  {% if prev_href %}
-  <a href="{{ prev_href }}">Previous</a>
-  {% endif %}
-  <span>Page {{ page }} of {{ page_count }}</span>
+  <span>Page {{ page }} of {{ page_count }} · {{ total }} item{% if total != 1 %}s{% endif %}</span>
   {% if next_href %}
   <a href="{{ next_href }}">Next</a>
   {% endif %}

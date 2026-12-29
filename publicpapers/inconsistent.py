@@ -1,0 +1,510 @@
+"""Public surfaces for confirmed inconsistent findings.
+
+Queries stay on indexed columns. Impact scores are stored on the item and
+refreshed with the homepage snapshot, so a page request does not aggregate
+the corpus. Only confirmed flag labels on public, fully confirmed papers
+are eligible.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from urllib.parse import urlencode
+
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import Session
+
+from publicpapers.fields import FIELD_LABELS
+from publicpapers.finding_cards import decorate_card, finding_permalink
+from publicpapers.impact import discrepancy_size, impact_score
+from publicpapers.labels import FLAG_LABELS, finding_tier, label_text
+from publicpapers.models import CorpusPaper, Item, Paper
+from publicpapers.presentation import decorate_finding_display
+from publicpapers.service import (
+    _FINDING_KIND_VALUES,
+    _clean_findings_text,
+    _display_text,
+    _like_escape,
+    _paper_authors,
+    as_utc,
+    check_label,
+    finding_category_clauses,
+    paper_source_links,
+    recomputed_text,
+    sanitize_evidence,
+    utcnow,
+)
+from publicpapers.topics import resolve_topic_name
+
+CARD_PAGE_SIZE = 12
+LIST_PAGE_SIZE = 25
+FEATURED_EXTRA = 4
+SCORE_REFRESH_LIMIT = 5000
+
+SORTS = ("impact", "date", "citations", "discrepancy", "confirmations")
+VIEWS = ("cards", "list")
+
+_FLAG_TUPLE = tuple(sorted(FLAG_LABELS))
+
+
+def _eligible_clauses() -> list:
+    """Same public bar as a paper page, restricted to confirmed flag labels."""
+    return [
+        Paper.public.is_(True),
+        Paper.source != "calibration",
+        Paper.confirmed_at.is_not(None),
+        Paper.doi.is_not(None),
+        Item.is_hidden_test.is_(False),
+        Item.confirmed_at.is_not(None),
+        Item.confirmed_label.in_(_FLAG_TUPLE),
+    ]
+
+
+def _journal_map(session: Session, paper_ids: list[str]) -> dict[str, str]:
+    journals: dict[str, str] = {}
+    if not paper_ids:
+        return journals
+    for paper_id, journal in session.execute(
+        select(CorpusPaper.paper_id, CorpusPaper.journal).where(
+            CorpusPaper.paper_id.in_(paper_ids),
+            CorpusPaper.journal.is_not(None),
+        )
+    ):
+        if paper_id and journal and paper_id not in journals:
+            cleaned = str(journal).strip()
+            if cleaned:
+                journals[paper_id] = cleaned
+    return journals
+
+
+def _scorecard_map(session: Session, paper_ids: list[str]) -> dict[str, dict]:
+    """Consistent vs total confirmed items, for papers on the current page only."""
+    cards: dict[str, dict] = {}
+    if not paper_ids:
+        return cards
+    rows = session.execute(
+        select(
+            Item.paper_id,
+            func.count().label("total"),
+            func.sum(case((Item.confirmed_label.in_(_FLAG_TUPLE), 0), else_=1)).label("consistent"),
+        )
+        .where(
+            Item.paper_id.in_(paper_ids),
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_at.is_not(None),
+        )
+        .group_by(Item.paper_id)
+    ).all()
+    for paper_id, total, consistent in rows:
+        total_n = int(total or 0)
+        consistent_n = int(consistent or 0)
+        cards[paper_id] = {
+            "item_count": total_n,
+            "consistent_count": consistent_n,
+            "scorecard": f"{consistent_n} of {total_n} items consistent" if total_n else "",
+        }
+    return cards
+
+
+def refresh_impact_scores(session: Session, *, now: datetime | None = None, limit: int = SCORE_REFRESH_LIMIT) -> int:
+    """Recompute stored scores for eligible findings. Bounded so a refresh stays cheap."""
+    current = now or utcnow()
+    rows = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses())
+        .order_by(Item.confirmed_at.desc(), Item.id)
+        .limit(limit)
+    ).all()
+    updated = 0
+    for item, paper in rows:
+        evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
+        item.discrepancy_rel = discrepancy_size(evidence, item.confirmed_label)
+        item.impact_score = impact_score(
+            evidence=evidence,
+            label=item.confirmed_label,
+            cited_by_count=paper.cited_by_count,
+            confirmed_at=as_utc(item.confirmed_at) if item.confirmed_at is not None else None,
+            supporters=item.supporter_count,
+            now=current,
+        )
+        updated += 1
+    if updated:
+        session.flush()
+    return updated
+
+
+def ensure_impact_scores(session: Session) -> None:
+    """Fill missing scores without rewriting the whole set on every request."""
+    missing = session.scalar(
+        select(Item.id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses(), Item.impact_score.is_(None))
+        .limit(1)
+    )
+    if missing is None:
+        return
+    refresh_impact_scores(session)
+
+
+def _public_row(item: Item, paper: Paper, journal: str | None) -> dict:
+    evidence = sanitize_evidence(item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else None)
+    check = evidence.get("check")
+    check_name = check if isinstance(check, str) else None
+    confirmed = as_utc(item.confirmed_at)
+    field = paper.field or "other"
+    row = {
+        "item_id": item.id,
+        "doi": paper.doi,
+        "paper_id": paper.id,
+        "title": _display_text(paper.title) or paper.doi,
+        "journal": journal,
+        "year": paper.year,
+        "authors": _paper_authors(paper),
+        "field": field,
+        "field_label": FIELD_LABELS.get(field, field),
+        "topic_field": paper.topic_field,
+        "topic_subfield": paper.topic_subfield,
+        "pmcid": paper.pmcid,
+        "cited_by_count": paper.cited_by_count or 0,
+        "source_links": paper_source_links(paper),
+        "kind": item.kind,
+        "check": check_name or item.kind,
+        "check_label": check_label(check_name, item.kind),
+        "label": item.confirmed_label,
+        "label_text": label_text(item.confirmed_label or ""),
+        "tier": finding_tier(item.confirmed_label or ""),
+        "quote": _display_text(item.confirmed_quote),
+        "evidence": evidence,
+        "recomputed": recomputed_text(evidence),
+        "supporters": item.supporter_count,
+        "impact_score": item.impact_score,
+        "discrepancy_rel": item.discrepancy_rel,
+        "confirmed_at": confirmed.isoformat(),
+        "confirmed_on": confirmed.strftime("%d %b %Y").lstrip("0"),
+        "permalink": finding_permalink(item.id),
+    }
+    decorate_finding_display(row)
+    return decorate_card(row, paper=paper)
+
+
+def _filter_clauses(
+    *,
+    kind: str | None,
+    category: str | None,
+    journal: str | None,
+    year: int | None,
+    q: str | None,
+) -> list:
+    clauses = _eligible_clauses()
+    if kind:
+        clauses.append(Item.confirmed_evidence["check"].as_string() == kind)
+    clauses.extend(finding_category_clauses(category))
+    if year is not None:
+        clauses.append(Paper.year == year)
+    if journal:
+        pattern = f"%{_like_escape(journal)}%"
+        clauses.append(
+            Paper.id.in_(
+                select(CorpusPaper.paper_id).where(
+                    CorpusPaper.paper_id.is_not(None),
+                    CorpusPaper.journal.ilike(pattern, escape="\\"),
+                )
+            )
+        )
+    if q:
+        pattern = f"%{_like_escape(q)}%"
+        journal_ids = select(CorpusPaper.paper_id).where(
+            CorpusPaper.paper_id.is_not(None),
+            CorpusPaper.journal.ilike(pattern, escape="\\"),
+        )
+        clauses.append(or_(Paper.title.ilike(pattern, escape="\\"), Paper.id.in_(journal_ids)))
+    return clauses
+
+
+def _order(sort: str):
+    if sort == "date":
+        return (Item.confirmed_at.desc(), Item.id)
+    if sort == "citations":
+        return (Paper.cited_by_count.desc().nullslast(), Item.impact_score.desc().nullslast(), Item.id)
+    if sort == "discrepancy":
+        return (Item.discrepancy_rel.desc().nullslast(), Item.id)
+    if sort == "confirmations":
+        return (Item.supporter_count.desc(), Item.impact_score.desc().nullslast(), Item.id)
+    return (Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
+
+
+def parse_year(value: str | None) -> int | None:
+    text = " ".join((value or "").split())
+    if not text:
+        return None
+    try:
+        year = int(text)
+    except ValueError:
+        return None
+    if year < 1800 or year > 2100:
+        return None
+    return year
+
+
+def list_inconsistent_findings(
+    session: Session,
+    *,
+    page: int = 1,
+    view: str = "cards",
+    sort: str = "impact",
+    kind: str = "",
+    category: str = "",
+    journal: str = "",
+    year: str = "",
+    q: str = "",
+) -> dict:
+    ensure_impact_scores(session)
+    view = view if view in VIEWS else "cards"
+    sort = sort if sort in SORTS else "impact"
+    kind = kind if kind in _FINDING_KIND_VALUES else ""
+    category = _clean_findings_text(category, 80) or ""
+    if category:
+        try:
+            category = resolve_topic_name(category) or category
+        except ValueError:
+            pass
+    journal = _clean_findings_text(journal, 160) or ""
+    q = _clean_findings_text(q, 160) or ""
+    year_n = parse_year(year)
+    if page < 1:
+        page = 1
+    limit = LIST_PAGE_SIZE if view == "list" else CARD_PAGE_SIZE
+    clauses = _filter_clauses(
+        kind=kind or None,
+        category=category or None,
+        journal=journal or None,
+        year=year_n,
+        q=q or None,
+    )
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*clauses)
+        )
+        or 0
+    )
+    rows = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*clauses)
+        .order_by(*_order(sort))
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    paper_ids = list({paper.id for _item, paper in rows})
+    journals = _journal_map(session, paper_ids)
+    scorecards = _scorecard_map(session, paper_ids)
+    findings = []
+    for item, paper in rows:
+        card = _public_row(item, paper, journals.get(paper.id))
+        card.update(scorecards.get(paper.id) or {})
+        findings.append(card)
+    page_count = max(1, (total + limit - 1) // limit) if total else 1
+    if page > page_count:
+        page = page_count
+    return {
+        "view": view,
+        "sort": sort,
+        "kind": kind,
+        "category": category,
+        "journal": journal,
+        "year": str(year_n) if year_n else "",
+        "q": q,
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "page_count": page_count,
+        "findings": findings,
+        "filtered": bool(kind or category or journal or year_n or q),
+    }
+
+
+def findings_href(
+    *,
+    view: str = "cards",
+    sort: str = "impact",
+    kind: str = "",
+    category: str = "",
+    journal: str = "",
+    year: str = "",
+    q: str = "",
+    page: int | None = None,
+) -> str:
+    params: list[tuple[str, str]] = []
+    if view and view != "cards":
+        params.append(("view", view))
+    if sort and sort != "impact":
+        params.append(("sort", sort))
+    if kind:
+        params.append(("kind", kind))
+    if category:
+        params.append(("category", category))
+    if journal:
+        params.append(("journal", journal))
+    if year:
+        params.append(("year", year))
+    if q:
+        params.append(("q", q))
+    if page is not None and page > 1:
+        params.append(("page", str(page)))
+    if not params:
+        return "/findings"
+    return "/findings?" + urlencode(params)
+
+
+def featured_findings(session: Session, *, extra: int = FEATURED_EXTRA) -> dict:
+    """Finding of the week plus the next highest-impact cards."""
+    ensure_impact_scores(session)
+    now = utcnow()
+    week_ago = now - timedelta(days=7)
+    week_row = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses(), Item.confirmed_at >= week_ago)
+        .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
+        .limit(1)
+    ).first()
+    if week_row is None:
+        week_row = session.execute(
+            select(Item, Paper)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*_eligible_clauses())
+            .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
+            .limit(1)
+        ).first()
+    featured_id = week_row[0].id if week_row is not None else None
+    extra_rows = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses(), *((Item.id != featured_id,) if featured_id else ()))
+        .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
+        .limit(extra)
+    ).all()
+    paper_ids = []
+    if week_row is not None:
+        paper_ids.append(week_row[1].id)
+    paper_ids.extend(paper.id for _item, paper in extra_rows)
+    journals = _journal_map(session, list(set(paper_ids)))
+    scorecards = _scorecard_map(session, list(set(paper_ids)))
+    week_card = None
+    if week_row is not None:
+        item, paper = week_row
+        week_card = _public_row(item, paper, journals.get(paper.id))
+        week_card.update(scorecards.get(paper.id) or {})
+    extras = []
+    for item, paper in extra_rows:
+        card = _public_row(item, paper, journals.get(paper.id))
+        card.update(scorecards.get(paper.id) or {})
+        extras.append(card)
+    headline = inconsistency_headline(session)
+    return {
+        "finding_of_the_week": week_card,
+        "featured_findings": extras,
+        "inconsistency_headline": headline,
+    }
+
+
+def inconsistency_headline(session: Session) -> dict:
+    """N inconsistencies confirmed in papers cited M times combined.
+
+    Distinct papers, so a paper with several items is not counted twice in M.
+    """
+    count = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(*_eligible_clauses())
+        )
+        or 0
+    )
+    cited = int(
+        session.scalar(
+            select(func.coalesce(func.sum(Paper.cited_by_count), 0)).where(
+                Paper.id.in_(
+                    select(Item.paper_id)
+                    .join(Paper, Paper.id == Item.paper_id)
+                    .where(*_eligible_clauses())
+                    .distinct()
+                )
+            )
+        )
+        or 0
+    )
+    text = ""
+    if count:
+        noun = "inconsistency" if count == 1 else "inconsistencies"
+        text = (
+            f"{count:,} {noun} confirmed in papers cited {cited:,} times combined"
+        )
+    return {"count": count, "citations": cited, "text": text}
+
+
+def load_finding(session: Session, item_id: str) -> dict | None:
+    """One confirmed inconsistent finding, or None when it is not public."""
+    cleaned = (item_id or "").strip()
+    if not cleaned or len(cleaned) > 36:
+        return None
+    row = session.execute(
+        select(Item, Paper)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses(), Item.id == cleaned)
+    ).first()
+    if row is None:
+        return None
+    item, paper = row
+    if item.impact_score is None:
+        evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
+        item.discrepancy_rel = discrepancy_size(evidence, item.confirmed_label)
+        item.impact_score = impact_score(
+            evidence=evidence,
+            label=item.confirmed_label,
+            cited_by_count=paper.cited_by_count,
+            confirmed_at=as_utc(item.confirmed_at) if item.confirmed_at is not None else None,
+            supporters=item.supporter_count,
+        )
+        session.flush()
+    journals = _journal_map(session, [paper.id])
+    card = _public_row(item, paper, journals.get(paper.id))
+    card.update(_scorecard_map(session, [paper.id]).get(paper.id) or {})
+    return card
+
+
+def year_choices(session: Session) -> list[int]:
+    rows = session.scalars(
+        select(Paper.year)
+        .join(Item, Item.paper_id == Paper.id)
+        .where(*_eligible_clauses(), Paper.year.is_not(None))
+        .distinct()
+        .order_by(Paper.year.desc())
+        .limit(40)
+    ).all()
+    return [int(year) for year in rows if year]
+
+
+def journal_choices(session: Session) -> list[str]:
+    rows = session.scalars(
+        select(CorpusPaper.journal)
+        .join(Paper, Paper.id == CorpusPaper.paper_id)
+        .join(Item, Item.paper_id == Paper.id)
+        .where(*_eligible_clauses(), CorpusPaper.journal.is_not(None))
+        .distinct()
+        .order_by(CorpusPaper.journal)
+        .limit(80)
+    ).all()
+    names = []
+    seen = set()
+    for journal in rows:
+        cleaned = str(journal or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            names.append(cleaned)
+    return names

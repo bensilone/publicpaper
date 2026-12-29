@@ -690,7 +690,7 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 label { display: block; font-size: 0.92rem; color: var(--muted); }
 
-input[type="text"], input[type="search"], select {
+input[type="text"], input[type="search"], input[type="number"], select {
   font: inherit;
   margin-top: 0.25rem;
   padding: 0.55rem 0.7rem;
@@ -759,12 +759,22 @@ select { min-width: 11rem; }
 
 .findings-filters { margin-top: 0.4rem; }
 
-.findings-filters input[type="search"] {
-  flex: 1 1 12rem;
+.findings-filters label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+.findings-filters input[type="search"],
+.findings-filters input[type="number"],
+.findings-filters select {
+  flex: none;
   min-width: min(12rem, 100%);
   font-size: 1rem;
   min-height: 2.6rem;
+  height: 2.6rem;
 }
+.findings-filters input[type="number"] { min-width: 6.5rem; width: 7.5rem; }
 
 .paper-list { display: grid; gap: 0.8rem; min-width: 0; }
 
@@ -1811,6 +1821,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .finding-card .paper-meta,
   .finding-feed-meta,
   .finding-feed-summary { flex-wrap: wrap; max-width: 100%; }
+  .findings-table { display: block; overflow-x: auto; }
   .finding-summary,
   .finding-group h2,
   .finding-group h3,
@@ -1821,6 +1832,116 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
     align-items: flex-start;
     gap: 0.35rem;
   }
+}
+
+.featured-findings { margin: 1.6rem 0 2rem; }
+.featured-headline {
+  margin: 0 0 1rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.impact-card .paper-meta,
+.impact-card .impact-stats,
+.impact-card .study-links {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.impact-card { overflow-wrap: anywhere; }
+.impact-wall {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0 0;
+}
+.impact-wall-home { margin-top: 0.9rem; }
+.impact-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem 1.05rem;
+  min-width: 0;
+}
+.impact-card-hero {
+  border-color: var(--hue-amber);
+  padding: 1.25rem 1.3rem 1.2rem;
+}
+.impact-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.7rem;
+}
+.impact-before-after {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.7rem;
+  align-items: baseline;
+  margin: 0 0 0.55rem;
+  font-size: 1.12rem;
+  line-height: 1.35;
+}
+.impact-card-hero .impact-before-after { font-size: 1.35rem; }
+.impact-reported { color: var(--muted); }
+.impact-reported s { text-decoration-thickness: 2px; }
+.impact-arrow { color: var(--muted); }
+.impact-recomputed { color: var(--ink); font-weight: 650; }
+.impact-explain { margin: 0 0 0.7rem; color: var(--ink); }
+.impact-title { margin: 0.7rem 0 0.25rem; font-size: 1.05rem; }
+.impact-title a { color: var(--ink); text-decoration: none; }
+.impact-title a:hover { color: var(--accent); }
+.impact-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  margin: 0.35rem 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.finding-visual { width: 100%; max-width: 22rem; height: auto; display: block; margin: 0.4rem 0; }
+.finding-visual-axis { stroke: var(--line); stroke-width: 2; }
+.finding-visual-threshold { stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 3 3; }
+.finding-visual-reported { fill: var(--hue-amber); }
+.finding-visual-recomputed { fill: var(--hue-green); }
+.finding-visual-interval { stroke: var(--hue-blue); stroke-width: 4; }
+.finding-visual-bar-reported { fill: var(--hue-amber); }
+.finding-visual-bar-recomputed { fill: var(--hue-green); }
+.finding-visual-label { fill: var(--muted); font-size: 10px; }
+.finding-visual-legend { display: flex; gap: 0.8rem; margin: 0.15rem 0 0.4rem; font-size: 0.85rem; color: var(--muted); }
+.finding-visual-key::before {
+  content: "";
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 999px;
+  margin-right: 0.3rem;
+  vertical-align: -0.05rem;
+}
+.finding-visual-key-reported::before { background: var(--hue-amber); }
+.finding-visual-key-recomputed::before { background: var(--hue-green); }
+.findings-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.findings-table th, .findings-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.55rem 0.45rem;
+  text-align: left;
+  vertical-align: top;
+}
+.findings-table th a { color: var(--ink); }
+.finding-detail .impact-card { margin: 0.8rem 0 1.2rem; }
+.finding-math { margin: 1.2rem 0; }
+.finding-math ol { padding-left: 1.2rem; }
+.finding-math li { margin: 0.4rem 0; }
+.share-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 1rem; }
+.report-form { display: grid; gap: 0.8rem; max-width: 36rem; }
+.report-form textarea {
+  width: 100%;
+  font: inherit;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .prose { max-width: 42rem; }
@@ -1874,6 +1995,12 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 .layer2-progress { margin: 0.4rem 0 0; }
 .layer2-fold { margin-top: 0.55rem; }
 .research-leads { margin: 0 0 1.8rem; }
+
+@media (max-width: 800px) {
+  .impact-wall { grid-template-columns: 1fr; }
+  .impact-card-hero .impact-before-after { font-size: 1.15rem; }
+  .findings-filters input[type="number"] { width: 100%; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

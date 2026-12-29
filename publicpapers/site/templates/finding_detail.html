@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ card.title }} · Finding · Public Paper{% endblock %}
+{% block meta_description %}{{ card.before_after }}{% endblock %}
+{% block og_title %}{{ card.before_after }}{% endblock %}
+{% block og_description %}{{ card.explanation }} {{ card.title }}{% if card.journal %} · {{ card.journal }}{% endif %}{% if card.year %} · {{ card.year }}{% endif %}{% endblock %}
+{% block og_image %}{{ canonical_origin }}{{ card.share_image }}{% endblock %}
+{% block og_image_alt %}{{ card.before_after }}{% endblock %}
+{% block twitter_title %}{{ card.before_after }}{% endblock %}
+{% block twitter_description %}{{ card.explanation }} {{ card.title }}{% if card.journal %} · {{ card.journal }}{% endif %}{% endblock %}
+{% block twitter_image %}{{ canonical_origin }}{{ card.share_image }}{% endblock %}
+{% block twitter_image_alt %}{{ card.before_after }}{% endblock %}
+{% block body %}
+<article class="record finding-detail">
+  {% if missing %}
+  <h1>Finding</h1>
+  <p>This finding is not public.</p>
+  <p><a href="/findings">Back to findings</a></p>
+  {% else %}
+  <p class="eyebrow">Confirmed finding</p>
+  {% set hero = false %}
+  {% include "impact_card.html" %}
+  <section class="finding-math" aria-label="Recomputation">
+    <h2>How this was recomputed</h2>
+    <ol>
+      {% for step in card.math_steps %}
+      <li>{{ step }}</li>
+      {% endfor %}
+    </ol>
+    {% if card.quote %}
+    <blockquote>{{ card.quote }}</blockquote>
+    {% endif %}
+  </section>
+  <p class="study-links">
+    {% if card.source_href %}
+    <a href="{{ card.source_href }}" rel="noopener noreferrer">Open the source</a>
+    {% endif %}
+    <a href="/lookup?doi={{ card.doi | urlencode }}">Study page</a>
+    <a href="/reports?item_id={{ card.item_id }}&amp;paper_id={{ card.paper_id }}">Report an issue with this finding</a>
+  </p>
+  <div class="share-row">
+    <a class="button" href="{{ share_href }}" rel="noopener noreferrer">Share on X</a>
+    <button type="button" id="copy-finding" data-copy-url="{{ canonical_origin }}{{ card.permalink }}">Copy link</button>
+    <p id="copy-finding-status" class="copied" role="status" aria-live="polite" hidden>Copied</p>
+  </div>
+  {% endif %}
+</article>
+{% endblock %}

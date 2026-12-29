@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -184,6 +185,10 @@ class Item(Base):
     needs_text_repair: Mapped[bool] = mapped_column(Boolean, default=False)
     # The other item or paper id, after a duplicate suggestion is applied.
     duplicate_of: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # Presentation ranking for a confirmed inconsistent item. Null until scored.
+    # Recency is baked in at refresh so public pages can sort on this column.
+    impact_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    discrepancy_rel: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class CodeLink(Base):

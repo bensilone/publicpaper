@@ -211,6 +211,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_site_report(engine)
     _ensure_paper_notices(engine)
     _add_column(engine, "papers", "notices_checked_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "items", "impact_score", "DOUBLE PRECISION", "FLOAT")
+    _add_column(engine, "items", "discrepancy_rel", "DOUBLE PRECISION", "FLOAT")
     # Nullable columns on submissions. No default, so the ALTER does not rewrite
     # the table, and this path does not read corpus_papers.
     _add_nullable_json(engine, "submissions", "benign_explanations_checked")
@@ -229,6 +231,17 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_items_kind_paper ON items (kind, paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_items_retired_kind ON items (retired_at, kind)",
     "CREATE INDEX IF NOT EXISTS ix_items_confirmed_at ON items (confirmed_at)",
+    # Public inconsistent-finding pages sort on the stored impact score.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_impact_score
+    ON items (impact_score DESC)
+    WHERE confirmed_at IS NOT NULL AND impact_score IS NOT NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_flag_confirmed
+    ON items (confirmed_label, confirmed_at)
+    WHERE confirmed_at IS NOT NULL
+    """,
     # Assignment probes sample_key inside one kind and stops at the first row.
     "CREATE INDEX IF NOT EXISTS ix_items_kind_sample ON items (kind, sample_key)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",

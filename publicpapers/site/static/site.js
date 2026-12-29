@@ -246,5 +246,15 @@
       });
     }
   }
+  var copyFinding = document.getElementById("copy-finding");
+  var copyFindingStatus = document.getElementById("copy-finding-status");
+  if (copyFinding) {
+    copyFinding.addEventListener("click", function () {
+      var url = copyFinding.getAttribute("data-copy-url") || window.location.href;
+      copyText(url).then(function () {
+        markCopied(copyFindingStatus, copyFinding);
+      });
+    });
+  }
 })();
 

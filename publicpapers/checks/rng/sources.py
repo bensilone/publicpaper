@@ -32,19 +32,26 @@ _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
 def fetch_public_url(url: str) -> bytes:
-    """Download one public https document. Redirects are checked again."""
+    """Download one public https document. Redirects are checked again.
+
+    Each hop resolves DNS once, rejects any non-public address, and connects
+    to that pinned IP. Host and SNI stay on the original hostname so a later
+    rebinding lookup cannot move the connection.
+    """
     current = url.strip()
     deadline = time.monotonic() + _FETCH_DEADLINE
     with httpx.Client(timeout=_remaining(deadline), follow_redirects=False) as client:
         for _ in range(4):
-            _require_public(current, deadline)
+            pinned_ip = _require_public(current, deadline)
             remaining = _remaining(deadline)
+            connect_url, host_header, sni_hostname = _pinned_request(current, pinned_ip)
             try:
                 with client.stream(
                     "GET",
-                    current,
-                    headers={"User-Agent": "PublicPaper/0.1"},
+                    connect_url,
+                    headers={"User-Agent": "PublicPaper/0.1", "Host": host_header},
                     timeout=remaining,
+                    extensions={"sni_hostname": sni_hostname},
                 ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location") or ""
@@ -99,7 +106,8 @@ def _read_capped(response: httpx.Response, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
-def _require_public(url: str, deadline: float | None = None) -> None:
+def _require_public(url: str, deadline: float | None = None) -> str:
+    """Resolve ``url`` once and return one public IP. Every answer must be public."""
     parsed = httpx.URL(url)
     if parsed.scheme != "https" or not parsed.host or parsed.userinfo:
         raise ExtractionError(
@@ -119,10 +127,33 @@ def _require_public(url: str, deadline: float | None = None) -> None:
             "source_unavailable",
             "The public file host did not resolve. The lease is still open.",
         ) from exc
+    pinned = ""
+    if not infos:
+        raise ExtractionError(
+            "source_unavailable",
+            "The public file host did not resolve. The lease is still open.",
+        )
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
         if not address.is_global:
             raise ExtractionError("bad_file_url", "file_url must be a public https URL.")
+        if not pinned:
+            pinned = str(address)
+    return pinned
+
+
+def _pinned_request(url: str, pinned_ip: str) -> tuple[str, str, str]:
+    """URL that connects to ``pinned_ip``, plus Host and SNI for the original name."""
+    parsed = httpx.URL(url)
+    host = parsed.host or ""
+    port = parsed.port
+    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    connect = parsed.copy_with(host=ip_host)
+    if port and port != 443:
+        host_header = f"{host}:{port}"
+    else:
+        host_header = host
+    return str(connect), host_header, host
 
 
 def _resolve(host: str, port: int, timeout: float):

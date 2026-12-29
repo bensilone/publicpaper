@@ -34,7 +34,7 @@ class Contributor(Base):
     __tablename__ = "contributors"
     __table_args__ = (
         CheckConstraint(
-            "github_id IS NOT NULL OR x_id IS NOT NULL",
+            "github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL",
             name="ck_contributor_identity",
         ),
     )
@@ -59,6 +59,9 @@ class Contributor(Base):
     payout_account: Mapped[str | None] = mapped_column(String(255), nullable=True)
     test_correct: Mapped[int] = mapped_column(Integer, default=0)
     test_total: Mapped[int] = mapped_column(Integer, default=0)
+    # Set when this row was absorbed into another contributor. The row stays so
+    # append-only ledger entries can keep their original contributor_id.
+    merged_into_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
 class ApiToken(Base):

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Merge accounts · Public Paper{% endblock %}
+{% block body %}
+<article class="record">
+  <p class="eyebrow">Account</p>
+  {% if error %}
+  <h1>Could not merge</h1>
+  <p class="notice">{{ error }}</p>
+  <p><a href="/me">Back to account</a></p>
+  {% elif empty %}
+  <h1>Transfer unused identity</h1>
+  <p>You proved control of a {{ provider }} account that already belongs to a separate Public Paper contributor. That other account has no submissions, leases, reviews, ledger entries, votes, suggestions, leads, reports, payout details, or cluster flags.</p>
+  <p>Confirming attaches that {{ provider }} identity to this signed-in account and removes the unused duplicate. API keys on the unused account are revoked. This account keeps its submissions, hidden-test history, and keys.</p>
+  <dl class="account-facts">
+    <div>
+      <dt>This account</dt>
+      <dd>{{ target.login }} · {{ target.id }}</dd>
+    </div>
+    <div>
+      <dt>Unused account</dt>
+      <dd>{{ source.login }} · {{ source.id }}</dd>
+    </div>
+  </dl>
+  <form method="post" action="/auth/merge/confirm" class="inline-form">
+    <input type="hidden" name="nonce" value="{{ nonce }}">
+    <button type="submit">Transfer identity to this account</button>
+  </form>
+  <form method="post" action="/auth/merge/cancel" class="inline-form">
+    <input type="hidden" name="nonce" value="{{ nonce }}">
+    <button type="submit" class="ghost">Cancel</button>
+  </form>
+  {% else %}
+  <h1>Merge duplicate accounts</h1>
+  <p>You proved control of both accounts. Merging moves the other account's work into this signed-in account. The contribution ledger stays append-only: earlier rows are kept, and new credit rows are added when this account does not already have that credit.</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th></th>
+          <th>This account</th>
+          <th>Other account</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Login</td><td>{{ target.login }}</td><td>{{ source.login }}</td></tr>
+        <tr><td>Contributor id</td><td>{{ target.id }}</td><td>{{ source.id }}</td></tr>
+        <tr><td>Submissions</td><td>{{ target.submissions }}</td><td>{{ source.submissions }}</td></tr>
+        <tr><td>Leases</td><td>{{ target.leases }}</td><td>{{ source.leases }}</td></tr>
+        <tr><td>Paper reviews</td><td>{{ target.paper_reviews }}</td><td>{{ source.paper_reviews }}</td></tr>
+        <tr><td>Ledger entries</td><td>{{ target.contributions }}</td><td>{{ source.contributions }}</td></tr>
+        <tr><td>Metadata votes</td><td>{{ target.metadata_votes }}</td><td>{{ source.metadata_votes }}</td></tr>
+        <tr><td>Suggestions</td><td>{{ target.metadata_suggestions }}</td><td>{{ source.metadata_suggestions }}</td></tr>
+        <tr><td>Leads</td><td>{{ target.leads }}</td><td>{{ source.leads }}</td></tr>
+        <tr><td>Reports</td><td>{{ target.site_reports }}</td><td>{{ source.site_reports }}</td></tr>
+        <tr><td>API keys</td><td>{{ target.api_tokens }}</td><td>{{ source.api_tokens }}</td></tr>
+        <tr><td>Hidden tests</td><td>{{ target.test_correct }}/{{ target.test_total }}</td><td>{{ source.test_correct }}/{{ source.test_total }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  {% if plan.voided_submissions %}
+  <p>Both accounts have a live submission on {{ plan.voided_submissions | length }} item{% if plan.voided_submissions | length != 1 %}s{% endif %}. The earlier submission stays. The later one is voided.</p>
+  {% endif %}
+  <form method="post" action="/auth/merge/confirm" class="inline-form">
+    <input type="hidden" name="nonce" value="{{ nonce }}">
+    <button type="submit">Merge into this account</button>
+  </form>
+  <form method="post" action="/auth/merge/cancel" class="inline-form">
+    <input type="hidden" name="nonce" value="{{ nonce }}">
+    <button type="submit" class="ghost">Cancel</button>
+  </form>
+  {% endif %}
+</article>
+{% endblock %}

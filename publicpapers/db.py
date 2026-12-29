@@ -217,6 +217,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_corpus_field_counts(engine)
     _ensure_paper_reviews(engine)
     _upgrade_contributor_identities(engine)
+    _ensure_contributor_merge_column(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -1325,6 +1326,124 @@ def _ensure_contributor_identity_check(engine) -> None:
     )
 
 
+def _ensure_contributor_merge_column(engine) -> None:
+    """Allow a merged tombstone row so ledger contributor_id values stay valid."""
+    if "contributors" not in set(inspect(engine).get_table_names()):
+        return
+    _add_column(engine, "contributors", "merged_into_id", "VARCHAR(36)", "VARCHAR(36)")
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            conn.execute(text("ALTER TABLE contributors DROP CONSTRAINT IF EXISTS ck_contributor_identity"))
+            conn.execute(
+                text(
+                    "ALTER TABLE contributors ADD CONSTRAINT ck_contributor_identity "
+                    "CHECK (github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL)"
+                )
+            )
+        _run_ddl(
+            engine,
+            "CREATE INDEX IF NOT EXISTS ix_contributors_merged_into_id ON contributors (merged_into_id)",
+        )
+        return
+    with engine.connect() as conn:
+        defined = conn.execute(
+            text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contributors'")
+        ).scalar()
+    if defined and "merged_into_id" in defined and "merged_into_id IS NOT NULL" in defined:
+        return
+    _sqlite_rebuild_contributor_merge_check(engine)
+
+
+def _sqlite_rebuild_contributor_merge_check(engine) -> None:
+    with engine.connect() as conn:
+        info = conn.execute(text("PRAGMA table_info(contributors)")).all()
+    if not info:
+        return
+    columns = [row[1] for row in info]
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        conn.execute(text("ALTER TABLE contributors RENAME TO contributors_old_merge"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE contributors (
+                    id VARCHAR(36) NOT NULL,
+                    github_id VARCHAR(64),
+                    github_login VARCHAR(64),
+                    github_created_at DATETIME,
+                    x_id VARCHAR(64),
+                    x_username VARCHAR(64),
+                    x_created_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    fields JSON NOT NULL,
+                    kinds JSON NOT NULL,
+                    recency VARCHAR(16) NOT NULL,
+                    payout_account VARCHAR(255),
+                    test_correct INTEGER NOT NULL,
+                    test_total INTEGER NOT NULL,
+                    merged_into_id VARCHAR(36),
+                    PRIMARY KEY (id),
+                    CONSTRAINT ck_contributor_identity CHECK (
+                        github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL
+                    ),
+                    UNIQUE (github_id),
+                    UNIQUE (x_id)
+                )
+                """
+            )
+        )
+        select_cols = []
+        dest_cols = [
+            "id",
+            "github_id",
+            "github_login",
+            "github_created_at",
+            "x_id",
+            "x_username",
+            "x_created_at",
+            "created_at",
+            "fields",
+            "kinds",
+            "recency",
+            "payout_account",
+            "test_correct",
+            "test_total",
+            "merged_into_id",
+        ]
+        for name in dest_cols:
+            if name in columns:
+                select_cols.append(f'"{name}"')
+            elif name in {"x_id", "x_username", "x_created_at", "payout_account", "merged_into_id"}:
+                select_cols.append("NULL")
+            elif name == "kinds":
+                select_cols.append("'[]'")
+            elif name in {"test_correct", "test_total"}:
+                select_cols.append("0")
+            elif name == "fields":
+                select_cols.append("'[]'")
+            elif name == "recency":
+                select_cols.append("'any'")
+            else:
+                select_cols.append("NULL")
+        conn.execute(
+            text(
+                "INSERT INTO contributors ("
+                + ", ".join(dest_cols)
+                + ") SELECT "
+                + ", ".join(select_cols)
+                + " FROM contributors_old_merge"
+            )
+        )
+        conn.execute(text("DROP TABLE contributors_old_merge"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_github_id ON contributors (github_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_github_login ON contributors (github_login)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_x_id ON contributors (x_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_x_username ON contributors (x_username)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_merged_into_id ON contributors (merged_into_id)"))
+        conn.execute(text("PRAGMA foreign_keys=ON"))
+
+
 def _sqlite_relax_contributor_identities(engine) -> None:
     with engine.connect() as conn:
         info = conn.execute(text("PRAGMA table_info(contributors)")).all()
@@ -1360,9 +1479,10 @@ def _sqlite_relax_contributor_identities(engine) -> None:
                     payout_account VARCHAR(255),
                     test_correct INTEGER NOT NULL,
                     test_total INTEGER NOT NULL,
+                    merged_into_id VARCHAR(36),
                     PRIMARY KEY (id),
                     CONSTRAINT ck_contributor_identity CHECK (
-                        github_id IS NOT NULL OR x_id IS NOT NULL
+                        github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL
                     ),
                     UNIQUE (github_id),
                     UNIQUE (x_id)
@@ -1386,10 +1506,11 @@ def _sqlite_relax_contributor_identities(engine) -> None:
             "payout_account",
             "test_correct",
             "test_total",
+            "merged_into_id",
         ):
             if name in columns:
                 select_cols.append(f'"{name}"')
-            elif name in {"x_id", "x_username", "x_created_at", "payout_account"}:
+            elif name in {"x_id", "x_username", "x_created_at", "payout_account", "merged_into_id"}:
                 select_cols.append("NULL")
             elif name == "kinds":
                 select_cols.append("'[]'")
@@ -1406,7 +1527,7 @@ def _sqlite_relax_contributor_identities(engine) -> None:
                 "INSERT INTO contributors ("
                 "id, github_id, github_login, github_created_at, x_id, x_username, "
                 "x_created_at, created_at, fields, kinds, recency, payout_account, "
-                "test_correct, test_total) SELECT "
+                "test_correct, test_total, merged_into_id) SELECT "
                 + ", ".join(select_cols)
                 + " FROM contributors_old_identity"
             )

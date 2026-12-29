@@ -64,6 +64,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.citations import main as citations_main
 
         raise SystemExit(citations_main(args[1:]))
+    if command == "contributors":
+        from publicpapers.jobs.contributors import main as contributors_main
+
+        raise SystemExit(contributors_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

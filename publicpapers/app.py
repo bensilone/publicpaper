@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Request
@@ -92,6 +92,14 @@ from publicpapers.service import (
     flush_deferred_storage,
     set_preferences,
     upsert_github_contributor,
+)
+from publicpapers.merge import (
+    contributor_activity,
+    contributor_is_empty,
+    find_identity_owner,
+    merge_contributors,
+    merge_preview,
+    transfer_empty_identity,
 )
 from publicpapers.storage import build_storage
 from publicpapers.topics import resolve_topic_name
@@ -1369,10 +1377,16 @@ def create_app(settings: Settings) -> FastAPI:
         except httpx.HTTPError as exc:
             raise ApiError(502, "github_unreachable") from exc
         linking = request.cookies.get("oauth_link") == "github"
-        current = _session_contributor(request, session) if linking else None
-        if linking:
-            if current is None:
-                raise ApiError(401, "token_missing", "Sign in before linking a GitHub account.")
+        current = _session_contributor(request, session)
+        if linking and current is None:
+            raise ApiError(401, "token_missing", "Sign in before linking a GitHub account.")
+        treat_as_link = current is not None and (linking or not current.github_id)
+        if treat_as_link:
+            merge_page = _maybe_merge_page(request, session, current, "github", profile)
+            if merge_page is not None:
+                merge_page.delete_cookie("oauth_state")
+                merge_page.delete_cookie("oauth_link")
+                return merge_page
             contributor = link_github_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
@@ -1387,7 +1401,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "token": raw,
                 "dev_auth": settings.dev_auth,
                 "tokens": list_api_tokens(session, contributor, raw) if raw else [],
-                "linked": linking,
+                "linked": treat_as_link,
                 "provider": "GitHub",
             },
         )
@@ -1462,10 +1476,17 @@ def create_app(settings: Settings) -> FastAPI:
         )
         profile = fetch_x_profile(app.state.http, access)
         linking = request.cookies.get("oauth_link") == "x"
-        current = _session_contributor(request, session) if linking else None
-        if linking:
-            if current is None:
-                raise ApiError(401, "token_missing", "Sign in before linking an X account.")
+        current = _session_contributor(request, session)
+        if linking and current is None:
+            raise ApiError(401, "token_missing", "Sign in before linking an X account.")
+        treat_as_link = current is not None and (linking or not current.x_id)
+        if treat_as_link:
+            merge_page = _maybe_merge_page(request, session, current, "x", profile)
+            if merge_page is not None:
+                merge_page.delete_cookie("x_oauth_state")
+                merge_page.delete_cookie("x_oauth_verifier")
+                merge_page.delete_cookie("oauth_link")
+                return merge_page
             contributor = link_x_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
@@ -1480,7 +1501,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "token": raw,
                 "dev_auth": settings.dev_auth,
                 "tokens": list_api_tokens(session, contributor, raw) if raw else [],
-                "linked": linking,
+                "linked": treat_as_link,
                 "provider": "X",
             },
         )
@@ -1509,6 +1530,115 @@ def create_app(settings: Settings) -> FastAPI:
             return RedirectResponse("/auth", status_code=302)
         unlink_identity(session, contributor, provider)
         return RedirectResponse("/me", status_code=303)
+
+    def _maybe_merge_page(request: Request, session: Session, current, provider: str, profile: dict):
+        owner = find_identity_owner(session, provider, profile)
+        if owner is None or owner.id == current.id or owner.merged_into_id:
+            return None
+        empty = contributor_is_empty(session, owner)
+        nonce = secrets.token_urlsafe(24)
+        pending = "|".join(
+            [
+                owner.id,
+                current.id,
+                "empty" if empty else "full",
+                nonce,
+                provider,
+            ]
+        )
+        plan = merge_preview(session, owner.id, current.id)
+        response = templates.TemplateResponse(
+            request,
+            "merge.html",
+            {
+                "empty": empty,
+                "provider": "GitHub" if provider == "github" else "X",
+                "source": contributor_activity(session, owner),
+                "target": contributor_activity(session, current),
+                "plan": plan,
+                "nonce": nonce,
+                "error": None,
+            },
+        )
+        _set_oauth_cookie(response, "merge_pending", pending, settings.public_base_url)
+        return response
+
+    def _pending_merge(request: Request) -> tuple[str, str, str, str, str] | None:
+        raw = request.cookies.get("merge_pending") or ""
+        parts = raw.split("|")
+        if len(parts) != 5:
+            return None
+        return parts[0], parts[1], parts[2], parts[3], parts[4]
+
+    async def _form_nonce(request: Request) -> str:
+        raw = (await request.body()).decode("utf-8", "replace")
+        values = parse_qs(raw, keep_blank_values=True)
+        return str((values.get("nonce") or [""])[0])
+
+    def _merge_error(request: Request, message: str, status: int = 409):
+        return templates.TemplateResponse(
+            request,
+            "merge.html",
+            {
+                "empty": False,
+                "provider": "",
+                "source": {"login": "", "id": "", "submissions": 0, "leases": 0, "paper_reviews": 0, "contributions": 0, "metadata_votes": 0, "metadata_suggestions": 0, "leads": 0, "site_reports": 0, "api_tokens": 0, "test_correct": 0, "test_total": 0},
+                "target": {"login": "", "id": "", "submissions": 0, "leases": 0, "paper_reviews": 0, "contributions": 0, "metadata_votes": 0, "metadata_suggestions": 0, "leads": 0, "site_reports": 0, "api_tokens": 0, "test_correct": 0, "test_total": 0},
+                "plan": {"voided_submissions": []},
+                "nonce": "",
+                "error": message,
+            },
+            status_code=status,
+        )
+
+    @app.post("/auth/merge/confirm", response_class=HTMLResponse)
+    async def merge_confirm(request: Request, session: Session = Depends(db_session)):
+        contributor = _session_contributor(request, session)
+        pending = _pending_merge(request)
+        nonce = await _form_nonce(request)
+        if contributor is None:
+            return _merge_error(request, "Sign in before merging accounts.", 401)
+        if pending is None:
+            return _merge_error(request, "That merge confirmation expired. Start the sign-in again.", 400)
+        source_id, target_id, mode, expected, _provider = pending
+        if not nonce or nonce != expected:
+            return _merge_error(request, "The merge confirmation did not match this browser session.", 403)
+        if contributor.id != target_id:
+            return _merge_error(request, "Sign in as the account that started this merge.", 403)
+        try:
+            if mode == "empty":
+                transfer_empty_identity(
+                    session,
+                    app.state.storage,
+                    source_id=source_id,
+                    target_id=target_id,
+                    actor_id=contributor.id,
+                )
+            else:
+                merge_contributors(
+                    session,
+                    app.state.storage,
+                    settings,
+                    source_id=source_id,
+                    target_id=target_id,
+                    actor_id=contributor.id,
+                )
+        except ApiError as exc:
+            session.rollback()
+            return _merge_error(request, exc.message, exc.status)
+        response = RedirectResponse("/me", status_code=303)
+        response.delete_cookie("merge_pending")
+        return response
+
+    @app.post("/auth/merge/cancel")
+    async def merge_cancel(request: Request):
+        pending = _pending_merge(request)
+        nonce = await _form_nonce(request)
+        if pending is None or nonce != pending[3]:
+            return _merge_error(request, "The merge confirmation did not match this browser session.", 403)
+        response = RedirectResponse("/me", status_code=303)
+        response.delete_cookie("merge_pending")
+        return response
 
     @app.post("/api/reports", status_code=201)
     def api_create_report(

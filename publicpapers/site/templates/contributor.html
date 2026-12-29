@@ -26,7 +26,7 @@
   {% if profile.findings %}
   <ul>
     {% for row in profile.findings %}
-    <li><a href="/discoveries">{{ row.claim }}</a> · {{ row.role.replace("_", " ") }}</li>
+    <li><a href="/new-research">{{ row.claim }}</a> · {{ row.role.replace("_", " ") }}</li>
     {% endfor %}
   </ul>
   {% else %}

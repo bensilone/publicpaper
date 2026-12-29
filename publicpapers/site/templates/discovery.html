@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Discovery · Public Paper{% endblock %}
+{% block title %}New research · Public Paper{% endblock %}
 {% block body %}
 <article class="record">
   {% if missing %}
-  <h1>Discoveries</h1>
+  <h1>New research</h1>
   <p>This finding is no longer published.</p>
   {% else %}
   <h1>{{ finding.claim }}</h1>

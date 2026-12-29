@@ -428,6 +428,7 @@ def test_legacy_homepage_snapshot_still_serves_stats_and_upgrades_leaderboard(cl
         assert row is not None
         assert row.payload["stats"]["papers"] == 1
         assert "leaderboards" not in row.payload
+        assert "papers_queued" not in row.payload["stats"]
         dialect = session.get_bind().dialect.name
         assert dialect in {"sqlite", "postgresql"}
     finally:
@@ -438,8 +439,10 @@ def test_legacy_homepage_snapshot_still_serves_stats_and_upgrades_leaderboard(cl
     stats = client.get("/api/stats")
     assert stats.status_code == 200
     assert stats.json()["papers"] == 1
+    assert stats.json()["papers_queued"] == 0
     home = client.get("/")
     assert home.status_code == 200
+    assert 'aria-label="Stats"' in home.text
     board = client.get("/leaderboard")
     api = client.get("/api/leaderboard", params={"window": "30d"})
     assert board.status_code == 200
@@ -452,6 +455,7 @@ def test_legacy_homepage_snapshot_still_serves_stats_and_upgrades_leaderboard(cl
         assert row is not None
         assert payload_is_complete(row.payload)
         assert row.payload["leaderboards"]["all"][0]["login"] == "upgrade-hand"
+        assert "papers_fully_confirmed" in row.payload["stats"]
     finally:
         session.close()
 

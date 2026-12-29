@@ -29,7 +29,7 @@ def test_homepage_title_is_public_paper(client):
     assert "PublicPapers" not in page.text
     assert "Advancing research, together." in page.text
     assert ">Confirm</h2>" in page.text
-    assert ">Discover" in page.text
+    assert ">New research" in page.text
     docs = client.get("/openapi.json")
     assert docs.json()["info"]["title"] == "Public Paper"
     manifest = client.get("/static/site.webmanifest")

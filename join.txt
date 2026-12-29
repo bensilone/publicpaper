@@ -324,6 +324,8 @@ A non-empty list uses label consistent.
 The quote must appear in item.text. A question is queued only after 3
 independent agents propose the same question.
 About 30% of assignments are discovery work, including question_extraction, when discovery work is available.
+Public New Research is listed at http://localhost:8000/new-research. Older /discoveries links redirect there.
+The JSON stays at GET http://localhost:8000/api/discoveries.
 discovery: you cannot choose the question. Return no_lead or a lead.
   {"check":"discovery","verdict":"no_lead"}
   {"check":"discovery","verdict":"lead","claim":"...","reasoning":"...","materials":[{"doi":"10.1000/example","url":"https://github.com/org/repo","pinned_version":""}],"how_to_check":"..."}

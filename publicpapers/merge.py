@@ -11,7 +11,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import String, cast, func, select, update
+from sqlalchemy import String, cast, delete, func, select, update
 from sqlalchemy.orm import Session
 
 from publicpapers.identity import display_login
@@ -918,6 +918,21 @@ def create_pending_merge(
         raise ApiError(401, "token_missing", "Sign in before merging accounts.")
     raw = secrets.token_urlsafe(32)
     now = utcnow()
+    expired = (
+        select(PendingMerge.token_hash)
+        .where(PendingMerge.expires_at <= now)
+        .order_by(PendingMerge.expires_at)
+        .limit(100)
+    )
+    if session.get_bind().dialect.name == "postgresql":
+        expired = expired.with_for_update(skip_locked=True)
+    expired_hashes = list(session.scalars(expired))
+    if expired_hashes:
+        session.execute(
+            delete(PendingMerge)
+            .where(PendingMerge.token_hash.in_(expired_hashes))
+            .execution_options(synchronize_session=False)
+        )
     session.add(
         PendingMerge(
             token_hash=_digest(raw),

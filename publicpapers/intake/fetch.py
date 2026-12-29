@@ -59,6 +59,10 @@ def _get(client: httpx.Client, url: str, *, contact: str, params: dict | None = 
             timeout=45.0,
         )
     except httpx.HTTPError as exc:
+        from publicpapers.corpus.metadata import openalex_request_hides_key
+
+        if host == "api.openalex.org" and openalex_request_hides_key(exc):
+            raise UpstreamError("fetch_failed") from None
         raise UpstreamError("fetch_failed") from exc
     if (response.url.host or "") not in _ALLOWED_HOSTS:
         raise UpstreamError("host_not_allowed")
@@ -107,10 +111,15 @@ def openalex_work(client: httpx.Client, doi: str, *, contact: str) -> dict | Non
     doi = norm_doi(doi)
     if not doi:
         return None
+    from publicpapers.corpus.metadata import openalex_credentials
+
+    _mailto, api_key = openalex_credentials(contact)
+    params = {"api_key": api_key} if api_key else None
     response = _get(
         client,
         f"https://api.openalex.org/works/https://doi.org/{doi}",
         contact=contact,
+        params=params,
     )
     if response.status_code == 404:
         return None

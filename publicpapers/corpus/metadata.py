@@ -33,6 +33,30 @@ def openalex_credentials(contact: str) -> tuple[str, str]:
     return mailto, api_key
 
 
+def scrub_openalex_secret(value: object) -> str:
+    """Remove the OpenAlex API key from text that might be logged or stored."""
+    from urllib.parse import quote, quote_plus
+
+    text = "" if value is None else str(value)
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if not api_key or not text:
+        return text
+    for form in (api_key, quote(api_key, safe=""), quote_plus(api_key)):
+        if form:
+            text = text.replace(form, "")
+    return text
+
+
+def openalex_request_hides_key(exc: BaseException) -> bool:
+    """True when an HTTP error still carries the API key on the request URL."""
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if not api_key:
+        return False
+    request = getattr(exc, "request", None)
+    url = str(getattr(request, "url", "") or "")
+    return api_key in url or api_key in str(exc) or api_key in repr(exc)
+
+
 def enrich_drafts(http: PoliteClient, drafts: list[CorpusDraft], *, contact: str) -> None:
     """Best-effort. A closed breaker or a 429 marks the row pending and returns."""
     targets = [draft for draft in drafts if draft.doi]

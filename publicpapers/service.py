@@ -1205,17 +1205,20 @@ def _paper_matches_preferences(
     return row_matches_filter(paper, assignment_filter)
 
 
-def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int]]:
-    """Confirmed share, live touches, confirmed count, and open count.
+def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int, int]]:
+    """Confirmed share, live touches, confirmed count, open count, and open non-references.
 
     Both aggregates join the opened `papers` table. They do not read
     `corpus_papers`. Hidden tests and retired items stay out of the counts.
+    Open-item counts are one GROUP BY with FILTER/CASE, not a per-study loop.
     """
     item_rows = session.execute(
         select(
             Item.paper_id,
             func.count(),
-            func.sum(case((Item.confirmed_at.is_not(None), 1), else_=0)),
+            func.count().filter(Item.confirmed_at.is_not(None)),
+            func.count().filter(Item.confirmed_at.is_(None)),
+            func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
         )
         .join(Paper, Paper.id == Item.paper_id)
         .where(
@@ -1241,13 +1244,19 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
         .group_by(Item.paper_id)
     ).all()
     touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
-    progress: dict[str, tuple[float, int, int, int]] = {}
-    for paper_id, total, confirmed in item_rows:
+    progress: dict[str, tuple[float, int, int, int, int]] = {}
+    for paper_id, total, confirmed, open_n, open_nonref in item_rows:
         total_n = int(total or 0)
         confirmed_n = int(confirmed or 0)
-        open_n = max(0, total_n - confirmed_n)
+        open_count = int(open_n or 0)
         share = (confirmed_n / total_n) if total_n else 0.0
-        progress[paper_id] = (share, touches.get(paper_id, 0), confirmed_n, open_n)
+        progress[paper_id] = (
+            share,
+            touches.get(paper_id, 0),
+            confirmed_n,
+            open_count,
+            int(open_nonref or 0),
+        )
     return progress
 
 
@@ -1278,139 +1287,52 @@ def _cached_frontier_ids(key: tuple[int, int], now: float) -> list[str] | None:
     return list(cached[1])
 
 
-def _paper_finish_metrics(
-    session: Session,
-    settings: Settings,
-    paper_ids: list[str],
-) -> dict[str, tuple[int, float]]:
-    """Open non-reference count and remaining confirmation weight per paper.
+def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """Open-item and open non-reference counts for the given studies.
 
-    Remaining weight is the sum, over unconfirmed live items, of the weight
-    still needed for the leading confirming group to reach its bar. Hidden
-    tests and retired items stay out. Queries stay on opened papers and
-    their items; they do not read corpus_papers.
+    One GROUP BY over the candidate paper ids. Hidden tests and retired items
+    stay out. The query does not read corpus_papers or submission rows.
     """
-    metrics: dict[str, tuple[int, float]] = {paper_id: (0, 0.0) for paper_id in paper_ids}
+    counts: dict[str, tuple[int, int]] = {paper_id: (0, 0) for paper_id in paper_ids}
     if not paper_ids:
-        return metrics
-    open_items: list[Item] = []
-    open_nonref: dict[str, int] = {paper_id: 0 for paper_id in paper_ids}
+        return counts
     for chunk in _id_chunks(paper_ids):
-        rows = list(
-            session.scalars(
-                select(Item).where(
-                    Item.paper_id.in_(chunk),
-                    Item.is_hidden_test.is_(False),
-                    Item.retired_at.is_(None),
-                    Item.confirmed_at.is_(None),
-                )
+        rows = session.execute(
+            select(
+                Item.paper_id,
+                func.count().filter(Item.confirmed_at.is_(None)),
+                func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
             )
-        )
-        open_items.extend(rows)
-        for item in rows:
-            if item.kind != "reference":
-                open_nonref[item.paper_id] = open_nonref.get(item.paper_id, 0) + 1
-    remaining: dict[str, float] = {paper_id: 0.0 for paper_id in paper_ids}
-    if open_items:
-        item_ids = [item.id for item in open_items]
-        submissions: list[Submission] = []
-        for chunk in _id_chunks(item_ids):
-            submissions.extend(
-                session.scalars(
-                    select(Submission)
-                    .options(
-                        load_only(
-                            Submission.id,
-                            Submission.item_id,
-                            Submission.contributor_id,
-                            Submission.fingerprint,
-                            Submission.extraction,
-                            Submission.server_label,
-                            Submission.bot_label,
-                            Submission.created_at,
-                            Submission.voided_at,
-                            Submission.label_amendments,
-                        )
-                    )
-                    .where(
-                        Submission.item_id.in_(chunk),
-                        Submission.voided_at.is_(None),
-                    )
-                )
+            .where(
+                Item.paper_id.in_(chunk),
+                Item.is_hidden_test.is_(False),
+                Item.retired_at.is_(None),
             )
-        contributor_ids = {row.contributor_id for row in submissions}
-        contributors = {
-            row.id: row
-            for row in session.scalars(select(Contributor).where(Contributor.id.in_(contributor_ids or {""})))
-        }
-        by_item: dict[str, list[Submission]] = {item.id: [] for item in open_items}
-        for row in submissions:
-            by_item.setdefault(row.item_id, []).append(row)
-        now = utcnow()
-        clean = float(settings.clean_pass_weight)
-        flag = float(settings.flag_weight)
-        items_by_id = {item.id: item for item in open_items}
-        for item_id, rows in by_item.items():
-            item = items_by_id[item_id]
-            groups: dict[tuple[str, str], float] = {}
-            latest: dict[str, Submission] = {}
-            for row in rows:
-                previous = latest.get(row.contributor_id)
-                if previous is None or as_utc(row.created_at) >= as_utc(previous.created_at):
-                    latest[row.contributor_id] = row
-            for row in latest.values():
-                person = contributors.get(row.contributor_id)
-                if person is None:
-                    continue
-                label = consensus_label(row, item)
-                if label not in CONFIRMING_LABELS:
-                    continue
-                weight = touch_weight(
-                    github_created_at=account_created_at(person),
-                    now=now,
-                    test_correct=person.test_correct,
-                    test_total=person.test_total,
-                    clustered=False,
-                )
-                if weight <= 0:
-                    continue
-                key = (consensus_fingerprint(row), label)
-                groups[key] = groups.get(key, 0.0) + weight
-            if not groups:
-                remaining[item.paper_id] = remaining.get(item.paper_id, 0.0) + clean
-                continue
-            best_label = None
-            best_weight = -1.0
-            for (_fingerprint, label), weight in groups.items():
-                if weight > best_weight:
-                    best_weight = weight
-                    best_label = label
-            needed = flag if best_label in FLAG_LABELS else clean
-            remaining[item.paper_id] = remaining.get(item.paper_id, 0.0) + max(0.0, needed - best_weight)
-    for paper_id in paper_ids:
-        metrics[paper_id] = (open_nonref.get(paper_id, 0), remaining.get(paper_id, 0.0))
-    return metrics
+            .group_by(Item.paper_id)
+        ).all()
+        for paper_id, open_n, open_nonref in rows:
+            counts[paper_id] = (int(open_n or 0), int(open_nonref or 0))
+    return counts
 
 
 def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
     """The server-selected working cohort of open, partially checked papers.
 
     Studies whose non-reference items are already confirmed come first, then
-    studies closest to full confirmation by remaining weight. Confirmed share
-    and live touches break ties. Keep the top `active_frontier_size` papers
-    that still have an open item.
+    studies closest to full confirmation by remaining open items. Confirmed
+    share and live touches break ties. Keep the top `active_frontier_size`
+    papers that still have an open item.
     """
     progress = _open_paper_progress(session)
     ranked = [
         paper_id
-        for paper_id, (_share, touches, _confirmed, open_n) in progress.items()
+        for paper_id, (_share, touches, _confirmed, open_n, _open_nonref) in progress.items()
         if touches > 0 and open_n > 0
     ]
-    metrics = _paper_finish_metrics(session, settings, ranked)
     ranked.sort(
         key=lambda paper_id: (
-            0 if metrics.get(paper_id, (1, 0.0))[0] == 0 else 1,
-            metrics.get(paper_id, (1, 0.0))[1],
+            0 if progress[paper_id][4] == 0 else 1,
+            progress[paper_id][3],
             -progress[paper_id][0],
             -progress[paper_id][1],
             -progress[paper_id][2],
@@ -1660,11 +1582,11 @@ def _choose_frontier_item(
     if not assignable:
         return None
     paper_ids = list({item.paper_id for item in assignable})
-    metrics = _paper_finish_metrics(session, settings, paper_ids)
+    open_counts = _paper_open_counts(session, paper_ids)
 
-    def _finish_tier(item: Item) -> tuple[int, float]:
-        open_nonref, remaining_weight = metrics.get(item.paper_id, (1, 0.0))
-        return (0 if open_nonref == 0 else 1, remaining_weight)
+    def _finish_tier(item: Item) -> tuple[int, int]:
+        open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
+        return (0 if open_nonref == 0 else 1, open_n)
 
     def _closest(bucket: list[Item]) -> list[Item]:
         if not bucket:
@@ -1690,7 +1612,7 @@ def _choose_frontier_item(
     for item in assignable:
         touches = counts.get(item.id, 0)
         if touches == 0:
-            if metrics.get(item.paper_id, (1, 0.0))[0] == 0:
+            if open_counts.get(item.paper_id, (1, 1))[1] == 0:
                 near_complete_unchecked.append(item)
             unchecked.append(item)
             continue

@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import String, and_, case, cast, delete, false, func, or_, select, text, union
+from sqlalchemy import String, and_, case, cast, delete, exists, false, func, or_, select, text, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, load_only
 
@@ -1287,15 +1287,80 @@ def _cached_frontier_ids(key: tuple[int, int], now: float) -> list[str] | None:
     return list(cached[1])
 
 
+def _blocked_cannot_process_items():
+    """Items two or more accounts released as cannot_process."""
+    return (
+        select(Lease.item_id)
+        .where(Lease.release_reason == "cannot_process")
+        .group_by(Lease.item_id)
+        .having(func.count(func.distinct(Lease.contributor_id)) >= 2)
+    )
+
+
+def _unprocessable_reference_filter():
+    """Open references that two accounts could not process and nobody has submitted."""
+    live = exists(
+        select(Submission.id).where(
+            Submission.item_id == Item.id,
+            Submission.voided_at.is_(None),
+        )
+    )
+    return and_(
+        Item.kind == "reference",
+        Item.confirmed_at.is_(None),
+        Item.retired_at.is_(None),
+        Item.is_hidden_test.is_(False),
+        Item.id.in_(_blocked_cannot_process_items()),
+        ~live,
+    )
+
+
+def _unprocessable_reference_counts(
+    session: Session,
+    paper_ids: list[str] | None = None,
+) -> dict[str, int]:
+    """Per-study counts of references the near-complete boost must ignore."""
+    statement = (
+        select(Item.paper_id, func.count())
+        .where(_unprocessable_reference_filter())
+        .group_by(Item.paper_id)
+    )
+    if paper_ids is not None:
+        if not paper_ids:
+            return {}
+        counts: dict[str, int] = {}
+        for chunk in _id_chunks(paper_ids):
+            rows = session.execute(statement.where(Item.paper_id.in_(chunk))).all()
+            for paper_id, count in rows:
+                counts[paper_id] = int(count or 0)
+        return counts
+    return {paper_id: int(count or 0) for paper_id, count in session.execute(statement).all()}
+
+
+def _unprocessable_reference_ids(session: Session, item_ids: list[str]) -> set[str]:
+    if not item_ids:
+        return set()
+    found: set[str] = set()
+    for chunk in _id_chunks(item_ids):
+        found.update(
+            session.scalars(
+                select(Item.id).where(Item.id.in_(chunk), _unprocessable_reference_filter())
+            )
+        )
+    return found
+
+
 def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tuple[int, int]]:
-    """Open-item and open non-reference counts for the given studies.
+    """Processable open-item and open non-reference counts for the given studies.
 
     One GROUP BY over the candidate paper ids. Hidden tests and retired items
-    stay out. The query does not read corpus_papers or submission rows.
+    stay out. References that two accounts marked cannot_process, with no live
+    submission, are left out of the open-item count used for ranking.
     """
     counts: dict[str, tuple[int, int]] = {paper_id: (0, 0) for paper_id in paper_ids}
     if not paper_ids:
         return counts
+    blocked = _unprocessable_reference_counts(session, paper_ids)
     for chunk in _id_chunks(paper_ids):
         rows = session.execute(
             select(
@@ -1311,7 +1376,8 @@ def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tupl
             .group_by(Item.paper_id)
         ).all()
         for paper_id, open_n, open_nonref in rows:
-            counts[paper_id] = (int(open_n or 0), int(open_nonref or 0))
+            ranking_open = max(0, int(open_n or 0) - blocked.get(paper_id, 0))
+            counts[paper_id] = (ranking_open, int(open_nonref or 0))
     return counts
 
 
@@ -1324,15 +1390,23 @@ def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> li
     papers that still have an open item.
     """
     progress = _open_paper_progress(session)
+    blocked = _unprocessable_reference_counts(session)
     ranked = [
         paper_id
         for paper_id, (_share, touches, _confirmed, open_n, _open_nonref) in progress.items()
         if touches > 0 and open_n > 0
     ]
+
+    def _ranking_open(paper_id: str) -> int:
+        return max(0, progress[paper_id][3] - blocked.get(paper_id, 0))
+
+    def _near_complete(paper_id: str) -> bool:
+        return progress[paper_id][4] == 0 and _ranking_open(paper_id) > 0
+
     ranked.sort(
         key=lambda paper_id: (
-            0 if progress[paper_id][4] == 0 else 1,
-            progress[paper_id][3],
+            0 if _near_complete(paper_id) else 1,
+            _ranking_open(paper_id) if _ranking_open(paper_id) > 0 else progress[paper_id][3],
             -progress[paper_id][0],
             -progress[paper_id][1],
             -progress[paper_id][2],
@@ -1583,10 +1657,12 @@ def _choose_frontier_item(
         return None
     paper_ids = list({item.paper_id for item in assignable})
     open_counts = _paper_open_counts(session, paper_ids)
+    blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable])
 
     def _finish_tier(item: Item) -> tuple[int, int]:
         open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
-        return (0 if open_nonref == 0 else 1, open_n)
+        near = open_nonref == 0 and open_n > 0
+        return (0 if near else 1, open_n)
 
     def _closest(bucket: list[Item]) -> list[Item]:
         if not bucket:
@@ -1594,7 +1670,11 @@ def _choose_frontier_item(
         best = min(_finish_tier(item) for item in bucket)
         focused = [item for item in bucket if _finish_tier(item) == best]
         if best[0] == 0:
-            references = [item for item in focused if item.kind == "reference"]
+            references = [
+                item
+                for item in focused
+                if item.kind == "reference" and item.id not in blocked_ids
+            ]
             if references:
                 return references
         return focused
@@ -1612,7 +1692,8 @@ def _choose_frontier_item(
     for item in assignable:
         touches = counts.get(item.id, 0)
         if touches == 0:
-            if open_counts.get(item.paper_id, (1, 1))[1] == 0:
+            open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
+            if open_nonref == 0 and open_n > 0 and item.id not in blocked_ids:
                 near_complete_unchecked.append(item)
             unchecked.append(item)
             continue

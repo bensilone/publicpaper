@@ -191,7 +191,7 @@ def normalize_fingerprints(*, dry_run: bool, batch_size: int = 50, sleep_seconds
 
                 # The database itself refuses any write in this transaction.
                 session.execute(text("SET TRANSACTION READ ONLY"))
-                session.execute(text("SET LOCAL statement_timeout = '120s'"))
+                session.execute(text("SET LOCAL statement_timeout = '600s'"))
             result = preview_fingerprint_normalization(session, storage, settings)
             session.rollback()
         else:

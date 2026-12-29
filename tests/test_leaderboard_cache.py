@@ -4,6 +4,8 @@ import threading
 from datetime import timedelta
 
 from publicpapers.db import init_db, make_engine, make_session_factory
+from sqlalchemy import select
+
 from publicpapers.models import Contributor, Item, Lease, Paper, Submission
 from publicpapers.service import (
     leaderboard_rows,
@@ -118,9 +120,9 @@ def _compute_calls(monkeypatch) -> dict[str, int]:
     calls = {"n": 0}
     original = service_mod._compute_leaderboard_rows
 
-    def wrapped(session, limit=100, *, since=None):
+    def wrapped(session, limit=100, *, since=None, settings=None):
         calls["n"] += 1
-        return original(session, limit, since=since)
+        return original(session, limit, since=since, settings=settings)
 
     monkeypatch.setattr(service_mod, "_compute_leaderboard_rows", wrapped)
     return calls
@@ -280,11 +282,11 @@ def test_leaderboard_cache_single_flight_fills_once(client, monkeypatch):
     calls = {"n": 0}
     original = service_mod._compute_leaderboard_rows
 
-    def slow(session, limit=100, *, since=None):
+    def slow(session, limit=100, *, since=None, settings=None):
         calls["n"] += 1
         started.set()
         assert release.wait(timeout=5)
-        return original(session, limit, since=since)
+        return original(session, limit, since=since, settings=settings)
 
     monkeypatch.setattr(service_mod, "_compute_leaderboard_rows", slow)
     results: list[list[dict]] = []
@@ -337,3 +339,72 @@ def test_leaderboard_routes_reuse_the_stats_cache(client, monkeypatch):
     assert api_all.status_code == 200
     # Home uses limit 10 / all. The page and API share limit 100 / 7d, then all.
     assert calls["n"] == 3
+
+
+def test_leaderboard_cache_picks_up_layer2_points_after_ttl(client, monkeypatch):
+    from publicpapers.models import PaperReview
+
+    reset_leaderboard_cache()
+    session = client.app.state.Session()
+    try:
+        _seed_login(session, "cache-layer2-hand", doi="10.9/leaderboard-cache-layer2")
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "cache-layer2-hand"))
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/leaderboard-cache-layer2"))
+        assert person is not None and paper is not None
+        session.add(
+            PaperReview(
+                id=new_id(),
+                paper_id=paper.id,
+                contributor_id=person.id,
+                model="claude-sonnet-4",
+                model_family="claude",
+                study_design="observational",
+                claims_match_results="mostly_supported",
+                evidence_strength="moderate",
+                sample_size_summary="N = 4",
+                created_at=utcnow(),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    clock = {"now": 2_000.0}
+
+    def fake_monotonic():
+        return clock["now"]
+
+    monkeypatch.setattr("publicpapers.service.time.monotonic", fake_monotonic)
+    session = client.app.state.Session()
+    try:
+        before = leaderboard_rows(session, cache_seconds=30)
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.9/leaderboard-cache-layer2"))
+        later = _contributor(session, "cache-layer2-later")
+        session.add(
+            PaperReview(
+                id=new_id(),
+                paper_id=paper.id,
+                contributor_id=later.id,
+                model="gpt-4.1",
+                model_family="chatgpt",
+                study_design="observational",
+                claims_match_results="mostly_supported",
+                evidence_strength="moderate",
+                sample_size_summary="N = 4",
+                created_at=utcnow(),
+            )
+        )
+        session.commit()
+        stale = leaderboard_rows(session, cache_seconds=30)
+        clock["now"] = 2_030.0
+        after = leaderboard_rows(session, cache_seconds=30)
+    finally:
+        session.close()
+    assert [row["login"] for row in before] == ["cache-layer2-hand"]
+    assert before[0]["layer2_reviews"] == 1
+    assert before[0]["score"] == 36 + 15
+    assert stale == before
+    assert {row["login"] for row in after} == {"cache-layer2-hand", "cache-layer2-later"}
+    later_row = next(row for row in after if row["login"] == "cache-layer2-later")
+    assert later_row["submissions"] == 0
+    assert later_row["layer2_reviews"] == 1
+    assert later_row["score"] == 15

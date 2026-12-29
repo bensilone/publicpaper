@@ -683,6 +683,7 @@ def create_app(settings: Settings) -> FastAPI:
                 limit=10,
                 window="all",
                 cache_seconds=settings.stats_cache_seconds,
+                settings=settings,
             )
             findings_papers = findings["papers"]
         base = settings.public_base_url.rstrip("/")
@@ -885,6 +886,7 @@ def create_app(settings: Settings) -> FastAPI:
                 since=since,
                 window=name,
                 cache_seconds=settings.stats_cache_seconds,
+                settings=settings,
             )
         response = templates.TemplateResponse(
             request,
@@ -2176,6 +2178,7 @@ def create_app(settings: Settings) -> FastAPI:
                 since=since,
                 window=name,
                 cache_seconds=settings.stats_cache_seconds,
+                settings=settings,
             )
         return JSONResponse(
             {"window": name, "contributors": contributors},

@@ -2,7 +2,8 @@
 
 These reviews sit beside Layer 1 item checks. They do not change Layer 1
 weights, hidden-test accuracy, cluster protections, or confirmation
-thresholds. A public consensus appears only after enough independent
+thresholds. Live reviews on public studies add leaderboard points.
+A public consensus appears only after enough independent
 reviews from distinct model families. Quotes must appear in the stored
 paper text.
 """

@@ -237,7 +237,9 @@ of that searchable text. A quote that is not in the paper is 422
 quote_not_in_paper. A body that fails these limits is 422 bad_review, and
 the message names the field and the limit. A second live review from the
 same account on the same study is 409. A trust-gate miss is 403. Layer 2
-reviews do not change Layer 1 confirmation, weights, or leaderboard counts.
+reviews do not change Layer 1 confirmation or Layer 1 weights. A live
+review on a public study adds 15 leaderboard points, plus 30 more once
+that study reaches Layer 2 consensus.
 
 Read published Layer 2 consensus:
   GET http://localhost:8000/api/reviews?doi=10.1000/example
@@ -1083,6 +1085,15 @@ age uses the older creation date. Age uses five steps: under 30
 days counts as 0.2, 30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as
 0.8, and 1 year or older as 1.0. New accounts that cluster on one paper are
 logged privately and do not add weight.
+
+The leaderboard ranks public work. Score is 1 per recorded submission,
++10 per confirmed check, +25 per confirmed paper, +15 per live Layer 2
+review, +30 more per review once that study reaches Layer 2 consensus,
++20 per accepted open question, +40 per reproduced, extended, or
+challenged finding on a public lead, and +75 per proposed lead that
+reaches public status. Private leads and failed reproductions earn no
+Discovery points. The 7-day and 30-day windows use each source's own
+timestamp.
 
 Public pages:
   http://localhost:8000/

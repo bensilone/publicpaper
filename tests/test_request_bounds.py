@@ -16,7 +16,7 @@ from publicpapers.checks.rng.sources import fetch_public_url
 from publicpapers.db import init_db
 from publicpapers.ledger import SEQ_LOCK
 from publicpapers.models import Contributor, Item, Lease
-from publicpapers.service import utcnow
+from publicpapers.service import _contributor_advisory_key, utcnow
 from tests.test_api import MEAN_OK, add_paper, auth, lease_and_submit, make_user
 
 REFERENCE = "Jane Doe. Sleep and serotonin in healthy adults. 2014."
@@ -76,8 +76,8 @@ def test_assignment_lock_timeout_returns_503_and_health_stays_up(client):
     try:
         holder.execute(text("BEGIN"))
         holder.execute(
-            text("SELECT id FROM contributors WHERE id = :id FOR UPDATE"),
-            {"id": contributor_id},
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _contributor_advisory_key(contributor_id)},
         )
         watcher.start()
         started = time.monotonic()
@@ -155,8 +155,8 @@ def test_resolver_is_not_called_while_contributor_row_is_locked(client, monkeypa
             probe.execute(text("BEGIN"))
             probe.execute(text("SET LOCAL lock_timeout = '200ms'"))
             probe.execute(
-                text("SELECT id FROM contributors WHERE id = :id FOR UPDATE"),
-                {"id": _contributor_id(client, "lock-eval")},
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _contributor_advisory_key(_contributor_id(client, "lock-eval"))},
             )
             probe.execute(text("ROLLBACK"))
         except Exception:

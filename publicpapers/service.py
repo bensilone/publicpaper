@@ -974,8 +974,33 @@ def _close_expired_leases(session: Session, contributor: Contributor, now: datet
         lease.release_reason = lease.release_reason or "expired"
 
 
+_LEDGER_LOCK_IDS = {7432100143, 7432100144}
+
+
+def _contributor_advisory_key(contributor_id: str) -> int:
+    digest = hashlib.blake2b(f"contributor:{contributor_id}".encode(), digest_size=8).digest()
+    key = int.from_bytes(digest, "big", signed=True)
+    if key in _LEDGER_LOCK_IDS or key == 0:
+        return key + 17
+    return key
+
+
 def _lock_contributor(session: Session, contributor: Contributor) -> None:
-    """Serialize assignment and submission for one account. SQLite ignores FOR UPDATE."""
+    """Serialize lease and submission writes for one account.
+
+    Postgres takes a transaction-scoped advisory lock keyed by contributor id.
+    That keeps lease caps, duplicate leases, and duplicate submissions intact
+    without holding ``SELECT contributors.id FOR UPDATE`` across assignment
+    ranking or consensus recompute. SQLite already serializes writers; the
+    row lock is kept there so the call stays a no-op-compatible wait.
+    """
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": _contributor_advisory_key(contributor.id)},
+        )
+        return
     session.scalar(select(Contributor.id).where(Contributor.id == contributor.id).with_for_update())
 
 
@@ -1180,17 +1205,20 @@ def _paper_matches_preferences(
     return row_matches_filter(paper, assignment_filter)
 
 
-def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int]]:
-    """Confirmed share, live touches, confirmed count, and open count.
+def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int, int]]:
+    """Confirmed share, live touches, confirmed count, open count, and open non-references.
 
     Both aggregates join the opened `papers` table. They do not read
     `corpus_papers`. Hidden tests and retired items stay out of the counts.
+    Open-item counts are one GROUP BY with FILTER/CASE, not a per-study loop.
     """
     item_rows = session.execute(
         select(
             Item.paper_id,
             func.count(),
-            func.sum(case((Item.confirmed_at.is_not(None), 1), else_=0)),
+            func.count().filter(Item.confirmed_at.is_not(None)),
+            func.count().filter(Item.confirmed_at.is_(None)),
+            func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
         )
         .join(Paper, Paper.id == Item.paper_id)
         .where(
@@ -1216,13 +1244,19 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
         .group_by(Item.paper_id)
     ).all()
     touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
-    progress: dict[str, tuple[float, int, int, int]] = {}
-    for paper_id, total, confirmed in item_rows:
+    progress: dict[str, tuple[float, int, int, int, int]] = {}
+    for paper_id, total, confirmed, open_n, open_nonref in item_rows:
         total_n = int(total or 0)
         confirmed_n = int(confirmed or 0)
-        open_n = max(0, total_n - confirmed_n)
+        open_count = int(open_n or 0)
         share = (confirmed_n / total_n) if total_n else 0.0
-        progress[paper_id] = (share, touches.get(paper_id, 0), confirmed_n, open_n)
+        progress[paper_id] = (
+            share,
+            touches.get(paper_id, 0),
+            confirmed_n,
+            open_count,
+            int(open_nonref or 0),
+        )
     return progress
 
 
@@ -1253,19 +1287,57 @@ def _cached_frontier_ids(key: tuple[int, int], now: float) -> list[str] | None:
     return list(cached[1])
 
 
+def _paper_open_counts(session: Session, paper_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """Open-item and open non-reference counts for the given studies.
+
+    One GROUP BY over the candidate paper ids. Hidden tests and retired items
+    stay out. The query does not read corpus_papers or submission rows.
+    """
+    counts: dict[str, tuple[int, int]] = {paper_id: (0, 0) for paper_id in paper_ids}
+    if not paper_ids:
+        return counts
+    for chunk in _id_chunks(paper_ids):
+        rows = session.execute(
+            select(
+                Item.paper_id,
+                func.count().filter(Item.confirmed_at.is_(None)),
+                func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
+            )
+            .where(
+                Item.paper_id.in_(chunk),
+                Item.is_hidden_test.is_(False),
+                Item.retired_at.is_(None),
+            )
+            .group_by(Item.paper_id)
+        ).all()
+        for paper_id, open_n, open_nonref in rows:
+            counts[paper_id] = (int(open_n or 0), int(open_nonref or 0))
+    return counts
+
+
 def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
     """The server-selected working cohort of open, partially checked papers.
 
-    Rank by confirmed share, then live touches, then confirmed count. Keep
-    the top `active_frontier_size` papers that still have an open item.
+    Studies whose non-reference items are already confirmed come first, then
+    studies closest to full confirmation by remaining open items. Confirmed
+    share and live touches break ties. Keep the top `active_frontier_size`
+    papers that still have an open item.
     """
     progress = _open_paper_progress(session)
     ranked = [
         paper_id
-        for paper_id, (_share, touches, _confirmed, open_n) in progress.items()
+        for paper_id, (_share, touches, _confirmed, open_n, _open_nonref) in progress.items()
         if touches > 0 and open_n > 0
     ]
-    ranked.sort(key=lambda paper_id: progress[paper_id][:3], reverse=True)
+    ranked.sort(
+        key=lambda paper_id: (
+            0 if progress[paper_id][4] == 0 else 1,
+            progress[paper_id][3],
+            -progress[paper_id][0],
+            -progress[paper_id][1],
+            -progress[paper_id][2],
+        )
+    )
     return ranked[: _frontier_size(settings)]
 
 
@@ -1459,6 +1531,8 @@ def _assignable_items(
     for item in items:
         if item.id in submitted or item.id in released or item.id in held or item.id in blocked:
             continue
+        if item.confirmed_at is not None and not item.is_hidden_test:
+            continue
         if item.kind == METADATA_CHECK_KIND and item.id in voted:
             continue
         if lease_counts.get(item.id, 0) >= settings.max_leases_per_item:
@@ -1507,6 +1581,24 @@ def _choose_frontier_item(
     assignable = _assignable_items(session, items, contributor, settings, now)
     if not assignable:
         return None
+    paper_ids = list({item.paper_id for item in assignable})
+    open_counts = _paper_open_counts(session, paper_ids)
+
+    def _finish_tier(item: Item) -> tuple[int, int]:
+        open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
+        return (0 if open_nonref == 0 else 1, open_n)
+
+    def _closest(bucket: list[Item]) -> list[Item]:
+        if not bucket:
+            return []
+        best = min(_finish_tier(item) for item in bucket)
+        focused = [item for item in bucket if _finish_tier(item) == best]
+        if best[0] == 0:
+            references = [item for item in focused if item.kind == "reference"]
+            if references:
+                return references
+        return focused
+
     item_ids = [item.id for item in assignable]
     counts = _other_touch_counts(session, item_ids, contributor.id)
     family = _contributor_recent_model_family(session, contributor.id)
@@ -1516,9 +1608,12 @@ def _choose_frontier_item(
     overlapping: list[Item] = []
     unchecked: list[Item] = []
     remainder: list[Item] = []
+    near_complete_unchecked: list[Item] = []
     for item in assignable:
         touches = counts.get(item.id, 0)
         if touches == 0:
+            if open_counts.get(item.paper_id, (1, 1))[1] == 0:
+                near_complete_unchecked.append(item)
             unchecked.append(item)
             continue
         if touches > _ACTIVE_TOUCH_MAX:
@@ -1530,10 +1625,13 @@ def _choose_frontier_item(
                 missing_high.append(item)
             else:
                 missing_low.append(item)
-    buckets = (missing_high, missing_low, overlapping, unchecked, remainder)
+    # Untouched leftovers on a study whose statistics and tables are already
+    # confirmed come ahead of disputed items on other studies.
+    buckets = (near_complete_unchecked, missing_high, missing_low, overlapping, unchecked, remainder)
     for bucket in buckets:
-        if bucket:
-            return _pick_balanced(bucket)
+        chosen = _closest(bucket)
+        if chosen:
+            return _pick_balanced(chosen)
     return None
 
 
@@ -1657,6 +1755,8 @@ def _item_is_assignable(
     settings: Settings,
     now: datetime,
 ) -> bool:
+    if item.confirmed_at is not None and not item.is_hidden_test:
+        return False
     submitted = session.scalar(
         select(Submission.id).where(
             Submission.contributor_id == contributor.id,
@@ -2089,6 +2189,35 @@ def _choose_assignment_item(
     return choice
 
 
+def _resume_assignment_timeouts(session: Session) -> None:
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
+
+    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+    _limit_assignment_statements(session)
+
+
+def _choice_still_assignable(
+    session: Session,
+    item: Item,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+) -> bool:
+    if item.retired_at is not None:
+        return False
+    if item.confirmed_at is not None and not item.is_hidden_test:
+        return False
+    if item.is_hidden_test:
+        submitted = session.scalar(
+            select(Submission.id).where(
+                Submission.contributor_id == contributor.id,
+                Submission.item_id == item.id,
+            )
+        )
+        return submitted is None
+    return _item_is_assignable(session, item, contributor, settings, now)
+
+
 def assign_item(
     session: Session,
     contributor: Contributor,
@@ -2097,6 +2226,8 @@ def assign_item(
 ) -> tuple[Lease, Item]:
     _limit_assignment_statements(session)
     now = utcnow()
+    # Close expired leases and enforce the cap under a short account lock,
+    # then release it before ranking or fetching a paper.
     _lock_contributor(session, contributor)
     _close_expired_leases(session, contributor, now)
     session.flush()
@@ -2116,6 +2247,8 @@ def assign_item(
     cap = _lease_cap(settings)
     if len(open_leases) >= cap:
         _raise_lease_cap(open_leases, cap)
+    session.commit()
+    _resume_assignment_timeouts(session)
     if assignment_filter is not None and getattr(assignment_filter, "active", False):
         from publicpapers.assignment_filters import widen_assignment_filter
 
@@ -2124,10 +2257,19 @@ def assign_item(
     last_error: Exception | None = None
     for _attempt in range(8):
         choice = _choose_assignment_item(session, contributor, settings, now, assignment_filter)
+        _lock_contributor(session, contributor)
+        open_leases = _open_leases(session, contributor, now)
+        if len(open_leases) >= cap:
+            _raise_lease_cap(open_leases, cap)
+        fresh = session.get(Item, choice.id)
+        if fresh is None or not _choice_still_assignable(session, fresh, contributor, settings, now):
+            session.commit()
+            _resume_assignment_timeouts(session)
+            continue
         lease = Lease(
             id=new_id(),
             contributor_id=contributor.id,
-            item_id=choice.id,
+            item_id=fresh.id,
             created_at=now,
             expires_at=now + timedelta(minutes=settings.lease_minutes),
             submitted_at=None,
@@ -2136,14 +2278,14 @@ def assign_item(
             with session.begin_nested():
                 session.add(lease)
                 session.flush()
-            return lease, choice
+            return lease, fresh
         except IntegrityError as exc:
             last_error = exc
             session.expire_all()
             held = session.scalar(
                 select(Lease.id).where(
                     Lease.contributor_id == contributor.id,
-                    Lease.item_id == choice.id,
+                    Lease.item_id == fresh.id,
                     Lease.submitted_at.is_(None),
                     Lease.released_at.is_(None),
                     Lease.expires_at > now,
@@ -2151,6 +2293,8 @@ def assign_item(
             )
             if held is None:
                 raise
+            session.commit()
+            _resume_assignment_timeouts(session)
             continue
     if last_error is not None:
         raise ApiError(
@@ -3053,11 +3197,13 @@ def accept_submission(
         apply_discovery_submission(session, item, contributor, extraction)
         invalidate_public_stats()
         return submission
-    if item.is_hidden_test:
+    hidden = item.is_hidden_test
+    if hidden:
         matched = _score_hidden(contributor, item, extraction)
-        contributor.test_total += 1
+        contributor.test_total = int(contributor.test_total or 0) + 1
         if matched:
-            contributor.test_correct += 1
+            contributor.test_correct = int(contributor.test_correct or 0) + 1
+        session.flush()
         private_log(
             session,
             storage,
@@ -3066,11 +3212,25 @@ def accept_submission(
             contributor_id=contributor.id,
             payload={"matched": matched, "test_total": contributor.test_total},
         )
+    # Persist the submission and drop the account lock before consensus.
+    # Recompute can touch many rows; it must not stall this account's next
+    # assignment or submission on the contributor lock.
+    submission_id = submission.id
+    item_id = item.id
+    contributor_id = contributor.id
+    session.commit()
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
+
+    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+    stored = session.get(Submission, submission_id)
+    if stored is None:
+        raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.")
+    if hidden:
         touched = session.scalars(
             select(Item)
             .join(Submission, Submission.item_id == Item.id)
             .where(
-                Submission.contributor_id == contributor.id,
+                Submission.contributor_id == contributor_id,
                 Item.is_hidden_test.is_(False),
             )
         )
@@ -3081,10 +3241,12 @@ def accept_submission(
             seen.add(other.id)
             recompute_item(session, storage, other, settings, now)
         invalidate_public_stats()
-        return submission
-    recompute_item(session, storage, item, settings, now)
+        return stored
+    fresh_item = session.get(Item, item_id)
+    if fresh_item is not None:
+        recompute_item(session, storage, fresh_item, settings, now)
     invalidate_public_stats()
-    return submission
+    return stored
 
 
 def submission_for_contributor(session: Session, contributor: Contributor, submission_id: str) -> dict:
@@ -3200,6 +3362,8 @@ def _is_not_applicable_check(submission: Submission) -> bool:
     check = extraction.get("check")
     if check == "not_applicable":
         return True
+    if check == "code_consistency" and str(extraction.get("verdict") or "") == "not_applicable":
+        return True
     return submission.server_label == NOT_APPLICABLE and check in {None, "", "none"}
 
 
@@ -3226,7 +3390,28 @@ def consensus_fingerprint(submission: Submission) -> str:
         return canonical_not_applicable_fingerprint()
     if _is_reference_check(submission):
         return canonical_reference_fingerprint()
+    rebuilt = _rebuilt_consensus_fingerprint(submission)
+    if rebuilt is not None:
+        return rebuilt
     return submission.fingerprint
+
+
+def _rebuilt_consensus_fingerprint(submission: Submission) -> str | None:
+    extraction = submission.extraction if isinstance(submission.extraction, dict) else None
+    if extraction is None:
+        return None
+    packed = _packed_rows(extraction)
+    if packed is not None:
+        digests = []
+        for payload in packed:
+            digest = _row_fingerprint(payload, None)
+            if digest is None:
+                return None
+            digests.append(digest)
+        return hashlib.sha256(
+            json.dumps(sorted(digests), separators=(",", ":")).encode()
+        ).hexdigest()
+    return _row_fingerprint(extraction, None)
 
 
 def _row_fingerprint(payload: dict, item_kind: str | None) -> str | None:
@@ -3257,7 +3442,7 @@ def normalized_stored_fingerprint(submission: Submission, item: Item) -> str | N
         return canonical_not_applicable_fingerprint()
     if _is_reference_check(submission, item):
         return canonical_reference_fingerprint()
-    return None
+    return _row_fingerprint(extraction, item.kind)
 
 
 _FINGERPRINT_BACKFILL_BATCH = 400
@@ -3278,6 +3463,14 @@ def _fingerprint_backfill_candidate(extraction: object, server_label: str | None
         return True
     check = extraction.get("check")
     if check == "not_applicable":
+        return True
+    if check == "code_consistency":
+        return True
+    if check == "pvalue":
+        return True
+    if check == "regression_row":
+        return True
+    if check == "ratio_ci":
         return True
     if check == "reference":
         return True

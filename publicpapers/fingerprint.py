@@ -7,10 +7,33 @@ import json
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import canon_decimal
+from publicpapers.checks.pvalues import canonical_test_name
 from publicpapers.checks.references import canonical_author, coerce_year, norm_doi, norm_title
 from publicpapers.checks.rng.schema import canonical_rng
 from publicpapers.checks.runner import infer_check
 from publicpapers.checks.rounding import as_printed
+
+
+def _canonical_regression_test(value: object) -> str:
+    named = canonical_test_name(value)
+    if named in {"t", "welch"}:
+        return "t"
+    if named == "z":
+        return "z"
+    raw = str(value or "z").strip().lower()
+    return raw or "z"
+
+
+def _canonical_p_method(value: object) -> str:
+    from publicpapers.checks.ratio import _normalize_p_method
+
+    try:
+        method = _normalize_p_method(value)
+    except ExtractionError:
+        method = None
+    if method:
+        return method
+    return str(value or "")
 
 
 def _dec(value: object, field: str) -> str:
@@ -54,13 +77,14 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
     elif kind == "pvalue":
         df = extraction.get("df")
         df2 = extraction.get("df2")
+        test = canonical_test_name(extraction.get("test")) or str(extraction.get("test") or "").strip().lower()
         payload = {
             "check": "pvalue",
-            "test": str(extraction.get("test") or "").strip().lower(),
+            "test": test,
             "statistic": _dec(extraction.get("statistic"), "statistic"),
             "p": _dec(extraction.get("p"), "p"),
             "comparison": str(extraction.get("comparison") or "="),
-            "tails": extraction.get("tails", 2 if str(extraction.get("test")).lower() not in {"f", "chi_square"} else 1),
+            "tails": extraction.get("tails", 2 if test not in {"f", "chi_square"} else 1),
         }
         if df is not None:
             payload["df"] = df if isinstance(df, str) else str(df)
@@ -96,14 +120,18 @@ def canonical(extraction: dict, item_kind: str | None = None) -> dict:
             if extraction.get("claim"):
                 payload["claim"] = str(extraction.get("claim"))
     elif kind == "code_consistency":
-        payload = {
-            "check": "code_consistency",
-            "verdict": str(extraction.get("verdict") or ""),
-        }
-        if payload["verdict"] != "not_applicable":
-            payload["file"] = str(extraction.get("file") or "")
-            payload["line_start"] = extraction.get("line_start")
-            payload["line_end"] = extraction.get("line_end")
+        verdict = str(extraction.get("verdict") or "")
+        if verdict == "not_applicable":
+            # Same agreement key as a generic not_applicable extraction.
+            payload = {"check": "not_applicable"}
+        else:
+            payload = {
+                "check": "code_consistency",
+                "verdict": verdict,
+                "file": str(extraction.get("file") or ""),
+                "line_start": extraction.get("line_start"),
+                "line_end": extraction.get("line_end"),
+            }
     elif kind == "not_applicable":
         # The free-text reason is stored as metadata. Agreement is the check itself.
         payload = {"check": "not_applicable"}
@@ -164,7 +192,7 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         ]
     elif kind == "regression_row":
         payload["beta"] = _num(extraction.get("beta"), "beta")
-        payload["test"] = str(extraction.get("test") or "z")
+        payload["test"] = _canonical_regression_test(extraction.get("test"))
         if extraction.get("se") not in (None, ""):
             payload["se"] = _num(extraction.get("se"), "se")
         for field in ("statistic", "ci_low", "ci_high"):
@@ -187,7 +215,7 @@ def _canonical_recompute(kind: str, extraction: dict) -> dict:
         if extraction.get("method"):
             payload["method"] = str(extraction.get("method"))
         if extraction.get("p_method"):
-            payload["p_method"] = str(extraction.get("p_method"))
+            payload["p_method"] = _canonical_p_method(extraction.get("p_method"))
     elif kind == "effect_ci":
         for field in ("estimate", "ci_low", "ci_high"):
             if extraction.get(field) not in (None, ""):

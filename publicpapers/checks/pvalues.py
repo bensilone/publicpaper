@@ -40,19 +40,49 @@ from publicpapers.labels import (
 _ALPHA = Decimal("0.05")
 _TEST_ALIASES = {
     "t": "t",
+    "t_test": "t",
+    "ttest": "t",
     "student_t": "t",
+    "students_t": "t",
+    "student": "t",
     "welch": "welch",
     "welch_t": "welch",
+    "welchs_t": "welch",
     "z": "z",
+    "z_test": "z",
+    "ztest": "z",
     "f": "f",
+    "f_test": "f",
+    "ftest": "f",
+    "anova": "f",
     "r": "r",
     "correlation": "r",
     "pearson": "r",
+    "pearson_r": "r",
     "chi_square": "chi_square",
+    "chi_squared": "chi_square",
+    "chisquare": "chi_square",
+    "chisquared": "chi_square",
     "chi2": "chi_square",
     "chisq": "chi_square",
-    "chi-square": "chi_square",
+    "chi_sq": "chi_square",
 }
+
+
+def canonical_test_name(raw: object) -> str | None:
+    """Map a printed or submitted test name onto t, welch, z, f, chi_square, or r."""
+    token = str(raw or "").strip().lower()
+    if not token:
+        return None
+    token = (
+        token.replace("χ", "chi")
+        .replace("²", "2")
+        .replace("^2", "2")
+        .replace("'", "")
+        .replace("’", "")
+    )
+    token = "_".join(part for part in token.replace("-", "_").replace(" ", "_").split("_") if part)
+    return _TEST_ALIASES.get(token)
 
 
 def _as_float(raw: str) -> float:
@@ -131,8 +161,7 @@ def _p_of(test: str, statistic: float, df1: float | None, df2: float | None, tai
 
 
 def pvalue_result(extraction: dict) -> tuple[str, dict]:
-    raw_test = str(extraction.get("test") or "").strip().lower()
-    test = _TEST_ALIASES.get(raw_test)
+    test = canonical_test_name(extraction.get("test"))
     if test is None:
         raise ExtractionError("incomplete", "test must be t, welch, z, f, chi_square, or r.")
     statistic_s = require_number_str(extraction.get("statistic"), "statistic")

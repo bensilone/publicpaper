@@ -1,4 +1,4 @@
-import datetime,json,collections,datetime as D,time,pp,os
+import datetime,json,collections,datetime as D,time,pp,os,speed
 os.chdir(pp.D)
 def rd(f): return [json.loads(l) for l in open(f)] if os.path.exists(f) else []
 start=float(open("run_start").read()); t=lambda r:D.datetime.fromisoformat(r["ts"]).timestamp()
@@ -17,5 +17,5 @@ for i,c in enumerate(C[:6]):
     o=b.get(c["login"],c); print(i+1,c["login"],c["score"],"+%d"%(c["score"]-o["score"]),c["submissions"],c["confirmed_checks"],c["papers_helped"])
 known={r["lease_id"] for r in rd("leases.jsonl")}
 for x in pp.call("GET","/api/me/leases")[1].get("open_leases",[]):
-    if x["lease_id"] not in known and datetime.datetime.fromisoformat(x["expires_at"]).timestamp()-time.time()<27*60: print("orphan released",x["lease_id"][:8],pp.call("POST",f"/api/assignments/{x['lease_id']}/release",{"reason":"skip"})[0])
+    if x["lease_id"] not in known and datetime.datetime.fromisoformat(x["expires_at"]).timestamp()-time.time()<27*60: print("orphan released",x["lease_id"][:8],pp.call("POST",f"/api/assignments/{x['lease_id']}/release",{"reason":"skip"})[0]); speed.closed(pp.D,x["lease_id"])
 print("guard_blocks",len(rd("guard.jsonl")))

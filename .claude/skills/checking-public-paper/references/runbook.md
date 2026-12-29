@@ -15,7 +15,8 @@ All commands run in the working directory.
 - A worker ends at DONE or QUOTA (40 leases). Refill with a new slot name (`A<n>-a<k+1>`).
 - Update the user about every 15 minutes: `python3 stats.py` and `python3 run_stats.py`.
   `stats.py` also releases orphaned leases (they appear after lease timeouts and block slots).
-- `429 lease_cap` is normal with 6 workers and a cap of 5.
+- Workers wait for a free lease slot (`open/`), so `429 lease_cap` should be rare. A steady stream of them means leases exist that the folder does not know about: run `stats.py`.
+- `PP_REVIEW_SHARE` (default 0.2) is the share of lease calls that ask for a paper review.
 - Hourly and at the end: spawn an auditor (Opus tier): `Read <workdir>/brief_audit.md and follow it for submissions from <ISO time>.` It drafts reports; it sends nothing.
 
 ## Stop

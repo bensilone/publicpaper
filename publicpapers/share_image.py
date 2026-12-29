@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 1200
 HEIGHT = 630
-CACHE_PREFIX = "share"
+CACHE_PREFIX = "share/v2"
 
 _BG = (18, 22, 28)
 _INK = (244, 246, 248)
@@ -105,9 +105,12 @@ def render_share_png(card: dict) -> bytes:
     reported = reported.strip() or "Reported value"
     if reported.lower().startswith("reported "):
         reported = reported[9:].strip()
-    recomputed = recomputed.strip() or str(card.get("recomputed") or "Recomputed from the paper")
-    if recomputed.lower().startswith("recomputed"):
-        recomputed = recomputed
+    recomputed = recomputed.strip() or str(card.get("recomputed") or "the paper's own numbers")
+    lowered = recomputed.lower()
+    for prefix in ("recomputed from the paper's own numbers:", "recomputed from", "recomputed:", "recomputed"):
+        if lowered.startswith(prefix):
+            recomputed = recomputed[len(prefix):].strip(" :")
+            break
 
     box_top = y + 16
     draw.rounded_rectangle((68, box_top, WIDTH - 68, box_top + 210), radius=12, fill=_BG, outline=_LINE, width=1)

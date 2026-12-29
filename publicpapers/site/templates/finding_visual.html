@@ -20,6 +20,20 @@
     <text class="finding-visual-label" x="8" y="52">{{ card.visual.recomputed_label }}</text>
     <rect class="finding-visual-bar-recomputed" x="8" y="58" width="{{ card.visual.recomputed_width }}" height="12" rx="2"/>
   </svg>
+  {% elif card.visual.kind == "grim_line" %}
+  <svg class="finding-visual" viewBox="0 0 320 64" role="img" aria-label="{{ card.visual.alt }}">
+    <line class="finding-visual-axis" x1="16" y1="28" x2="304" y2="28"/>
+    <line class="finding-visual-recomputed-tick" x1="{{ card.visual.low_x }}" y1="16" x2="{{ card.visual.low_x }}" y2="40"/>
+    <line class="finding-visual-recomputed-tick" x1="{{ card.visual.high_x }}" y1="16" x2="{{ card.visual.high_x }}" y2="40"/>
+    <circle class="finding-visual-reported" cx="{{ card.visual.printed_x }}" cy="28" r="5"/>
+    <text class="finding-visual-label" x="{{ card.visual.low_x }}" y="56">{{ card.visual.low_label }}</text>
+    <text class="finding-visual-label" x="{{ card.visual.high_x }}" y="56">{{ card.visual.high_label }}</text>
+    <text class="finding-visual-label" x="{{ card.visual.printed_x }}" y="14">{{ card.visual.printed_label }}</text>
+  </svg>
+  <p class="finding-visual-legend">
+    <span class="finding-visual-key finding-visual-key-reported">Printed mean</span>
+    <span class="finding-visual-key finding-visual-key-recomputed">Nearest possible means</span>
+  </p>
   {% elif card.visual.kind == "interval" %}
   <svg class="finding-visual" viewBox="0 0 320 48" role="img" aria-label="{{ card.visual.alt }}">
     <line class="finding-visual-axis" x1="16" y1="24" x2="304" y2="24"/>

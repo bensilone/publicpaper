@@ -49,7 +49,7 @@
 </form>
 {% if findings %}
   {% if view == "list" %}
-  <div class="finding-table-wrap">
+  <div class="finding-table-wrap findings-table-desktop">
     <table class="findings-table">
       <thead>
         <tr>
@@ -86,6 +86,21 @@
       </tbody>
     </table>
   </div>
+  <ul class="findings-stack">
+    {% for card in findings %}
+    <li class="findings-stack-row">
+      <p class="findings-stack-title"><a href="{{ card.permalink }}">{{ card.title }}</a></p>
+      <p class="findings-stack-line">{{ card.before_after }}</p>
+      <p class="findings-stack-meta">
+        {% if card.journal %}{{ card.journal }}{% endif %}
+        {% if card.journal and card.year %} · {% endif %}
+        {% if card.year %}{{ card.year }}{% endif %}
+        · Cited {{ "{:,}".format(card.cited_by_count or 0) }}
+        · Impact {{ "%.2f"|format(card.impact_score or 0) }}
+      </p>
+    </li>
+    {% endfor %}
+  </ul>
   {% else %}
   <ul class="impact-wall">
     {% for card in findings %}

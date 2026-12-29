@@ -118,6 +118,34 @@ def test_pvalue_before_after_line_matches_the_requested_shape():
     assert "t(28) = 0.83" in line
     assert "p = 0.41" in line
     assert "→" in line
+    assert "recomputed" not in line.casefold()
+
+
+def test_before_after_lines_do_not_repeat_recomputed():
+    from publicpapers.finding_cards import before_after_line
+    from publicpapers.service import FINDING_KINDS
+
+    samples = {
+        "grim": {"check": "grim", "mean": "4.51", "n": 10},
+        "pvalue": {"check": "pvalue", "p_reported": "0.03", "p_recomputed": 0.41, "statistic": 0.83, "df": 28, "test": "t"},
+        "arm_sum": {"check": "arm_sum", "parts": ["12", "15"], "total": "30"},
+        "effect_ci": {"check": "effect_ci", "estimate": "1.82", "ci_low": "0.91", "ci_high": "1.44"},
+    }
+    for value, _label in FINDING_KINDS:
+        line = before_after_line(samples.get(value, {"check": value}), "inconsistent")
+        assert line.casefold().count("recomputed") == 0, line
+
+
+def test_grim_visual_marks_the_printed_mean_between_possible_means():
+    from publicpapers.finding_cards import visual_for
+
+    visual = visual_for({"check": "grim", "mean": "4.51", "n": 10}, "statistically_impossible")
+    assert visual is not None
+    assert visual["kind"] == "grim_line"
+    assert visual["low_label"] == "4.50"
+    assert visual["high_label"] == "4.60"
+    assert visual["printed_label"] == "4.51"
+    assert visual["low_x"] < visual["printed_x"] < visual["high_x"]
 
 
 def _seed_visual(session):
@@ -258,6 +286,8 @@ def test_findings_card_wall_and_list_are_url_driven(client):
     assert listed.status_code == 200
     assert 'aria-current="page">List</a>' in listed.text
     assert "<table" in listed.text
+    assert 'class="findings-stack"' in listed.text
+    assert "Impact" in listed.text
     assert "Sleep restriction and working memory" in listed.text
     assert 'href="/findings?view=list&amp;sort=citations"' in listed.text or "sort=citations" in listed.text
 
@@ -328,7 +358,11 @@ def test_finding_permalink_share_image_and_home_strip(client):
 
     home = client.get("/")
     assert home.status_code == 200
-    featured = home.text.split('aria-label="Featured findings"', 1)[1].split('aria-label="Confirm and discover"', 1)[0]
+    assert home.text.index('class="hero"') < home.text.index('id="agent"')
+    assert home.text.index('id="agent"') < home.text.index('aria-label="Featured findings"')
+    assert home.text.index('aria-label="Featured findings"') < home.text.index('aria-label="How it works"')
+    assert home.text.index('aria-label="How it works"') < home.text.index('aria-label="Stats"')
+    featured = home.text.split('aria-label="Featured findings"', 1)[1].split('aria-label="How it works"', 1)[0]
     assert "Finding of the week" in featured
     assert "Sleep restriction and working memory" in featured
     assert "inconsistenc" in featured

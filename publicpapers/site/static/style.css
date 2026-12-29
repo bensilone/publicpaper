@@ -1821,7 +1821,24 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   .finding-card .paper-meta,
   .finding-feed-meta,
   .finding-feed-summary { flex-wrap: wrap; max-width: 100%; }
-  .findings-table { display: block; overflow-x: auto; }
+  .findings-table-desktop { display: none; }
+  .findings-stack {
+    display: grid;
+    gap: 0.7rem;
+    list-style: none;
+    padding: 0;
+    margin: 0.8rem 0 0;
+  }
+  .findings-stack-row {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 0.75rem 0.85rem;
+    min-width: 0;
+  }
+  .findings-stack-title { margin: 0 0 0.3rem; font-weight: 600; }
+  .findings-stack-title a { color: var(--ink); text-decoration: none; }
+  .findings-stack-line { margin: 0 0 0.3rem; }
+  .findings-stack-meta { margin: 0; color: var(--muted); font-size: 0.9rem; }
   .finding-summary,
   .finding-group h2,
   .finding-group h3,
@@ -1904,6 +1921,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 .finding-visual-threshold { stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 3 3; }
 .finding-visual-reported { fill: var(--hue-amber); }
 .finding-visual-recomputed { fill: var(--hue-green); }
+.finding-visual-recomputed-tick { stroke: var(--hue-green); stroke-width: 2; }
 .finding-visual-interval { stroke: var(--hue-blue); stroke-width: 4; }
 .finding-visual-bar-reported { fill: var(--hue-amber); }
 .finding-visual-bar-recomputed { fill: var(--hue-green); }
@@ -1996,10 +2014,20 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 .layer2-fold { margin-top: 0.55rem; }
 .research-leads { margin: 0 0 1.8rem; }
 
+.findings-stack { display: none; }
+
 @media (max-width: 800px) {
   .impact-wall { grid-template-columns: 1fr; }
   .impact-card-hero .impact-before-after { font-size: 1.15rem; }
   .findings-filters input[type="number"] { width: 100%; }
+  .findings-table-desktop { display: none; }
+  .findings-stack {
+    display: grid;
+    gap: 0.7rem;
+    list-style: none;
+    padding: 0;
+    margin: 0.8rem 0 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

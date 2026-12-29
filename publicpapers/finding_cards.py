@@ -112,17 +112,17 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
                 stat_bit = f"{test} = {_fmt_num(statistic)}"
         left = f"Reported p = {_fmt_p(reported)}" if reported is not None else "Reported p-value"
         if recomputed is not None and stat_bit:
-            return f"{left} → recomputed from its {stat_bit}: p = {_fmt_p(recomputed)}"
+            return f"{left} → p = {_fmt_p(recomputed)} from {stat_bit}"
         if recomputed is not None:
-            return f"{left} → recomputed p = {_fmt_p(recomputed)}"
+            return f"{left} → p = {_fmt_p(recomputed)}"
         return left
 
     if check == "grim":
         mean = evidence.get("mean")
         n = evidence.get("n")
         if mean is not None and n is not None:
-            return f"Reported mean = {mean} with n = {n} → recomputed: this mean cannot occur for integer scores"
-        return "Reported mean → recomputed: the mean cannot occur for integer scores of this sample size"
+            return f"Reported mean = {mean} with n = {n} → this mean cannot occur for integer scores"
+        return "Reported mean → this mean cannot occur for integer scores of this sample size"
 
     if check == "grimmer":
         mean = evidence.get("mean")
@@ -136,7 +136,7 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         if n is not None:
             bits.append(f"n = {n}")
         shown = ", ".join(bits) if bits else "mean and sd"
-        return f"Reported {shown} → recomputed: these values cannot occur together for integer scores"
+        return f"Reported {shown} → these values cannot occur together for integer scores"
 
     if check == "arm_sum":
         parts = evidence.get("parts") if isinstance(evidence.get("parts"), list) else []
@@ -145,9 +145,9 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
             summed = _sum_printed(parts)
             shown = " + ".join(str(part) for part in parts)
             if summed is not None:
-                return f"Reported total = {total} → recomputed from {shown}: { _fmt_num(summed) }"
-            return f"Reported total = {total} → recomputed from {shown}"
-        return "Reported total → recomputed: the group counts do not add up"
+                return f"Reported total = {total} → {shown} = {_fmt_num(summed)}"
+            return f"Reported total = {total} → sum of {shown}"
+        return "Reported total → the group counts do not add up"
 
     if check == "effect_ci":
         estimate = evidence.get("estimate")
@@ -156,26 +156,26 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         if estimate is not None and low is not None and high is not None:
             return (
                 f"Reported estimate = {estimate} with interval {low} to {high} → "
-                "recomputed: the estimate does not sit inside that interval"
+                "the estimate does not sit inside that interval"
             )
-        return "Reported estimate → recomputed from its printed interval"
+        return "Reported estimate → outside its printed interval"
 
     if check == "ratio_ci":
         ratio = evidence.get("ratio") or evidence.get("estimate")
         low = evidence.get("ci_low")
         high = evidence.get("ci_high")
         if ratio is not None and low is not None and high is not None:
-            return f"Reported ratio = {ratio} with interval {low} to {high} → recomputed on the log scale"
-        return "Reported ratio interval → recomputed on the log scale"
+            return f"Reported ratio = {ratio} with interval {low} to {high} → the interval does not match on the log scale"
+        return "Reported ratio interval → the interval does not match on the log scale"
 
     if check == "pct_count":
         total = evidence.get("total")
         if total is not None:
-            return f"Reported percentage against total {total} → recomputed from the printed counts"
-        return "Reported percentage → recomputed from the printed counts"
+            return f"Reported percentage against total {total} → the printed counts give a different percentage"
+        return "Reported percentage → the printed counts give a different percentage"
 
     if check == "flow_count":
-        return "Reported participant-flow figures → recomputed from the printed counts"
+        return "Reported participant-flow figures → the printed counts do not match"
 
     if check == "regression_row":
         beta = evidence.get("beta")
@@ -184,30 +184,29 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         recomputed = evidence.get("p_recomputed")
         if beta is not None and se is not None and reported is not None and recomputed is not None:
             return (
-                f"Reported p = {_fmt_p(reported)} → recomputed from beta = {beta}, se = {se}: "
-                f"p = {_fmt_p(recomputed)}"
+                f"Reported p = {_fmt_p(reported)} → p = {_fmt_p(recomputed)} from beta = {beta}, se = {se}"
             )
         if beta is not None and se is not None:
-            return f"Reported regression row → recomputed from beta = {beta} and se = {se}"
-        return "Reported regression row → recomputed from the printed coefficient and standard error"
+            return f"Reported regression row → beta = {beta}, se = {se}"
+        return "Reported regression row → the printed coefficient and standard error do not match"
 
     if check == "sig_stars":
         stars = evidence.get("stars")
         reported = evidence.get("p_reported")
         if stars is not None and reported is not None:
-            return f"Reported marker {stars} with p = {reported} → recomputed from the table legend"
-        return "Reported significance marker → recomputed from the table note's legend"
+            return f"Reported marker {stars} with p = {reported} → the table legend gives a different marker"
+        return "Reported significance marker → the table note's legend gives a different marker"
 
     if check == "pooled_effect":
         pooled = evidence.get("pooled")
         subgroups = evidence.get("subgroups") if isinstance(evidence.get("subgroups"), list) else []
         if pooled is not None and subgroups:
             shown = ", ".join(str(item) for item in subgroups)
-            return f"Reported pooled estimate = {pooled} → recomputed subgroup range from {shown}"
-        return "Reported pooled estimate → recomputed from the subgroup estimates"
+            return f"Reported pooled estimate = {pooled} → outside the subgroup range {shown}"
+        return "Reported pooled estimate → outside the subgroup estimates"
 
     if check == "diagnostic":
-        return "Reported diagnostic rate → recomputed from the printed counts"
+        return "Reported diagnostic rate → the printed counts give a different rate"
 
     if check == "f1":
         printed = evidence.get("f1")
@@ -215,17 +214,16 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         recall = evidence.get("recall")
         if printed is not None and precision is not None and recall is not None:
             return (
-                f"Reported F1 = {printed} → recomputed from precision = {precision} "
-                f"and recall = {recall}"
+                f"Reported F1 = {printed} → precision = {precision} and recall = {recall} give a different F1"
             )
-        return "Reported F1 → recomputed from the printed precision and recall"
+        return "Reported F1 → the printed precision and recall give a different F1"
 
     if check == "segmentation":
         iou = evidence.get("iou")
         dice = evidence.get("dice")
         if iou is not None and dice is not None:
-            return f"Reported IoU = {iou} → recomputed from Dice = {dice}"
-        return "Reported overlap score → recomputed from the printed Dice coefficient"
+            return f"Reported IoU = {iou} → Dice = {dice} gives a different IoU"
+        return "Reported overlap score → the printed Dice coefficient gives a different IoU"
 
     if check == "trial_registry":
         printed = evidence.get("enrollment") or evidence.get("arm_count") or evidence.get("primary_outcome_count")
@@ -238,39 +236,39 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         if printed is not None and registry is not None:
             prefix = f"Registry {nct}: " if nct else ""
             return f"Reported {printed} → {prefix}registry value {registry}"
-        return "Reported trial figure → recomputed from the public registry record"
+        return "Reported trial figure → the public registry record differs"
 
     if check == "reference":
         title = evidence.get("record_title")
         if evidence.get("retracted") is True:
-            return "Printed citation → recomputed: the cited work is marked retracted"
+            return "Printed citation → the cited work is marked retracted"
         if evidence.get("resolved") is False:
-            return "Printed citation → recomputed: the cited identifier did not resolve"
+            return "Printed citation → the cited identifier did not resolve"
         if title:
-            return f"Printed citation → recomputed record: {title}"
-        return "Printed citation → recomputed against the public record"
+            return f"Printed citation → public record: {title}"
+        return "Printed citation → the public record does not match"
 
     if check == "rng_match":
         generator = evidence.get("generator")
         if generator:
-            return f"Printed values → recomputed: they match the seeded generator {generator}"
-        return "Printed values → recomputed against a seeded generator"
+            return f"Printed values → they match the seeded generator {generator}"
+        return "Printed values → they match a seeded generator"
 
     if check == "editorial_notice":
-        return "Publication record → recomputed from the publisher notice"
+        return "Publication record → the publisher notice differs"
 
     if check == "sheet_pattern":
         pattern = evidence.get("pattern")
         if pattern:
-            return f"Printed supplement → recomputed pattern: {pattern}"
-        return "Printed supplement → recomputed from the table values"
+            return f"Printed supplement → pattern: {pattern}"
+        return "Printed supplement → the table values do not match"
 
     if check == "code_consistency":
-        return "Printed values → recomputed from the quoted code or output"
+        return "Printed values → the quoted code or output does not match"
 
     if name:
-        return f"Reported values → recomputed: {_label_text(name)}"
-    return "Reported values → recomputed from the paper's own numbers"
+        return f"Reported values → {_label_text(name)}"
+    return "Reported values → the paper's own numbers do not match"
 
 
 def _sum_printed(parts: list) -> float | None:
@@ -492,20 +490,54 @@ def visual_for(evidence: dict | None, label: str | None = None) -> dict | None:
             }
 
     if check in {"grim", "grimmer"}:
-        mean = evidence.get("mean")
-        n = evidence.get("n")
-        if mean is not None and n is not None:
-            return {
-                "kind": "bars",
-                "alt": f"Printed mean {mean} with n = {n} cannot occur for integer scores",
-                "reported_label": "printed mean",
-                "recomputed_label": "possible integer mean",
-                "reported_width": 180,
-                "recomputed_width": 40,
-                "reported_value": str(mean),
-                "recomputed_value": "none",
-            }
+        return _grim_number_line(evidence)
     return None
+
+
+def _decimal_places(text: str) -> int:
+    cleaned = text.strip()
+    if "." not in cleaned:
+        return 0
+    return len(cleaned.split(".", 1)[1])
+
+
+def _grim_number_line(evidence: dict) -> dict | None:
+    """Printed mean against the nearest means an integer sample of size n can produce."""
+    mean_text = _text(evidence.get("mean"))
+    n_value = _maybe_float(evidence.get("n"))
+    mean = _maybe_float(mean_text)
+    if not mean_text or mean is None or n_value is None or n_value < 1:
+        return None
+    n = int(n_value)
+    places = _decimal_places(mean_text)
+    scaled = mean * n
+    low_k = math.floor(scaled + 1e-9)
+    high_k = math.ceil(scaled - 1e-9)
+    if low_k == high_k:
+        low_k -= 1
+        high_k += 1
+    low = low_k / n
+    high = high_k / n
+    pad = max((high - low) * 0.35, 10 ** (-places) if places else 0.05)
+    axis_low = low - pad
+    axis_high = high + pad
+
+    def shown(value: float) -> str:
+        return f"{value:.{places}f}" if places else f"{value:.4g}"
+
+    return {
+        "kind": "grim_line",
+        "alt": (
+            f"Printed mean {mean_text} with n = {n} sits between the nearest "
+            f"possible means {shown(low)} and {shown(high)}"
+        ),
+        "low_x": round(_scale(low, axis_low, axis_high), 2),
+        "high_x": round(_scale(high, axis_low, axis_high), 2),
+        "printed_x": round(_scale(mean, axis_low, axis_high), 2),
+        "low_label": shown(low),
+        "high_label": shown(high),
+        "printed_label": mean_text,
+    }
 
 
 def _maybe_float(value: object) -> float | None:

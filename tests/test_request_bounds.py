@@ -310,7 +310,7 @@ def test_fetch_public_url_streams_and_caps_bytes(monkeypatch):
         def __exit__(self, *args):
             return False
 
-    monkeypatch.setattr("publicpapers.checks.rng.sources._require_public", lambda url, deadline=None: None)
+    monkeypatch.setattr("publicpapers.checks.rng.sources._require_public", lambda url, deadline=None: "8.8.8.8")
     monkeypatch.setattr("publicpapers.checks.rng.sources.httpx.Client", _Client)
     with pytest.raises(ExtractionError) as caught:
         fetch_public_url("https://example.com/data.csv")

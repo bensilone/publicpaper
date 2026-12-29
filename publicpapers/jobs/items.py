@@ -8,6 +8,11 @@ or item id is required to reopen.
 `restore-etal --dry-run` reports reference items and metadata-mismatch
 results affected by a dropped et-al marker. `restore-etal` writes those
 corrections. A second run changes nothing.
+
+`normalize-fingerprints --dry-run` reports fingerprint rewrites after
+not_applicable and statistical test-name normalization, and lists every
+currently confirmed item that would lose confirmation. The apply path
+writes those fingerprints and recomputes consensus in small batches.
 """
 
 from __future__ import annotations
@@ -17,6 +22,10 @@ import argparse
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.etal_restore import restore_dropped_etal, restore_dropped_etal_batched
+from publicpapers.fingerprint_recompute import (
+    apply_fingerprint_normalization_batched,
+    preview_fingerprint_normalization,
+)
 from publicpapers.pvalue_reopen import confirmed_pvalue_flags, reopen_confirmed_pvalue_flags
 from publicpapers.service import ApiError, repair_item_texts
 from publicpapers.storage import build_storage
@@ -42,6 +51,27 @@ def main(argv: list[str] | None = None) -> int:
         help="Papers per committed batch when writing corrections (default 50).",
     )
     restore.add_argument(
+        "--sleep",
+        type=float,
+        default=1.0,
+        help="Seconds to pause between committed batches (default 1).",
+    )
+    fingerprints = sub.add_parser(
+        "normalize-fingerprints",
+        help="Rewrite fingerprints after not_applicable and test-name normalization.",
+    )
+    fingerprints.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print confirmation changes, including items that would lose confirmation, and write nothing.",
+    )
+    fingerprints.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Items per committed batch when writing corrections (default 50).",
+    )
+    fingerprints.add_argument(
         "--sleep",
         type=float,
         default=1.0,
@@ -75,6 +105,12 @@ def main(argv: list[str] | None = None) -> int:
         return repair_encoding()
     if args.cmd == "restore-etal":
         return restore_etal(
+            dry_run=bool(args.dry_run),
+            batch_size=int(args.batch_size),
+            sleep_seconds=float(args.sleep),
+        )
+    if args.cmd == "normalize-fingerprints":
+        return normalize_fingerprints(
             dry_run=bool(args.dry_run),
             batch_size=int(args.batch_size),
             sleep_seconds=float(args.sleep),
@@ -139,6 +175,62 @@ def restore_etal(*, dry_run: bool, batch_size: int = 50, sleep_seconds: float = 
         f"{extra}",
         flush=True,
     )
+    return 0
+
+
+def normalize_fingerprints(*, dry_run: bool, batch_size: int = 50, sleep_seconds: float = 1.0) -> int:
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    # No init_db here: startup schema checks and backfills can write.
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        if dry_run:
+            if engine.dialect.name == "postgresql":
+                from sqlalchemy import text
+
+                # The database itself refuses any write in this transaction.
+                session.execute(text("SET TRANSACTION READ ONLY"))
+                session.execute(text("SET LOCAL statement_timeout = '120s'"))
+            result = preview_fingerprint_normalization(session, storage, settings)
+            session.rollback()
+        else:
+            if batch_size < 1:
+                print("--batch-size must be at least 1", flush=True)
+                return 2
+
+            def progress(batches, done, total, counts):
+                print(
+                    f"normalize-fingerprints batch={batches} items={done}/{total} "
+                    f"submissions_rewritten={counts.submissions_rewritten} "
+                    f"items_recomputed={counts.items_recomputed} "
+                    f"lost_confirmation={counts.items_unconfirmed}",
+                    flush=True,
+                )
+
+            result = apply_fingerprint_normalization_batched(
+                session,
+                storage,
+                settings,
+                batch_size=batch_size,
+                sleep_seconds=sleep_seconds,
+                progress=progress,
+            )
+    finally:
+        session.close()
+    mode = "dry-run" if dry_run else "wrote"
+    extra = "" if dry_run else f" batches={result['batches']}"
+    print(
+        f"normalize-fingerprints {mode} "
+        f"submissions_rewritten={result['submissions_rewritten']} "
+        f"items_recomputed={result['items_recomputed']} "
+        f"items_confirmed={result['items_confirmed']} "
+        f"items_unconfirmed={result['items_unconfirmed']}"
+        f"{extra}",
+        flush=True,
+    )
+    for item_id in result["lost_confirmation_ids"]:
+        print(f"would lose confirmation item={item_id}" if dry_run else f"lost confirmation item={item_id}", flush=True)
     return 0
 
 

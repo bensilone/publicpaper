@@ -660,7 +660,11 @@ def test_ordinary_draws_stay_inside_the_hundred_paper_cohort(client):
             client,
             doi=f"10.9/cohort-wait-{index}",
             field="biology",
-            texts=[("statistic", MEAN_OK)],
+            texts=[
+                ("statistic", MEAN_OK),
+                ("statistic", MEAN_OK + " Wait."),
+                ("statistic", MEAN_OK + " Later."),
+            ],
         )
         _seed_touch(client, "cohort-seed", items[0])
         outside_items.extend(items)

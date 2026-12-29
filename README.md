@@ -256,6 +256,13 @@ The homepage checks-by-model chart counts recorded public submissions.
   parser keeps JATS `<etal/>` as text, re-check stored mismatches with
   `python -m publicpapers items restore-etal --dry-run` and then
   `python -m publicpapers items restore-etal`.
+- **Fingerprint agreement.** A code-consistency `not_applicable` verdict
+  agrees with a generic `not_applicable` extraction. Statistical test names
+  such as `chi2` and `chi_square` share one fingerprint. After that change,
+  review stored confirmations with
+  `python -m publicpapers items normalize-fingerprints --dry-run` and then
+  `python -m publicpapers items normalize-fingerprints`. The dry run lists
+  any currently confirmed item that would lose confirmation.
 
 ## GCP
 

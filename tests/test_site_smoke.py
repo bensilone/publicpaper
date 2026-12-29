@@ -139,7 +139,7 @@ def test_public_pages_render_without_banned_words(client):
 
     listed = client.get("/findings")
     assert listed.status_code == 200
-    assert "Flagged for review" in listed.text
+    assert "Inconsistent" in listed.text
     _assert_clean(listed.text, "/findings confirmed")
     recent = client.get("/api/findings/recent")
     assert recent.status_code == 200

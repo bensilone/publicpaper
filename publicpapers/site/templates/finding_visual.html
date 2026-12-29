@@ -1,0 +1,49 @@
+{% if card.visual %}
+  {% if card.visual.kind == "number_line" %}
+  <svg class="finding-visual" viewBox="0 0 320 56" role="img" aria-label="{{ card.visual.alt }}">
+    <line class="finding-visual-axis" x1="{{ card.visual.x1 }}" y1="{{ card.visual.axis_y }}" x2="{{ card.visual.x2 }}" y2="{{ card.visual.axis_y }}"/>
+    <line class="finding-visual-threshold" x1="{{ card.visual.threshold_x }}" y1="16" x2="{{ card.visual.threshold_x }}" y2="40"/>
+    <circle class="finding-visual-reported" cx="{{ card.visual.reported_x }}" cy="{{ card.visual.axis_y }}" r="5"/>
+    <circle class="finding-visual-recomputed" cx="{{ card.visual.recomputed_x }}" cy="{{ card.visual.axis_y }}" r="5"/>
+    <text class="finding-visual-label" x="16" y="52">{{ card.visual.min_label }}</text>
+    <text class="finding-visual-label" x="292" y="52">{{ card.visual.max_label }}</text>
+    <text class="finding-visual-label" x="{{ card.visual.threshold_x }}" y="14">{{ card.visual.threshold_label }}</text>
+  </svg>
+  <p class="finding-visual-legend">
+    <span class="finding-visual-key finding-visual-key-reported">Reported</span>
+    <span class="finding-visual-key finding-visual-key-recomputed">Recomputed</span>
+  </p>
+  {% elif card.visual.kind == "bars" %}
+  <svg class="finding-visual" viewBox="0 0 320 72" role="img" aria-label="{{ card.visual.alt }}">
+    <text class="finding-visual-label" x="8" y="18">{{ card.visual.reported_label }}</text>
+    <rect class="finding-visual-bar-reported" x="8" y="24" width="{{ card.visual.reported_width }}" height="12" rx="2"/>
+    <text class="finding-visual-label" x="8" y="52">{{ card.visual.recomputed_label }}</text>
+    <rect class="finding-visual-bar-recomputed" x="8" y="58" width="{{ card.visual.recomputed_width }}" height="12" rx="2"/>
+  </svg>
+  {% elif card.visual.kind == "grim_line" %}
+  <svg class="finding-visual" viewBox="0 0 320 64" role="img" aria-label="{{ card.visual.alt }}">
+    <line class="finding-visual-axis" x1="16" y1="28" x2="304" y2="28"/>
+    <line class="finding-visual-recomputed-tick" x1="{{ card.visual.low_x }}" y1="16" x2="{{ card.visual.low_x }}" y2="40"/>
+    <line class="finding-visual-recomputed-tick" x1="{{ card.visual.high_x }}" y1="16" x2="{{ card.visual.high_x }}" y2="40"/>
+    <circle class="finding-visual-reported" cx="{{ card.visual.printed_x }}" cy="28" r="5"/>
+    <text class="finding-visual-label" x="{{ card.visual.low_x }}" y="56">{{ card.visual.low_label }}</text>
+    <text class="finding-visual-label" x="{{ card.visual.high_x }}" y="56">{{ card.visual.high_label }}</text>
+    <text class="finding-visual-label" x="{{ card.visual.printed_x }}" y="14">{{ card.visual.printed_label }}</text>
+  </svg>
+  <p class="finding-visual-legend">
+    <span class="finding-visual-key finding-visual-key-reported">Printed mean</span>
+    <span class="finding-visual-key finding-visual-key-recomputed">Nearest possible means</span>
+  </p>
+  {% elif card.visual.kind == "interval" %}
+  <svg class="finding-visual" viewBox="0 0 320 48" role="img" aria-label="{{ card.visual.alt }}">
+    <line class="finding-visual-axis" x1="16" y1="24" x2="304" y2="24"/>
+    <line class="finding-visual-interval" x1="{{ card.visual.low_x }}" y1="24" x2="{{ card.visual.high_x }}" y2="24"/>
+    <line class="finding-visual-interval" x1="{{ card.visual.low_x }}" y1="16" x2="{{ card.visual.low_x }}" y2="32"/>
+    <line class="finding-visual-interval" x1="{{ card.visual.high_x }}" y1="16" x2="{{ card.visual.high_x }}" y2="32"/>
+    {% if card.visual.null_x %}
+    <line class="finding-visual-threshold" x1="{{ card.visual.null_x }}" y1="12" x2="{{ card.visual.null_x }}" y2="36"/>
+    {% endif %}
+    <circle class="finding-visual-reported" cx="{{ card.visual.estimate_x }}" cy="24" r="5"/>
+  </svg>
+  {% endif %}
+{% endif %}

@@ -108,13 +108,24 @@ def payload_is_complete(payload: dict) -> bool:
             not isinstance(rows[0], dict) or "layer2_reviews" not in rows[0]
         ):
             return False
+    if "finding_of_the_week" not in payload or "featured_findings" not in payload:
+        return False
+    if not isinstance(payload.get("featured_findings"), list):
+        return False
+    headline = payload.get("inconsistency_headline")
+    if not isinstance(headline, dict) or "text" not in headline:
+        return False
     return True
 
 
 def build_homepage_payload(session: Session) -> dict:
     """Live public snapshot. Refresh uses this, not the short caches."""
+    from publicpapers.inconsistent import featured_findings, refresh_impact_scores
+
     stats = public_stats(session, cache_seconds=0)
+    refresh_impact_scores(session)
     findings = recent_finding_papers(session, limit=10)
+    featured = featured_findings(session)
     windows = dict(parse_leaderboard_window(window) for window in LEADERBOARD_WINDOWS)
     leaderboards = leaderboard_snapshot_rows(
         session, windows, limit=LEADERBOARD_PAGE_LIMIT
@@ -126,6 +137,9 @@ def build_homepage_payload(session: Session) -> dict:
             "findings": findings["papers"],
             "leaders": leaders,
             "leaderboards": leaderboards,
+            "finding_of_the_week": featured["finding_of_the_week"],
+            "featured_findings": featured["featured_findings"],
+            "inconsistency_headline": featured["inconsistency_headline"],
         }
     )
 

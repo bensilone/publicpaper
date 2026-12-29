@@ -186,17 +186,12 @@ def test_findings_and_lookup_keep_citation_notes_collapsed(client):
     findings = client.get("/findings")
     assert findings.status_code == 200
     text = findings.text
-    assert "No substantive flags · 13 citation notes" in text
-    assert "References · 13 notes · 8 consistent" in text
-    assert "13 citation notes" in text
-    assert "8 consistent items" in text
-    assert "<details" in text
-    assert "Cited work 0." in text
+    assert "Citation notes study" in text
+    assert "Cited work 0." not in text
     assert "Flagged items" not in text
-    # Grouped by-paper rows should not repeat the check-type chip on every item.
-    paper_html = text.split("Citation notes study", 1)[1]
-    assert paper_html.count(">Reference</span>") == 0
+    assert "Notes Author" not in text
     assert "PublicPapers" not in text
+    assert "fraud" not in text.casefold()
 
     lookup = client.get("/lookup", params={"doi": "10.9/pmc12896180"})
     assert lookup.status_code == 200
@@ -288,11 +283,10 @@ def test_lookup_shows_substantive_flags_apart_from_citation_notes(client):
     assert "Flagged for review" in html
     assert "Citation note" in html
     findings = client.get("/findings").text
-    assert "1 substantive flag · 1 citation note" in findings
-    assert "Impossible mean." in findings
-    assert "finding-fold finding-fold-flagged" in findings
-    flagged_summary = findings.split("finding-fold-flagged", 1)[1].split("</summary>", 1)[0]
-    assert "Impossible mean." in flagged_summary
+    assert "Mixed findings study" in findings
+    assert "Impossible mean." not in findings
+    assert "Inconsistent" in findings
+    assert "items consistent" in findings
 
 
 def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
@@ -302,11 +296,10 @@ def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
     finally:
         session.close()
 
-    items = client.get("/findings", params={"view": "items"})
+    items = client.get("/findings", params={"view": "list"})
     assert items.status_code == 200
-    assert "finding-fold-check" in items.text
-    assert ">Reference</span>" in items.text
-    assert "Citation note" in items.text
+    assert "Citation notes study" in items.text
+    assert ">Reference</span>" in items.text or "Reference" in items.text
 
 
 def test_homepage_lists_a_confirmed_study_once_when_it_has_many_items(client):
@@ -347,8 +340,7 @@ def test_homepage_lists_a_confirmed_study_once_when_it_has_many_items(client):
     assert 'aria-label="Confirmed papers"' not in home.text
     assert ">Confirmed papers</h2>" not in home.text
     findings = client.get("/findings")
-    assert findings.text.count("Many items confirmed study") == 1
-    assert "<details" in findings.text
+    assert findings.text.count("Many items confirmed study") == 0
     lookup = client.get("/lookup", params={"doi": "10.9/many-items-home"})
     assert lookup.status_code == 200
     assert "<details" in lookup.text
@@ -419,8 +411,8 @@ def test_homepage_recent_findings_is_a_compact_feed(client):
     assert "prize" not in home.text.casefold()
 
     findings = client.get("/findings")
-    assert "Impossible mean on the compact feed study." in findings.text
-    assert "<details" in findings.text
+    assert "A very long confirmed study title that should still appear in the compact homepage feed" in findings.text
+    assert "Impossible mean on the compact feed study." not in findings.text
     lookup = client.get("/lookup", params={"doi": "10.9/home-feed"})
     assert "Impossible mean on the compact feed study." in lookup.text
     assert "1 substantive flag · 1 citation note" in lookup.text

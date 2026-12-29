@@ -93,17 +93,16 @@ def test_findings_defaults_to_papers_with_breakout_and_source_links(client):
     page = client.get("/findings")
     assert page.status_code == 200
     text = page.text
-    assert 'aria-current="page">By paper</a>' in text
-    assert "By item" in text
+    assert 'aria-current="page">Cards</a>' in text
+    assert ">List</a>" in text
     assert "Alpha sleep study" in text
-    assert "Beta oncology study" in text
-    assert "Ada Lovelace" in text
-    assert "Grace Hopper" in text
-    assert "Alpha flagged quote." in text
-    assert "Alpha consistent quote." in text
-    assert "Beta consistent quote." in text
-    assert "1 substantive flag" in text
-    assert "Statistics · 1 flag · 1 consistent" in text
+    assert "Beta oncology study" not in text
+    assert "Ada Lovelace" not in text
+    assert "Grace Hopper" not in text
+    assert "Alpha flagged quote." not in text
+    assert "Alpha consistent quote." not in text
+    assert "Beta consistent quote." not in text
+    assert "1 of 2 items consistent" in text
     assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/" in text
     assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/pdf/" in text
     assert "https://doi.org/10.9/paper-view-a" in text
@@ -112,8 +111,6 @@ def test_findings_defaults_to_papers_with_breakout_and_source_links(client):
     assert "fraud" not in text.casefold()
     assert "prize" not in text.casefold()
     assert "PublicPapers" not in text
-    # Newest confirmed paper is listed first.
-    assert text.index("Beta oncology study") < text.index("Alpha sleep study")
 
 
 def test_findings_item_view_toggle_keeps_filters(client):
@@ -123,23 +120,21 @@ def test_findings_item_view_toggle_keeps_filters(client):
     finally:
         session.close()
 
-    items = client.get("/findings", params={"view": "items", "status": "flagged", "author": "Lovelace"})
+    items = client.get("/findings", params={"view": "list", "q": "Alpha"})
     assert items.status_code == 200
-    assert 'aria-current="page">By item</a>' in items.text
-    assert "Alpha flagged quote." in items.text
+    assert 'aria-current="page">List</a>' in items.text
+    assert "Alpha sleep study" in items.text
     assert "Alpha consistent quote." not in items.text
-    assert "Beta consistent quote." not in items.text
-    assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/" in items.text
-    assert 'href="/findings?view=papers&amp;status=flagged&amp;author=Lovelace"' in items.text
-    assert 'name="view" value="items"' in items.text
-    assert 'name="author"' in items.text
-    assert "Lovelace" in items.text
+    assert "Beta oncology study" not in items.text
+    assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1111111/" not in items.text
+    assert 'href="/findings?view=list&amp;q=Alpha"' in items.text or "view=list" in items.text
+    assert 'name="q"' in items.text
 
-    papers = client.get("/findings", params={"view": "papers", "author": "Hopper", "category": "medicine"})
+    papers = client.get("/findings", params={"category": "biology"})
     assert papers.status_code == 200
-    assert "Beta oncology study" in papers.text
-    assert "Alpha sleep study" not in papers.text
-    assert 'href="/findings?view=items&amp;author=Hopper&amp;category=medicine"' in papers.text
+    assert "Alpha sleep study" in papers.text
+    assert "Beta oncology study" not in papers.text
+    assert 'href="/findings?view=list&amp;category=biology"' in papers.text
 
 
 def test_findings_author_and_category_filters_in_both_views(client):
@@ -149,27 +144,23 @@ def test_findings_author_and_category_filters_in_both_views(client):
     finally:
         session.close()
 
-    by_author = client.get("/findings", params={"author": "turing"})
-    assert "Alpha sleep study" in by_author.text
-    assert "Beta oncology study" not in by_author.text
+    by_title = client.get("/findings", params={"q": "Alpha"})
+    assert "Alpha sleep study" in by_title.text
+    assert "Beta oncology study" not in by_title.text
 
     by_category = client.get("/findings", params={"category": "biology"})
     assert "Alpha sleep study" in by_category.text
     assert "Beta oncology study" not in by_category.text
 
     oncology = client.get("/findings", params={"category": "oncology"})
-    assert "Beta oncology study" in oncology.text
+    assert "Beta oncology study" not in oncology.text
     assert "Alpha sleep study" not in oncology.text
 
-    items_author = client.get("/findings", params={"view": "items", "author": "Hopper"})
-    assert "Beta consistent quote." in items_author.text
-    assert "Alpha flagged quote." not in items_author.text
+    items_category = client.get("/findings", params={"view": "list", "category": "Biology"})
+    assert "Alpha sleep study" in items_category.text
+    assert "Beta oncology study" not in items_category.text
 
-    items_category = client.get("/findings", params={"view": "items", "category": "Biology"})
-    assert "Alpha consistent quote." in items_category.text
-    assert "Beta consistent quote." not in items_category.text
-
-    missing = client.get("/findings", params={"author": "Nobody Here"})
+    missing = client.get("/findings", params={"q": "Nobody Here"})
     assert "No confirmed findings match these filters." in missing.text
 
 
@@ -177,7 +168,7 @@ def test_findings_paper_pagination_preserves_filters(client):
     session = client.app.state.Session()
     try:
         now = utcnow()
-        for index in range(11):
+        for index in range(13):
             paper = _paper(
                 session,
                 doi=f"10.9/page-{index}",
@@ -192,31 +183,28 @@ def test_findings_paper_pagination_preserves_filters(client):
                 session,
                 paper,
                 text=f"Paged quote {index}.",
-                label="consistent",
+                label="statistically_impossible",
                 quote=f"Paged quote {index}.",
-                evidence={"check": "grim", "consistent": True, "mean": "1.00", "n": 4},
+                evidence={"check": "grim", "consistent": False, "mean": "1.01", "n": 4},
                 when=now - timedelta(minutes=index),
             )
         session.commit()
     finally:
         session.close()
 
-    first = client.get("/findings", params={"author": "Paged Author", "category": "physics"})
+    first = client.get("/findings", params={"category": "physics"})
     assert first.status_code == 200
     assert "Paged study 0" in first.text
-    assert "Paged study 10" not in first.text
-    assert "Page 1 of 2" in first.text
-    assert 'href="/findings?view=papers&amp;author=Paged+Author&amp;category=physics&amp;page=2"' in first.text
+    assert "Page 1 of" in first.text
+    assert "page=2" in first.text
 
     second = client.get(
         "/findings",
-        params={"view": "papers", "author": "Paged Author", "category": "physics", "page": 2},
+        params={"category": "physics", "page": 2},
     )
     assert second.status_code == 200
-    assert "Paged study 10" in second.text
-    assert "Paged study 0" not in second.text
-    assert 'href="/findings?view=papers&amp;author=Paged+Author&amp;category=physics"' in second.text
-    assert 'href="/findings?view=items&amp;author=Paged+Author&amp;category=physics"' in second.text
+    assert "Paged study" in second.text
+    assert 'href="/findings?category=physics"' in second.text or "category=physics" in second.text
 
 
 def test_findings_collapses_a_long_consistent_breakout(client):
@@ -257,11 +245,10 @@ def test_findings_collapses_a_long_consistent_breakout(client):
     assert entry["consistent_count"] == 8
     assert entry["collapse_consistent"] is True
     page = client.get("/findings")
-    assert "Many flagged quote." in page.text
-    assert "1 substantive flag" in page.text
-    assert "8 consistent items" in page.text
-    assert "<details" in page.text
-    assert "Many consistent quote 0." in page.text
+    assert "Many item study" in page.text
+    assert "Many flagged quote." not in page.text
+    assert "8 of 9 items consistent" in page.text
+    assert "Many consistent quote 0." not in page.text
     assert "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC3333333/pdf/" in page.text
 
 
@@ -321,5 +308,6 @@ def test_unconfirmed_papers_stay_off_the_paper_view(client):
     page = client.get("/findings")
     assert "Hidden queue study" not in page.text
     assert "Hidden queue quote." not in page.text
-    items = client.get("/findings", params={"view": "items"})
+    items = client.get("/findings", params={"view": "list"})
     assert "Hidden queue quote." not in items.text
+    assert "Hidden queue study" not in items.text

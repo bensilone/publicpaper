@@ -4,23 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Public Paper{% endblock %}</title>
-  <meta name="description" content="Public Paper. Advancing research, together.">
+  <meta name="description" content="{% block meta_description %}Public Paper. Advancing research, together.{% endblock %}">
   <link rel="canonical" href="{{ canonical_origin }}{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
   <meta property="og:site_name" content="Public Paper">
-  <meta property="og:title" content="Public Paper">
-  <meta property="og:description" content="Advancing research, together.">
+  <meta property="og:title" content="{% block og_title %}Public Paper{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}Advancing research, together.{% endblock %}">
   <meta property="og:url" content="{{ canonical_origin }}{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="{{ canonical_origin }}/static/og-image.png">
+  <meta property="og:image" content="{% block og_image %}{{ canonical_origin }}/static/og-image.png{% endblock %}">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Public Paper — Advancing research, together.">
+  <meta property="og:image:alt" content="{% block og_image_alt %}Public Paper — Advancing research, together.{% endblock %}">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Public Paper">
-  <meta name="twitter:description" content="Advancing research, together.">
-  <meta name="twitter:image" content="{{ canonical_origin }}/static/og-image.png">
-  <meta name="twitter:image:alt" content="Public Paper — Advancing research, together.">
+  <meta name="twitter:title" content="{% block twitter_title %}Public Paper{% endblock %}">
+  <meta name="twitter:description" content="{% block twitter_description %}Advancing research, together.{% endblock %}">
+  <meta name="twitter:image" content="{% block twitter_image %}{{ canonical_origin }}/static/og-image.png{% endblock %}">
+  <meta name="twitter:image:alt" content="{% block twitter_image_alt %}Public Paper — Advancing research, together.{% endblock %}">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="/static/site.webmanifest">
   <script src="/static/theme.js"></script>

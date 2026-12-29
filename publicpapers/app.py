@@ -723,7 +723,12 @@ def create_app(settings: Settings) -> FastAPI:
             stats = snapshot["stats"]
             findings_papers = snapshot["findings"]
             leaders = snapshot["leaders"]
+            finding_of_the_week = snapshot.get("finding_of_the_week")
+            featured_cards = snapshot.get("featured_findings") or []
+            inconsistency_headline = snapshot.get("inconsistency_headline") or {}
         else:
+            from publicpapers.inconsistent import featured_findings
+
             stats = public_stats(session, cache_seconds=settings.stats_cache_seconds)
             findings = recent_finding_papers(session, limit=10)
             leaders = leaderboard_rows(
@@ -734,6 +739,10 @@ def create_app(settings: Settings) -> FastAPI:
                 settings=settings,
             )
             findings_papers = findings["papers"]
+            featured = featured_findings(session)
+            finding_of_the_week = featured["finding_of_the_week"]
+            featured_cards = featured["featured_findings"]
+            inconsistency_headline = featured["inconsistency_headline"]
         base = settings.public_base_url.rstrip("/")
         response = templates.TemplateResponse(
             request,
@@ -748,6 +757,9 @@ def create_app(settings: Settings) -> FastAPI:
                 "models": pie_wedges(stats.get("checks_by_model") or []),
                 "findings": findings_papers,
                 "leaders": leaders,
+                "finding_of_the_week": finding_of_the_week,
+                "featured_findings": featured_cards,
+                "inconsistency_headline": inconsistency_headline,
                 "fields": FIELDS,
                 "field_labels": FIELD_LABELS,
                 "agent_prompt": agent_prompt(base),
@@ -812,104 +824,182 @@ def create_app(settings: Settings) -> FastAPI:
             cache_seconds=settings.stats_cache_seconds if cached else 0,
         )
 
-    def _findings_href(
-        *,
-        view: str,
-        status: str = "",
-        kind: str = "",
-        author: str = "",
-        category: str = "",
-        page: int | None = None,
-    ) -> str:
-        params: list[tuple[str, str]] = [("view", view)]
-        if status:
-            params.append(("status", status))
-        if kind:
-            params.append(("kind", kind))
-        if author:
-            params.append(("author", author))
-        if category:
-            params.append(("category", category))
-        if page is not None and page > 1:
-            params.append(("page", str(page)))
-        return "/findings?" + urlencode(params)
-
     @app.get("/findings", response_class=HTMLResponse)
     def findings_page(
         request: Request,
         page: int = 1,
-        status: str = "",
         kind: str = "",
-        author: str = "",
         category: str = "",
         view: str = "",
+        sort: str = "",
+        journal: str = "",
+        year: str = "",
+        q: str = "",
         session: Session = Depends(db_session),
     ):
-        status = status if status in {"consistent", "flagged"} else ""
-        kind = kind if kind in {value for value, _label in FINDING_KINDS} else ""
-        view = "items" if view == "items" else "papers"
-        author = " ".join(author.split())[:120]
-        category = " ".join(category.split())[:80]
-        if category:
-            try:
-                category = resolve_topic_name(category) or ""
-            except ValueError:
-                pass
-        if page < 1:
-            page = 1
-        if view == "items":
-            payload = recent_findings(
-                session,
-                limit=FINDINGS_ITEM_PAGE_SIZE,
-                page=page,
-                status=status or None,
-                kind=kind or None,
-                author=author or None,
-                category=category or None,
-            )
-            papers = []
-            findings = payload["findings"]
-        else:
-            payload = recent_finding_papers(
-                session,
-                limit=FINDINGS_PAPER_PAGE_SIZE,
-                page=page,
-                status=status or None,
-                kind=kind or None,
-                author=author or None,
-                category=category or None,
-            )
-            papers = payload["papers"]
-            findings = []
-        page_count = max(1, (payload["total"] + payload["limit"] - 1) // payload["limit"])
+        from publicpapers.inconsistent import findings_href, list_inconsistent_findings
+
+        payload = list_inconsistent_findings(
+            session,
+            page=page,
+            view=view or "cards",
+            sort=sort or "impact",
+            kind=kind,
+            category=category,
+            journal=journal,
+            year=year,
+            q=q,
+        )
         href_args = {
-            "status": status,
-            "kind": kind,
-            "author": author,
-            "category": category,
+            "view": payload["view"],
+            "sort": payload["sort"],
+            "kind": payload["kind"],
+            "category": payload["category"],
+            "journal": payload["journal"],
+            "year": payload["year"],
+            "q": payload["q"],
         }
+        page_n = payload["page"]
+        page_count = payload["page_count"]
         return templates.TemplateResponse(
             request,
             "findings.html",
             {
-                "view": view,
-                "papers": papers,
-                "findings": findings,
-                "page": payload["page"],
-                "limit": payload["limit"],
-                "total": payload["total"],
-                "status": status,
-                "kind": kind,
-                "author": author,
-                "category": category,
+                **payload,
                 "kinds": FINDING_KINDS,
                 "categories": findings_category_choices(),
-                "page_count": page_count,
-                "papers_href": _findings_href(view="papers", **href_args),
-                "items_href": _findings_href(view="items", **href_args),
-                "prev_href": _findings_href(view=view, page=page - 1, **href_args) if page > 1 else "",
-                "next_href": _findings_href(view=view, page=page + 1, **href_args) if page < page_count else "",
-                "filtered": bool(status or kind or author or category),
+                "cards_href": findings_href(**{**href_args, "view": "cards"}),
+                "list_href": findings_href(**{**href_args, "view": "list"}),
+                "sort_hrefs": {
+                    name: findings_href(**{**href_args, "view": "list", "sort": name})
+                    for name in ("impact", "date", "citations", "discrepancy", "confirmations")
+                },
+                "prev_href": findings_href(**href_args, page=page_n - 1) if page_n > 1 else "",
+                "next_href": findings_href(**href_args, page=page_n + 1) if page_n < page_count else "",
+            },
+        )
+
+    @app.get("/findings/{item_id}/share.png")
+    def finding_share_image(item_id: str, session: Session = Depends(db_session)):
+        from publicpapers.inconsistent import load_finding
+        from publicpapers.share_image import load_or_render
+
+        card = load_finding(session, item_id)
+        if card is None:
+            return Response(status_code=404)
+        png = load_or_render(app.state.storage, card["item_id"], card)
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/findings/{item_id}", response_class=HTMLResponse)
+    def finding_detail_page(item_id: str, request: Request, session: Session = Depends(db_session)):
+        from publicpapers.inconsistent import load_finding
+
+        card = load_finding(session, item_id)
+        if card is None:
+            return templates.TemplateResponse(
+                request,
+                "finding_detail.html",
+                {
+                    "card": {
+                        "title": "Finding",
+                        "before_after": "This finding is not public.",
+                        "explanation": "",
+                        "share_image": "/static/og-image.png",
+                        "journal": None,
+                        "year": None,
+                        "math_steps": [],
+                        "quote": "",
+                        "source_href": "",
+                        "doi": "",
+                        "item_id": "",
+                        "paper_id": "",
+                        "permalink": "/findings",
+                    },
+                    "share_href": "/findings",
+                    "missing": True,
+                },
+                status_code=404,
+            )
+        origin = (settings.public_base_url or "").rstrip("/")
+        permalink = f"{origin}{card['permalink']}"
+        share_href = "https://x.com/intent/post?" + urlencode(
+            {"text": card["share_text"], "url": permalink}
+        )
+        return templates.TemplateResponse(
+            request,
+            "finding_detail.html",
+            {"card": card, "share_href": share_href, "missing": False},
+        )
+
+    @app.get("/reports", response_class=HTMLResponse)
+    def reports_page(
+        request: Request,
+        item_id: str = "",
+        paper_id: str = "",
+        session: Session = Depends(db_session),
+    ):
+        contributor = _session_contributor(request, session)
+        origin = (settings.public_base_url or "").rstrip("/")
+        page_url = origin + request.url.path
+        if item_id:
+            page_url = f"{origin}/findings/{item_id}"
+        return templates.TemplateResponse(
+            request,
+            "reports.html",
+            {
+                "item_id": item_id[:36],
+                "paper_id": paper_id[:36],
+                "page_url": page_url,
+                "signed_in": contributor is not None,
+                "submitted": False,
+                "error": "",
+            },
+        )
+
+    @app.post("/reports", response_class=HTMLResponse)
+    async def reports_submit(request: Request, session: Session = Depends(db_session)):
+        from urllib.parse import parse_qs
+
+        from publicpapers.reports import create_report
+
+        contributor = _session_contributor(request, session)
+        raw = (await request.body()).decode("utf-8", "replace")
+        fields = {key: (values[0] if values else "") for key, values in parse_qs(raw, keep_blank_values=True).items()}
+        item_id = (fields.get("item_id") or "")[:36]
+        paper_id = (fields.get("paper_id") or "")[:36]
+        page_url = fields.get("url") or ""
+        error = ""
+        submitted = False
+        if contributor is None:
+            error = "Sign in to send a report."
+        else:
+            try:
+                create_report(
+                    session,
+                    contributor,
+                    fields.get("kind") or "other",
+                    fields.get("message") or "",
+                    paper_id=paper_id or None,
+                    item_id=item_id or None,
+                    url=page_url or None,
+                )
+                submitted = True
+            except ApiError as exc:
+                error = exc.message
+        return templates.TemplateResponse(
+            request,
+            "reports.html",
+            {
+                "item_id": item_id,
+                "paper_id": paper_id,
+                "page_url": page_url,
+                "signed_in": contributor is not None,
+                "submitted": submitted,
+                "error": error,
             },
         )
 

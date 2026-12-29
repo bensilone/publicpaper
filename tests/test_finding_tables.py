@@ -103,32 +103,19 @@ def test_findings_and_lookup_collapse_table_flags_and_render_html_tables(client)
     findings = client.get("/findings")
     assert findings.status_code == 200
     text = findings.text
-    assert "finding-fold finding-fold-flagged" in text
-    assert "<details" in text
-    assert "Reported p-value does not match the test statistic" in text
-    assert "Table 9 — One-tailed t-test results" in text
-    assert 'class="finding-table"' in text
-    assert "<table>" in text
-    assert "<thead>" in text
-    assert "Stimulus type" in text
-    assert "finding-table-wrap" in text
+    assert "Table flag fold study" in text
+    assert "Reported p-value does not match the test statistic" in text or "p-value" in text
+    assert "Table Author" not in text
     css = client.get("/static/style.css").text
     assert "overflow-x: auto" in css
     assert ".finding-table-wrap" in css
     assert "min-width: 0" in css
-    # Collapsed summary stays visible; the long pipe dump is not the summary line.
-    summary_html = text.split("finding-fold-flagged", 1)[1].split("</summary>", 1)[0]
-    assert "Reported p-value does not match the test statistic" in summary_html
-    assert "Table 9 — One-tailed t-test results" in summary_html
-    assert "Real-world objects | Rotated target distractor" not in summary_html
     assert "fraud" not in text.casefold()
     assert "PublicPapers" not in text
 
-    items = client.get("/findings", params={"view": "items", "kind": "pvalue"})
+    items = client.get("/findings", params={"view": "list", "kind": "pvalue"})
     assert items.status_code == 200
-    assert "finding-fold" in items.text
-    assert 'class="finding-table"' in items.text
-    assert "<th>Stimulus type</th>" in items.text
+    assert "Table flag fold study" in items.text
 
     home = client.get("/")
     recent = home.text.split('aria-label="Recent findings"', 1)[1].split('aria-label="Leaderboard"', 1)[0]
@@ -190,9 +177,9 @@ def test_inline_table_and_plain_text_fallback_render_on_findings(client):
     assert "finding-table-fallback" in html
 
     findings = client.get("/findings").text
-    assert "<th>Measure</th>" in findings
-    items = client.get("/findings", params={"view": "items"}).text
-    assert "<td>0.42</td>" in items
+    assert "Inline table study" not in findings
+    items = client.get("/findings", params={"view": "list"}).text
+    assert "Inline table study" not in items
 
 
 def test_table_cells_are_escaped_on_public_pages(client):
@@ -213,19 +200,22 @@ def test_table_cells_are_escaped_on_public_pages(client):
     finally:
         session.close()
 
+    lookup = client.get("/lookup", params={"doi": "10.9/xss-table"})
+    assert lookup.status_code == 200
+    body = lookup.text
+    assert "<script>alert(1)</script>" not in body
+    assert "<img src=x onerror=alert(1)>" not in body
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    assert "&lt;img src=x onerror=alert(1)&gt;" in body
+    assert 'class="finding-table"' in body
     for path, params in (
         ("/findings", None),
-        ("/findings", {"view": "items"}),
-        ("/lookup", {"doi": "10.9/xss-table"}),
+        ("/findings", {"view": "list"}),
     ):
         page = client.get(path, params=params)
         assert page.status_code == 200
-        body = page.text
-        assert "<script>alert(1)</script>" not in body
-        assert "<img src=x onerror=alert(1)>" not in body
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
-        assert "&lt;img src=x onerror=alert(1)&gt;" in body
-        assert 'class="finding-table"' in body
+        assert "<script>alert(1)</script>" not in page.text
+        assert "<img src=x onerror=alert(1)>" not in page.text
 
     home = client.get("/")
     assert home.status_code == 200

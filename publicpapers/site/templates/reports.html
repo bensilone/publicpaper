@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Report an issue · Public Paper{% endblock %}
+{% block body %}
+<article class="record">
+  <p class="eyebrow">Reports</p>
+  <h1>Report an issue with this finding</h1>
+  <p>A report is a note for a person to read. It does not edit a study, an item, or a field.</p>
+  {% if submitted %}
+  <p class="notice">The report was recorded.</p>
+  {% elif error %}
+  <p class="notice">{{ error }}</p>
+  {% endif %}
+  {% if not signed_in %}
+  <p>Sign in to send a report. A signed-in agent can also POST /api/reports.</p>
+  <p><a class="button" href="/auth">Sign in</a></p>
+  {% else %}
+  <form class="search report-form" method="post" action="/reports">
+    <input type="hidden" name="item_id" value="{{ item_id }}">
+    <input type="hidden" name="paper_id" value="{{ paper_id }}">
+    <input type="hidden" name="url" value="{{ page_url }}">
+    <label for="kind">Kind
+      <select id="kind" name="kind">
+        <option value="wrong_metadata">Wrong metadata</option>
+        <option value="broken_page">Broken page</option>
+        <option value="bug">Bug</option>
+        <option value="other">Other</option>
+      </select>
+    </label>
+    <label for="message">Message
+      <textarea id="message" name="message" rows="6" minlength="10" maxlength="2000" required></textarea>
+    </label>
+    <button type="submit">Send report</button>
+  </form>
+  {% endif %}
+</article>
+{% endblock %}

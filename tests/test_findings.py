@@ -236,11 +236,13 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
 
     grim = client.get("/findings", params={"kind": "grim"})
     assert grim.status_code == 200
-    assert PUBLIC_QUOTE in grim.text
+    assert PUBLIC_QUOTE not in grim.text
     assert FLAG_QUOTE not in grim.text
-    flagged_only = client.get("/findings", params={"status": "flagged"})
-    assert FLAG_QUOTE in flagged_only.text
+    flagged_only = client.get("/findings")
+    assert PUBLIC_TITLE in flagged_only.text
     assert PUBLIC_QUOTE not in flagged_only.text
+    assert FLAG_QUOTE not in flagged_only.text
+    assert "Reported p = 0.20" in flagged_only.text or "Reported p = 0.2" in flagged_only.text
     assert "No confirmed findings match these filters." in client.get("/findings", params={"kind": "reference"}).text
 
 

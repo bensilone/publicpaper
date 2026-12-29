@@ -28,6 +28,7 @@ from publicpapers.models import HomepageSnapshot
 from publicpapers.service import (
     as_utc,
     leaderboard_rows,
+    leaderboard_snapshot_rows,
     parse_leaderboard_window,
     public_stats,
     recent_finding_papers,
@@ -114,16 +115,10 @@ def build_homepage_payload(session: Session) -> dict:
     """Live public snapshot. Refresh uses this, not the short caches."""
     stats = public_stats(session, cache_seconds=0)
     findings = recent_finding_papers(session, limit=10)
-    leaderboards: dict[str, list] = {}
-    for window in LEADERBOARD_WINDOWS:
-        name, since = parse_leaderboard_window(window)
-        leaderboards[name] = leaderboard_rows(
-            session,
-            limit=LEADERBOARD_PAGE_LIMIT,
-            since=since,
-            window=name,
-            cache_seconds=0,
-        )
+    windows = dict(parse_leaderboard_window(window) for window in LEADERBOARD_WINDOWS)
+    leaderboards = leaderboard_snapshot_rows(
+        session, windows, limit=LEADERBOARD_PAGE_LIMIT
+    )
     leaders = list(leaderboards["all"][:10])
     return _plain_payload(
         {

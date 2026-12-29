@@ -1482,6 +1482,8 @@ dd { margin: 0 0 0.55rem; }
   gap: 0.7rem;
 }
 
+.inline-form { display: inline-block; margin: 0.4rem 0.6rem 0.4rem 0; }
+
 .account-facts div {
   background: transparent;
   border: 1px solid var(--line);

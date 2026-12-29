@@ -129,7 +129,9 @@ with PKCE. Set `PUBLICPAPERS_X_CLIENT_ID` and `PUBLICPAPERS_X_CLIENT_SECRET`.
 The callback URL is `http://localhost:8000/auth/x/callback`. X has no device
 flow, so a person signs in at `/auth/x` and pastes the API key back. Either
 provider can stand alone, and a signed-in contributor can link the other
-from `/me`. Weight uses the older linked account creation date. Leaving the
+from `/me`. Existing contributors should sign in with their original
+provider and link the second one from `/me`. Weight uses the older linked
+account creation date. Leaving the
 X values unset hides X sign-in and does not stop the site. Keys do not expire. Signing in again, by either
 path, adds a key and leaves earlier keys active, up to 10 per account.
 List or revoke them with `/api/me/tokens`. The client is served at `/client.py`.

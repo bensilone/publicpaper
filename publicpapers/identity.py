@@ -89,15 +89,22 @@ def find_contributor_by_login(session: Session, name: str) -> Contributor | None
             select(Contributor).where(
                 Contributor.x_username == username,
                 Contributor.github_login.is_(None),
+                Contributor.merged_into_id.is_(None),
             )
         )
-    person = session.scalar(select(Contributor).where(Contributor.github_login == handle))
+    person = session.scalar(
+        select(Contributor).where(
+            Contributor.github_login == handle,
+            Contributor.merged_into_id.is_(None),
+        )
+    )
     if person is not None:
         return person
     return session.scalar(
         select(Contributor).where(
             Contributor.x_username == handle,
             or_(Contributor.github_login.is_(None), Contributor.github_login == ""),
+            Contributor.merged_into_id.is_(None),
         )
     )
 

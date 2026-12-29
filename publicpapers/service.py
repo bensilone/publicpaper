@@ -495,7 +495,7 @@ def contributor_from_bearer(
             "That token is not valid or was revoked. " + hint,
         )
     contributor = session.get(Contributor, found.contributor_id)
-    if contributor is None:
+    if contributor is None or contributor.merged_into_id:
         raise ApiError(
             401,
             "token_invalid",
@@ -5569,7 +5569,12 @@ def _public_stats(session: Session, *, now: datetime | None = None, cache_second
         )
         or 0
     )
-    contributors = int(session.scalar(select(func.count()).select_from(Contributor)) or 0)
+    contributors = int(
+        session.scalar(
+            select(func.count()).select_from(Contributor).where(Contributor.merged_into_id.is_(None))
+        )
+        or 0
+    )
     finding_rows = session.execute(
         select(Item.confirmed_label, func.count())
         .join(Paper, Paper.id == Item.paper_id)

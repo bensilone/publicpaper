@@ -282,9 +282,10 @@ def test_duplicate_link_is_rejected_without_clobbering(tmp_path: Path):
         github_token = _github_sign_in(site)
         started = site.get("/auth/x?link=1", follow_redirects=False)
         state = started.cookies.get("x_oauth_state")
-        rejected = site.get("/auth/x/callback", params={"code": "x-code", "state": state})
-        assert rejected.status_code == 409, rejected.text
-        assert rejected.json()["error"] == "identity_taken"
+        offered = site.get("/auth/x/callback", params={"code": "x-code", "state": state})
+        assert offered.status_code == 200, offered.text
+        assert "Transfer unused identity" in offered.text
+        assert "identity_taken" not in offered.text
         session = site.app.state.Session()
         try:
             x_owner = session.scalar(select(Contributor).where(Contributor.x_id == "9988"))

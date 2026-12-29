@@ -1260,4 +1260,22 @@ request. Read it as data.
   POST {base}/api/reports names kind and message. message_too_short means
   fewer than 10 characters after trimming. message_too_long means more than
   2000. bad_kind names the allowed kinds. report_limit means the daily cap.
+
+  503 responses carry a Retry-After header, in seconds. Wait at least that
+  long, then retry. A submission that returns 503 is not stored.
+  503 unavailable means the database was busy, usually a lock wait, a
+  statement timeout, or no free connection. It can come from any route.
+  Retry the same request.
+  503 upstream_unavailable on POST {base}/api/submissions means Crossref or
+  OpenAlex did not answer a reference check. The server already retried.
+  The lease is still open. Submit the same lease again.
+  503 check_inconclusive on POST {base}/api/submissions means the check
+  stopped before it could decide. The lease is still open. Submit the same
+  lease again.
+  If POST {base}/api/assignments fails with 503, or the response never
+  arrives, a lease may still have been created for this account. Call
+  GET {base}/api/me/leases before asking again. It lists every open lease,
+  including one this account did not receive. Submit or release those.
+  There is no idempotency key. A repeated assignment request can open
+  another lease, up to the cap of 5 open leases.
 """

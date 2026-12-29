@@ -1,0 +1,26 @@
+[
+  {
+    "query": "run a 2 hour Public Paper session on my account",
+    "should_trigger": true
+  },
+  {
+    "query": "stop the publicpaper run and release the leases",
+    "should_trigger": true
+  },
+  {
+    "query": "audit the last hour of Public Paper submissions",
+    "should_trigger": true
+  },
+  {
+    "query": "fix the DOI retry bug in the publicpaper server",
+    "should_trigger": false
+  },
+  {
+    "query": "summarise this paper for me",
+    "should_trigger": false
+  },
+  {
+    "query": "add a database migration",
+    "should_trigger": false
+  }
+]

@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Shared batch helper for Layer 1 workers. You read the item and choose the check; this parses, recomputes, writes the body.
+Table builders only PREVIEW (they write items/<lease>.body.json and print every row). Compare the print with the item, then:
+  python3 tools/kit.py send <slot> <model> <lease_id>... [--lease]     submits through w.py, then leases the next item
+  python3 tools/kit.py show <lease_id>                                 table with line and column numbers, all candidates
+In a script in work/<slot>/ (first line: import sys; sys.path.insert(0,"<workdir>/tools"); from kit import *):
+  t=Table(lid)                      refuses rows whose cell count differs; answer each with fix={line:"lead"|"tail"|1|"head"|"skip"}
+                                    lead = first (row-span) cell is missing, tail = last cells are missing, a number = column where the
+                                    row's first cell belongs, head = header, skip = not data; fix={"rest":..} covers all others
+  pct(t,{col:"total"},groups=[[line,..]],skip={line:"reason"})   groups: every category of ONE variable; other rows go singly
+                                    count and percent in separate columns: {(3,4):"120"}
+  ci(t,"ratio_ci",[(est,lo,hi)],ratio="OR",skip=..) / ci(t,"effect_ci",[col],...)   3 columns, or 1 or 2 columns holding them
+  arms(lid,[(["40","60"],"100"),..])   pvals(lid,[dict(test=,statistic=,df=,p=,tails=),..],label=)   rows(lid,check,[dict,..])
+  ref(lid,title,authors,year,doi)   heed its CHECK line: it lists names you may have missed      na(lid,reason,considered=[..])
+Every builder takes quote=, note=, benign=. An override flag is never set for you: pass verified=["authors_verified"] only after
+w.py printed NOT SENT for that lease and you checked what it asked."""
+import json,math,os,re,subprocess,sys
+from decimal import Decimal as D, ROUND_HALF_UP, InvalidOperation
+PP=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FLAGS={"names_verified":"names","authors_verified":None,"group_verified":"group","ci_verified":"ci"}
+NUM=r"(?:[-−–‐‑]\s?)?(?:\d[\d,]*(?:[.·]\d+)?|[.·]\d+)"
+def dash(s): return re.sub("[−–‐‑]","-",s)
+class Refused(Exception): pass
+def no(msg): raise Refused("REFUSED (nothing written or sent): "+msg)
+def _lid(l):
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",str(l)): no("not a full lease id: %r"%l)
+    return l
+def _stale(lid):
+    p=f"{PP}/items/{_lid(lid)}.body.json"        # an older preview must not be sent after a refusal
+    if os.path.exists(p) and not os.path.exists(f"{PP}/items/{lid}.submit.json"): os.replace(p,p[:-5]+".old")
+def text(lid): return json.load(open(f"{PP}/items/{_lid(lid)}.lease.json"))["item"]["text"]
+def val(s):
+    s=re.sub(r"^-\s+","-",dash(str(s).strip())).replace("·",".")
+    if re.fullmatch(r"-?\d{1,3}(?:\s\d{3})+",s): s=re.sub(r"\s","",s)     # 316 270
+    if re.fullmatch(r"-?\d+,\d{1,2}",s): s=s.replace(",",".")           # printed comma decimal
+    elif "," in s:
+        if not re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?",s): no("ambiguous number %r"%s)
+        s=s.replace(",","")
+    try: return D(s)
+    except InvalidOperation: no("not a number: %r"%s)
+def dp(s): return max(0,-val(s).as_tuple().exponent)
+def half(s): return D(5).scaleb(-dp(s)-1)
+def bin_(s): v,h=val(s),half(s); return v-h,v+h
+def up(v,d): return v.quantize(D(1).scaleb(-d),rounding=ROUND_HALF_UP)
+
+# ---------- tables ----------
+class Table:
+    """rows: {line number: [cells]}. Line numbers are those printed by show."""
+    def __init__(s,lid,fix=None,quiet=False):
+        _stale(lid); s.lid=lid; s.text=text(lid); s.lines=s.text.split("\n"); fix=dict(fix or {}); s.rows={}; s.head=[]
+        raw={i:[c.strip() for c in l.split("|")] for i,l in enumerate(s.lines) if "|" in l}
+        if not raw: no("no '|' rows in this item; build the rows by hand with rows()")
+        w=[len(c) for c in raw.values()]; s.width=max(set(w),key=lambda x:(w.count(x),x)); s.width=max([s.width]+[x for x in w if w.count(x)>1])
+        rest=fix.pop("rest",None); unknown=set(fix)-set(raw)
+        if unknown: no("fix names lines that are not table rows: %s"%sorted(unknown))
+        odd=[]; moved=[]; first=min(raw)
+        for i,c in raw.items():
+            gap=s.width-len(c); f=fix.get(i,rest if gap and i!=first else None)
+            if f not in (None,"lead","tail","head","skip") and not (type(f) is int and 0<=f<=max(gap,0)): no(f"fix for line {i} must be lead, tail, head, skip or a column from 0 to {max(gap,0)}")
+            if f=="skip": continue
+            if f=="head" or (i==first and f is None): s.head.append(i)
+            if gap>0 and (f in ("lead","tail") or type(f) is int):
+                k=gap if f=="lead" else 0 if f=="tail" else f; c=[""]*k+c+[""]*(gap-k); moved.append(i)
+            elif gap and i not in s.head: odd.append(i); continue
+            s.rows[i]=c
+        if odd: no("%d of %d rows do not have %d cells. Decide for each line whether the first cell (lead) or last cells (tail) are missing, or head/skip:\n%s"%(len(odd),len(raw),s.width,"\n".join(f"  {i} [{len(raw[i])}] {s.lines[i][:150]}" for i in odd)))
+        s.data={i:c for i,c in s.rows.items() if i not in s.head}
+        if quiet: return
+        print(f"table: {s.width} columns, {len(s.data)} data rows of {len(raw)}; header lines {s.head}; skipped lines {[i for i in raw if i not in s.rows]}")
+        for i in moved: print(f"  aligned {i}: "+" | ".join(f"{k}:{x}" for k,x in enumerate(s.rows[i])))
+        loose=[i for i,l in enumerate(s.lines) if i>first and i<max(raw) and i not in raw and re.search(r"\d",l)]
+        if loose: print("CHECK: lines inside the table with a number but no cells: "+"; ".join(f"{i} {s.lines[i][:60]!r}" for i in loose))
+    def name(s,i): return (s.rows[i][0] or "(row above) "+(s.rows[i][1] if s.width>1 else ""))[:45]
+PCT=re.compile(r"(\d[\d,]*)\s*(?:/\s*(\d[\d,]*)\s*)?[(\[]\s*(\d+(?:[.,·]\d+)?|[.·]\d+)\s*%?\s*[)\]]\s*[*†‡§a-e]?")
+def _skip(t,skip):
+    skip=dict(skip or {})
+    for i,r in skip.items():
+        if i not in t.rows: no(f"skip names line {i}, which is not a parsed row")
+        if len(str(r))<4: no(f"skip line {i} needs a reason")
+    return skip
+def pct(t,totals,groups=(),skip=None,location=None,**kw):
+    """totals {column or (count column, percent column): printed total}. A cell may be 12 (34.5) or 12/40 (30.0). Any other cell with a digit in it must be in skip."""
+    skip=_skip(t,skip); got={}; bad=[]; blank=[]
+    for c in totals:
+        cs=c if isinstance(c,tuple) else (c,)
+        if len(cs)>2 or any(not 0<k<t.width for k in cs): no(f"column {c} does not exist (1-{t.width-1})")
+        for i,r in t.data.items():
+            if i in skip: continue
+            x=r[c] if len(cs)==1 else f"{r[cs[0]]} ({r[cs[1]]})" if r[cs[0]] or r[cs[1]] else ""
+            m=PCT.fullmatch(re.sub(r"(?<=\d)[\u2009\u202f\u00a0 ](?=\d{3}(?!\d))","",x))
+            if m: got[i,c]=(m[1],m[3],m[2] or str(totals[c]))
+            elif re.search(r"\d",x): bad.append((i,c,x))
+            else: blank.append((i,c,x))
+    if bad: no("cells that are not count (percent); skip those lines with a reason or build them by hand: "+"; ".join(f"line {i} col {c} {x!r}" for i,c,x in bad[:30]))
+    if blank: print("no number in:", "; ".join(f"line {i} col {c} {x!r}" for i,c,x in blank))
+    ex=[]; used=set(); loc=location or _loc(t.text)
+    for g in groups:
+        for i in g:
+            if i not in t.data or i in skip: no(f"group line {i} is not a usable data row")
+            if i in used: no(f"line {i} is in two groups")
+            used.add(i)
+        for c in totals:
+            k=[(i,c) for i in g if (i,c) in got]
+            if not k: continue
+            if len(k)!=len(g): print(f"group {g} col {c}: only {len(k)} of {len(g)} cells have a number")
+            if len({got[x][2] for x in k})>1: no(f"group {g} col {c} has different denominators; send those rows singly")
+            ex.append((str(min(k)[0]).zfill(4),[got[x] for x in k]))
+    ex+=[(str(i).zfill(4),[v]) for (i,c),v in got.items() if i not in used]
+    ex=[{"check":"pct_count","location":loc,"total":r[0][2],"rows":[{"count":a,"percent":b} for a,b,_ in r]} for _,r in sorted(ex,key=lambda x:x[0])]
+    print(f"parsed {len(got)} count (percent) cells; skipped lines: "+("; ".join(f"{i} {t.name(i)!r}: {r}" for i,r in skip.items()) or "none"))
+    return build(t.lid,ex,**kw)
+def ci(t,check,cols,ratio=None,skip=None,location=None,**kw):
+    if check not in ("ratio_ci","effect_ci"): no("ci() is for ratio_ci or effect_ci")
+    if check=="ratio_ci" and ratio not in ("OR","RR","HR"): no("ratio must be OR, RR or HR")
+    skip=_skip(t,skip); ex=[]; bad=[]; loc=location or _loc(t.text); sep=r"(?:\s*(?:to|–|-|−|—|~|‐|‑)\s*|[,;]\s+)"; ref_=[]
+    for i,r in t.data.items():
+        if i in skip: continue
+        for c in cols:
+            c=c if isinstance(c,(tuple,list)) else (c,)
+            if any(not 0<k<t.width for k in c): no(f"column set {c} does not exist (0-{t.width-1})")
+            cells=[r[k] for k in c]; s=" ".join(cells)
+            if not re.search(r"\d",s) or (len(c)>1 and not re.search(r"\d",r[c[-1]])) or re.fullmatch(r"1(?:\.0+)?(?:\s*\(?[A-Za-z. ]+\)?)?",s.strip()): ref_.append(f"{i} {t.name(i)!r} {s.strip()!r}"); continue
+            if len(c)==3: v=cells if all(re.fullmatch(NUM,x) for x in cells) else None
+            else:
+                m=re.fullmatch(rf"({NUM})\s*%?\s*[*†‡§]*\s*[(\[]?\s*({NUM})\s*%?{sep}({NUM})\s*%?\s*[)\]]?\s*[*†‡§]*",s); v=m and m.groups()
+            if not v: bad.append((i,c,s)); continue
+            e={"check":check,"location":loc,"estimate":v[0],"ci_low":v[1],"ci_high":v[2]}
+            if ratio and check=="ratio_ci": e["ratio"]=ratio
+            ex.append(e)
+    if ref_: print("no interval, not sent: "+"; ".join(ref_))
+    if skip: print("skipped: "+"; ".join(f"{i} {t.name(i)!r}: {r}" for i,r in skip.items()))
+    if bad: no("cells that are not estimate and interval: "+"; ".join(f"line {i} cols {c} {s!r}" for i,c,s in bad[:30]))
+    if not re.search(r"\bC\.?\s?I\.?s?\b|(?i:confiden|credib)",t.text): print("WARNING: the item does not call these confidence intervals. Check the context; ranges and IQRs are never sent.")
+    return build(t.lid,ex,**kw)
+def _loc(x):
+    m=re.match(r"\s*((?:Supplementary |Supplemental |Extended Data )?(?:Table|TABLE|Fig(?:ure)?\.?|FIGURE)\s+[A-Za-z]?[\dIVXLivx]+(?:[.-]\d+)?[A-Za-z]?)\b",x)
+    return m[1] if m else no("no location label at the start of the item; pass location=")
+
+# ---------- recomputation: returns (fits, text) or (None, why it was not recomputed) ----------
+def _p(test,stat,df,df2,tails):
+    from scipy import stats as S
+    x=abs(stat)
+    if test=="z": p=2*S.norm.sf(x)
+    elif test in ("t","welch"): p=2*S.t.sf(x,df)
+    elif test=="r": p=2*S.t.sf(x*math.sqrt(df/(1-x*x)),df) if x<1 else 0.0
+    elif test=="f": return float(S.f.sf(stat,df,df2))
+    elif test=="chi_square": return float(S.chi2.sf(stat,df))
+    else: no(f"unknown test {test!r}")
+    return float(p/2 if int(tails)==1 else p)
+def pbounds(e):
+    lo,hi=map(float,bin_(e["statistic"])); test=e["test"]; df=e.get("df"); df2=e.get("df2")
+    if df is None and test=="r":
+        if e.get("n") is None: no("r needs n or df")
+        df=val(e["n"])-2
+    if test!="z" and df is None: no(f"{test} needs a printed df")
+    if test=="f" and df2 is None: no("f needs df2")
+    df=None if df is None else float(val(df)); df2=None if df2 is None else float(val(df2))
+    if test in ("f","chi_square"): lo=max(lo,0.0)
+    ends=[lo,hi]+([0.0] if lo<0<hi else [])
+    ps=[_p(test,x,df,df2,e.get("tails",2)) for x in ends]
+    return min(ps),max(ps),_p(test,float(val(e["statistic"])),df,df2,e.get("tails",2))
+def pcheck(e):
+    """-> label the server rule gives, text"""
+    m=re.fullmatch(r"\s*[pP]?\s*(=|<|>|≤|≥)?\s*(=?)\s*(\.?\d[\d.,]*)\s*",str(e["p"]))
+    if not m: no(f"p not readable: {e['p']!r}")
+    op=m[1] or e.get("comparison") or "="; p=float(val(m[3])); lo,hi,mid=pbounds(e); a,b=map(float,bin_(m[3]))
+    ok={"=":hi>=a and lo<=b,"<":lo<p,"≤":lo<=p,">":hi>p,"≥":hi>=p}[op]
+    s=f"{e['test']}={e['statistic']} df={e.get('df',e.get('n') and 'n-2')} printed p {e['p']} (recomputed {mid:.4g})"
+    if ok: return "consistent",s
+    side=None if op=="=" and a<.05<b else (p<.05 if op=="=" else True if op in "<≤" and p<=.05 else False if op in ">≥" and p>=.05 else None)
+    got=True if hi<.05 else False if lo>=.05 else None
+    return ("significance_threshold_mismatch" if None not in (side,got) and side!=got else "p_value_mismatch"),s
+def grim_totals(mean,n):
+    m,n=val(mean),int(val(n)); d=dp(mean); k0=int(m*n); r=n//10**d+2
+    return [k for k in range(k0-r,k0+r+1) if up(D(k)/n,d)==m]
+def grimmer(e):
+    if val(e["mean"])<0: return None,"negative mean: recompute by hand"
+    ks=grim_totals(e["mean"],e["n"]); n=int(val(e["n"])); s=f"mean {e['mean']} sd {e.get('sd')} n {n}"
+    if not ks: return False,s+": no integer total gives this mean"
+    if e["check"]=="grim": return True,s
+    a,b=bin_(e["sd"]); a=max(a,D(0)); q=n if e.get("sd_kind")=="population" else n-1
+    low,high=[None if e.get(x) is None else int(val(e[x])) for x in ("low","high")]; close=False
+    for k in ks:
+        if low is not None and high is not None:
+            j,m_=divmod(k-n*low,high-low); mx=j*high**2+(0 if j>=n else (low+m_)**2+(n-j-1)*low**2)
+            if not n*low<=k<=n*high: continue
+        else: mx=None
+        c=D(k*k)/n; lo=math.ceil(a*a*q+c-D("1e-12")); hi=b*b*q+c; f,r=divmod(k,n); least=r*(f+1)**2+(n-r)*f*f
+        x=next((x for x in range(max(lo,least),max(lo,least)+2) if (x-k)%2==0 and x<hi),None)
+        if x is None or (mx is not None and x>mx): continue
+        if mx is None or x-c<=(mx-c)*D("0.9"): return True,s
+        close=True
+    if close: return None,s+": SD is close to the largest the scale allows; recompute by hand"
+    return False,s+": no integer sample gives this SD"
+def _rate(x):
+    s=str(x).strip(); pc=s.endswith("%"); s=s.rstrip("% "); v=val(s); a,b=bin_(s); k=100 if pc or v>1 else 1
+    return a/k,b/k
+def _diag(e):
+    out=[]; R={k:_rate(e[k]) for k in ("sens","spec","ppv","npv","accuracy","prevalence") if e.get(k) not in (None,"")}
+    N={k:val(e[k]) for k in ("tp","fp","tn","fn","n") if e.get(k) not in (None,"")}
+    def add(ok,s): out.append((D(0),ok,s))
+    for name,num,den in (("sens",("tp",),("tp","fn")),("spec",("tn",),("tn","fp")),("ppv",("tp",),("tp","fp")),("npv",("tn",),("tn","fn")),("accuracy",("tp","tn"),("n",)),("prevalence",("tp","fn"),("n",))):
+        if name in R and all(k in N for k in num+den) and sum(N[k] for k in den):
+            v=sum(N[k] for k in num)/sum(N[k] for k in den); add(R[name][0]<=v<=R[name][1],f"{name} {e[name]} from counts is {v:.4f}")
+    if all(k in N for k in ("tp","fp","tn","fn","n")): add(N["tp"]+N["fp"]+N["tn"]+N["fn"]==N["n"],f"cells add to {N['tp']+N['fp']+N['tn']+N['fn']}, n {e['n']}")
+    if "sens" in R and "spec" in R:
+        (a,b),(c,d)=R["sens"],R["spec"]
+        if "accuracy" in R: x,y=R["accuracy"]; add(y>=min(a,c) and x<=max(b,d),f"accuracy {e['accuracy']} against sens {e['sens']} spec {e['spec']}")
+        if e.get("youden"): x,y=_signed(e["youden"]); add(a+c-1<=y and b+d-1>=x,f"youden {e['youden']} from sens {e['sens']} spec {e['spec']}")
+        for k,lo,hi in (("lr_pos",(a,1-c),(b,1-d)),("lr_neg",(1-b,d),(1-a,c))):
+            if e.get(k):
+                x,y=bin_(e[k]); l=max(lo[0],0)/lo[1] if lo[1]>0 else D("1e9"); h=hi[0]/hi[1] if hi[1]>0 else D("1e9"); add(l<=y and h>=x,f"{k} {e[k]} from sens {e['sens']} spec {e['spec']}")
+    if not out: return None,[(D(0),None,"diagnostic: nothing can be checked")]
+    return all(o[1] for o in out),out
+def _signed(x):
+    a,b=bin_(str(x).rstrip("%")); k=100 if str(x).endswith("%") or abs(val(str(x).rstrip("%")))>1 else 1
+    return a/k,b/k
+def _stars(e):
+    leg=e.get("legend")
+    if not leg: return None,[(D(0),None,"sig_stars without a legend")]
+    th=sorted((float(val(v)),k) for k,v in leg.items()); m=str(e.get("stars") or "ns").strip()
+    if e.get("p") not in (None,""):
+        g=re.fullmatch(r"\s*[pP]?\s*(=|<|≤|>|≥)?\s*(\.?\d[\d.,]*)\s*",str(e["p"]))
+        if not g: return None,[(D(0),None,f"sig_stars: p not readable {e['p']!r}")]
+        a,b=map(float,bin_(g[2])); v=float(val(g[2])); lo,hi={None:(a,b),"=":(a,b),"<":(0.0,v),"≤":(0.0,v),">":(v+1e-12,1.0),"≥":(v,1.0)}[g[1]]
+    elif e.get("r") not in (None,"") and e.get("n") not in (None,""): lo,hi,_=pbounds({"test":"r","statistic":e["r"],"n":e["n"]})
+    elif e.get("beta") not in (None,"") and e.get("se") not in (None,""):
+        b=[abs(float(x)) for x in bin_(e["beta"])]; q=[float(x) for x in bin_(e["se"])]
+        zmin=(0.0 if abs(val(e["beta"]))<half(e["beta"]) else min(b))/q[1]; zmax=max(b)/q[0] if q[0]>0 else 1e9
+        lo,hi=math.erfc(zmax/2**.5),math.erfc(zmin/2**.5)
+    else: return None,[(D(0),None,"sig_stars: no p, r or beta/se")]
+    if m.lower() in ("ns",""): ok=hi>=th[-1][0]
+    else:
+        i=next((i for i,(_,k) in enumerate(th) if k==m),None)
+        if i is None: return None,[(D(0),None,f"sig_stars: marker {m} is not in the legend")]
+        ok=lo<th[i][0] and hi>=(th[i-1][0] if i else 0.0)
+    return ok,[(D(0) if ok else D(1),ok,f"marker {m} with p between {lo:.3g} and {hi:.3g}")]
+def recompute(e):
+    c=e["check"]
+    if c=="pct_count":
+        out=[]; n=val(e["total"]); ok=True
+        for r in e["rows"]:
+            v=val(r["count"])*100/n; x=up(v,dp(r["percent"])); f=x==val(r["percent"]); ok&=f
+            out.append((abs(v-val(r["percent"])),f,f"{r['count']}/{e['total']} printed {r['percent']} ({x})"))
+        if len(e["rows"])>1:
+            s=sum(val(r["count"]) for r in e["rows"])
+            if s!=n: ok=False; out.append((abs(s-n),False,"group counts "+"+".join(r["count"] for r in e["rows"])+f"={s}, total {e['total']}"))
+        return ok,out
+    if c in ("ratio_ci","effect_ci"):
+        E,L,H=[bin_(e[k]) for k in ("estimate","ci_low","ci_high")]; s=f"{e['estimate']} ({e['ci_low']}, {e['ci_high']})"
+        if val(e["ci_low"])>val(e["ci_high"]): return False,[(D(9),False,s+" has its limits reversed")]
+        if c=="effect_ci": ok=E[1]>=L[0] and E[0]<=H[1]; return ok,[(D(0),ok,s+("" if ok else " lies outside its interval"))]
+        if min(val(e[k]) for k in ("estimate","ci_low","ci_high"))<=0: return None,[(D(0),None,s+" not positive")]
+        g=(val(e["ci_low"])*val(e["ci_high"])).sqrt(); ok=(max(L[0],D(0))*max(H[0],D(0))).sqrt()<=E[1] and (L[1]*H[1]).sqrt()>=E[0]
+        if val(e["ci_high"])/val(e["ci_low"])>20: return None,[(D(0),None,s+" upper/lower over 20: the server gives not_applicable")]
+        return ok,[(abs((val(e["estimate"])/g).ln()),ok,f"{s} log midpoint {g:.3g}")]
+    if c=="arm_sum":
+        s=sum(val(x) for x in e["parts"]); gap=abs(s-val(e["total"])); whole=[x for x in e["parts"] if dp(x)==0]
+        # the server takes whole-number parts as exact counts
+        room=D(0) if len(whole)==len(e["parts"]) and dp(e["total"])==0 else sum(half(x) for x in e["parts"] if dp(x))+half(e["total"])
+        soft=" (inside rounding if the whole-number parts are rounded amounts)" if room<gap<=room+len(whole)*D("0.5") and room else ""
+        return gap<=room,[(gap,gap<=room,"+".join(e["parts"])+f"={s}, printed {e['total']}"+soft)]
+    if c=="pvalue":
+        l,s=pcheck(e); return l=="consistent",[(D(0) if l=="consistent" else D(1),l=="consistent",s)]
+    if c in ("grim","grimmer"):
+        ok,s=grimmer(e); return ok,[(D(1),ok,s)]
+    if c=="regression_row" and e.get("se") and e.get("statistic"):
+        b=[abs(x) for x in bin_(e["beta"])]; b=(D(0) if val(e["beta"]).copy_abs()<half(e["beta"]) else min(b),max(b)); q=bin_(e["se"]); t=bin_(str(val(e["statistic"]).copy_abs()))
+        ok=(q[0]<=0 or b[1]/q[0]>=t[0]) and b[0]/q[1]<=t[1]; v=abs(val(e["beta"]))/val(e["se"]) if val(e["se"]) else D(0)
+        out=[(abs(v-abs(val(e["statistic"]))),ok,f"{e['beta']}/{e['se']}={v:.3f}, printed {e['statistic']}")]
+        if e.get("test")=="z" or e.get("df"):
+            if e.get("p"): l,x=pcheck(e); f=l=="consistent"; ok&=f; out.append((D(0) if f else D(1),f,x))
+            if e.get("ci_low") and e.get("ci_high"):
+                from scipy import stats as S
+                k=D(str(1.959964 if e.get("test")=="z" else float(S.t.ppf(.975,float(val(e["df"])))))); B=bin_(e["beta"]); L,H=bin_(e["ci_low"]),bin_(e["ci_high"])
+                f=B[0]-k*q[1]<=L[1] and B[1]-k*q[0]>=L[0] and B[0]+k*q[0]<=H[1] and B[1]+k*q[1]>=H[0]; ok&=f
+                out.append((D(0) if f else D(1),f,f"{e['beta']} se {e['se']} gives CI {val(e['beta'])-k*val(e['se']):.4g} to {val(e['beta'])+k*val(e['se']):.4g}, printed {e['ci_low']} to {e['ci_high']}"))
+        elif e.get("p") or e.get("ci_low"): print("p and CI of this row not checked (no df, not z)")
+        return ok,out
+    if c=="flow_count":
+        out=[]; ok=True
+        for r in e.get("relations") or []:
+            v=val(r["count"])*100/val(r["of"]); pc=str(r["percent"]).rstrip("%"); f=up(v,dp(pc))==val(pc); ok&=f
+            out.append((abs(v-val(pc)),f,f"{r['count']}/{r['of']} printed {r['percent']} ({up(v,dp(pc))})"))
+        for r in e.get("sums") or []:
+            t=sum(val(x) for x in r["parts"]); f=t==val(r["total"]); ok&=f; out.append((abs(t-val(r["total"])),f,"+".join(r["parts"])+f"={t}, printed {r['total']}"))
+        return (ok,out) if out else (None,[(D(0),None,"flow_count with nothing to check")])
+    if c=="pooled_effect":
+        sub=e["subgroups"]; a,b=bin_(e["pooled"]); ok=b>=min(bin_(x)[0] for x in sub) and a<=max(bin_(x)[1] for x in sub)
+        return ok,[(D(0),ok,f"pooled {e['pooled']} against subgroups {', '.join(sub)}")]
+    if c=="f1":
+        (pl,ph),(rl,rh),(fl,fh)=[_rate(e[k]) for k in ("precision","recall","f1")]; h=lambda x,y:2*x*y/(x+y) if x+y else D(0)
+        ok=h(max(pl,0),max(rl,0))<=fh and h(ph,rh)>=fl; mid=h((pl+ph)/2,(rl+rh)/2)
+        return ok,[(abs(mid-(fl+fh)/2),ok,f"F1 {e['f1']} from precision {e['precision']} recall {e['recall']} is {mid:.4f}")]
+    if c=="segmentation":
+        (dl,dh),(il,ih)=_rate(e["dice"]),_rate(e["iou"]); ok=dl/(2-dl)<=ih and dh/(2-dh)>=il and il<=dh
+        return ok,[(D(0),ok,f"IoU {e['iou']} against Dice {e['dice']}")]
+    if c=="diagnostic": return _diag(e)
+    if c=="sig_stars": return _stars(e)
+    return None,[(D(0),None,f"{c}: kit does not recompute this; check it yourself: "+json.dumps(e,ensure_ascii=False)[:160])]
+
+# ---------- body ----------
+def _numbers(o,skip=("check","location","test","ratio","label","sd_kind","comparison","tails","column","source","method","p_method","legend","stars","nct_id","disclosed","enrollment_type")):
+    if isinstance(o,dict): return [x for k,v in o.items() if k not in skip for x in _numbers(v)]
+    if isinstance(o,list): return [x for v in o for x in _numbers(v)]
+    return [str(o)]
+def _printed(x,q):
+    q=re.sub("[\u2009\u202f\u00a0]"," ",q); x=re.sub("[\u2009\u202f\u00a0]"," ",x)
+    x=re.sub(r"^-\s+","-",re.sub(r"^[pP]?\s*[<>=≤≥]\s*=?\s*","",dash(x.strip())).rstrip("%")); q=dash(q)
+    f=lambda y: re.search(r"(?<![\d.·])%s(?!\d|[.·]\d|,\d{3})"%re.escape(y.lstrip("-")),q)
+    if f(x): return True
+    if re.fullmatch(r"-?\d{4,}(\.\d+)?",x): a,_,b=x.lstrip("-").partition("."); return bool(f(f"{int(a):,}"+("."+b if b else "")) or f(f"{int(a):,}".replace(","," ")))
+    return False
+def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_ok=False):
+    _stale(lid); t=text(lid); q=t if quote is None else quote
+    if q not in t: no("quote is not one contiguous span of the item text")
+    if not ex: no("no rows")
+    if len({e["check"] for e in ex})>1: no("one check type per submission")
+    size=lambda e: len(e["rows"]) if e["check"]=="pct_count" else 1
+    res=[(e,)+recompute(e) for e in ex]; total=sum(map(size,ex))
+    if total>40:
+        if not limit_ok: no(f"{total} rows is over the 40-row limit. Pass limit_ok=True: every misfit is kept, the rest in printed order, and the note says how many were left out")
+        keep=[]; n=0
+        for r in [r for r in res if r[1] is False]+[r for r in res if r[1] is not False]:
+            if n+size(r[0])<=40: keep.append(id(r[0])); n+=size(r[0])
+        ex=[e for e in ex if id(e) in keep]
+        print(f"40-row limit: sending {n} of {total}")
+    sent={id(e) for e in ex}
+    for e in ex:
+        if "location" in e and e["location"] not in q: no("the quote does not contain the location label "+e["location"])
+        miss=[x for x in _numbers(e) if x and not _printed(x,q)] if e["check"] not in ("rng_match","reference","not_applicable") else []
+        if miss: no(f"numbers not printed in the quote: {miss[:8]}")
+    mis=[]
+    for e,ok,parts in res:
+        for gap,f,s in parts:
+            print(("ok   " if f else "????  " if f is None else "MISFIT ")+s+("" if id(e) in sent else "   [not sent: limit]"))
+            if f is False: mis.append((gap,s))
+    mis.sort(key=lambda x:-x[0]); c=ex[0]["check"]
+    if c=="pvalue":
+        ls=[pcheck(e)[0] for e in ex]; want=next((l for l in ("significance_threshold_mismatch","p_value_mismatch") if l in ls),"consistent")
+        if want!="consistent" and (not label or not note): no(f"recomputation gives {want}: "+"; ".join(s for _,s in mis)+". Check a df misprint, a correction and truncation, then pass label= and note= yourself")
+        if want=="consistent" and label not in (None,want): no(f"you pass label {label} but every row recomputes")
+        label=label or want
+    elif c in ("grim","grimmer"):
+        want="statistically_impossible" if mis else "consistent"
+        if mis and (not label or not note): no("not possible for integer data: "+"; ".join(s for _,s in mis)+". Check the scale is integer-scored, then pass label= and note=")
+        label=label or want
+    elif c=="rng_match": label=label or no("rng_match needs label=")
+    elif label not in (None,"consistent"): no(f"the server sets the outcome of {c}: label is consistent")
+    else: label="consistent"
+    unsure=any(r[1] is None for r in res)
+    if c=="effect_ci" and re.search(r"(?i)\b(?:odds|hazard|risk|rate) ratio|\ba?[OHR]R\b",t):
+        off=[x[2] for e in ex if min(val(e[k]) for k in ("estimate","ci_low","ci_high"))>0 for x in [recompute({**e,"check":"ratio_ci"})[1][0]] if x[1] is False]
+        if off: print("CHECK: if these are OR, RR or HR, ratio_ci applies (unless the method is exact, Firth, profile or bootstrap) and these are off the log midpoint: "+"; ".join(off[:12]))
+    if mis:
+        auto="Rows that do not recompute from the printed values, largest gap first: "+"; ".join(s for _,s in mis)+"."
+        if not unsure: auto+=" All other rows checked recompute."
+        note=(note.rstrip()+" " if note else "")+auto
+    if total>40: note=(note.rstrip()+" " if note else "")+f"{total-sum(map(size,ex))} further rows were left out for the 40-row limit."
+    b={"lease_id":lid,"quote":q}
+    b.update({"extraction":ex[0]} if len(ex)==1 else {"extractions":ex}); b["label"]=label
+    if mis and not benign: print("NOTE: misfits present: pass benign=[...] with the explanations you really checked")
+    return _write(b,note,benign,verified)
+def _write(b,note,benign,verified):
+    if note: b["disproval_note"]=note
+    if benign: b["benign_explanations_checked"]=list(benign)
+    lid=b["lease_id"]
+    for f in verified:
+        if f not in FLAGS: no(f"unknown flag {f}")
+        if f!="names_verified":
+            why=FLAGS[f]; seen=False
+            try: seen=any(r.get("lease_id")==lid and r.get("why") in (why,"shifted_initials" if f=="authors_verified" else why) for r in map(json.loads,open(PP+"/guard.jsonl")))
+            except FileNotFoundError: pass
+            if not seen: no(f"{f}: submit without it first; it is only for a lease w.py has already answered NOT SENT for that reason")
+        b[f]=True
+    if os.path.exists(f"{PP}/items/{lid}.submit.json"): no("this lease is already submitted")
+    p=f"{PP}/items/{lid}.body.json"; tmp=f"{p}.{os.getpid()}.tmp"
+    with open(tmp,"w") as f: json.dump(b,f,ensure_ascii=False)
+    os.replace(tmp,p)
+    print(f"label {b['label']}; note: {b.get('disproval_note') or '-'}\nPREVIEW written, not sent. Compare with the item, then: python3 tools/kit.py send <slot> <model> {lid} --lease")
+    return b
+def rows(lid,check,items,location=None,**kw):
+    """Hand-typed rows of any check type; numbers must be printed in the quote."""
+    loc=None if check in ("pvalue","grim","grimmer") else location or _loc(text(lid))
+    return build(lid,[{**({"check":check,"location":loc} if loc else {"check":check}),**r} for r in items],**kw)
+def arms(lid,sums,**kw): return rows(lid,"arm_sum",[{"parts":list(p),"total":n} for p,n in sums],**kw)
+def pvals(lid,items,**kw): return rows(lid,"pvalue",items,**kw)
+
+# ---------- references ----------
+def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=None,benign=None,verified=(),etal_label=False):
+    _stale(lid); t=text(lid); q=t if quote is None else quote; sp=lambda s: re.sub(r"\s+"," ",s).replace("‐","-").replace("‑","-")
+    if q not in t: no("quote is not one contiguous span of the item text")
+    if label not in ("consistent","reference_unresolved"):
+        if label not in ("reference_metadata_mismatch","retracted_citation") or not note: no(f"label {label} needs a note= with the printed evidence")
+    if not title or sp(title) not in sp(q): no("title is not in the quote exactly as printed")
+    if year and not re.search(r"(?<!\d)%s(?!\d)"%re.escape(str(year)),q): no(f"year {year} is not printed")
+    if doi and doi not in q: no("doi is not in the quote exactly as printed")
+    printed=re.search(r"\b10\.\d{4,9}/\S+",q)
+    if printed and not doi: no("a DOI is printed: "+printed[0])
+    if label=="reference_unresolved" and (printed or re.search(r"(?i)arxiv",q)): no("reference_unresolved is only for a reference with no printed DOI or arXiv ID")
+    if not authors: no("no authors")
+    if any(x.strip(" .…")=="" for x in authors): no("never send an ellipsis as an author")
+    et=[x for x in authors if re.fullmatch(r"(?i)et\.? al\.?,?",x.strip())]; pr=re.search(r"(?:\b|(?<=[A-Z]))et\.? al\b",sp(q))
+    if bool(pr)!=bool(et) and not (pr and etal_label): no("'et al.' is printed but not in the list (etal_label=True only if it is just a leading label, 'Ji et al. (2024) Ji HY ...', or the end of a second copy)" if pr else "'et al.' is in the list but not printed")
+    if et and authors[-1] not in et: no("'et al.' goes last")
+    left=sp(q).replace(sp(title)," ¦ ",1); flat=left; pos=[]
+    for a in authors:
+        if a in et: continue
+        sur=sp(a.split(",")[0].strip())
+        m=re.search(r"(?<!\w)%s(?!\w)"%re.escape(sur),flat) or re.search(r"(?<!\w)%s(?=[A-Z]{1,3}\b)"%re.escape(sur),flat)
+        if not m: no(f"surname {sur!r} is not printed outside the title (or is listed twice)")
+        flat=flat[:m.start()]+"\x00"*len(sur)+flat[m.end():]; pos.append(m.start())
+        for g in re.findall(r"[^\W\d_]{2,}",a.partition(",")[2]):
+            m=re.search(r"(?<!\w)%s(?!\w)"%re.escape(g),flat)
+            if m: flat=flat[:m.start()]+" "*len(g)+flat[m.end():]
+            elif not (g.isupper() and all(c in left for c in g)): no(f"given name {g!r} of {a!r} is not printed")
+    if pos!=sorted(pos): print("CHECK: the names are not in printed order (fine if some come after the title)")
+    cut=max(pos)+1; head=flat[:cut]
+    miss=[w for w in re.findall(r"[^\W\d_][\w'’-]+",head.replace("¦"," ")) if w[0].isupper() and re.search(r"[a-zß-ÿ]",w) and w.lower() not in ("and","eds","the","author","authors")]
+    tail=re.split(r"¦",flat[cut:])[0] if "¦" in flat[cut:] else ""
+    miss+=[w for w in re.findall(r"[^\W\d_][\w'’-]+",tail) if w[0].isupper() and re.search(r"[a-zß-ÿ]",w)]
+    print(f"{len(authors)} authors: "+" | ".join(authors)); print(f"title: {title}\nyear: {year}  doi: {doi}")
+    if miss: print("CHECK: capitalised words next to the authors that you did not send (missed author, editor or journal?): "+", ".join(miss[:12]))
+    e={"check":"reference","title":title,"authors":list(authors)}
+    if year: e["year"]=str(year)
+    if doi: e["doi"]=doi
+    return _write({"lease_id":lid,"quote":q,"extraction":e,"label":label},note,benign,verified)
+
+# ---------- not_applicable ----------
+def hints(t):
+    h={}
+    n=[m[0].strip() for m in re.finditer(r"\d[\d,]*\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)",t)]
+    if n: h["pct"]=n
+    if re.search(r"\bC\.?I\.?\b|(?i:confidence interval|credible interval)",t): h["ci"]=re.findall(rf"{NUM}\s*[(\[]?\s*{NUM}\s*(?:to|–|-|,)\s*{NUM}",t)[:3] or ["interval named"]
+    m=re.findall(rf"(?:\b[tFz]\s*(?:\([^)]*\))?|χ2|χ²)\s*=\s*{NUM}",t)
+    if m or re.search(r"(?i)\bt[- ]value|\bF[- ]value|chi-square|χ2|χ²",t): h["test"]=m[:3] or ["test column"]
+    if re.search(r"(?im)^\s*(?:total|overall|sum)\b.*\d",t): h["total"]=["a Total row"]
+    if re.search(r"(?i)\bF1\b",t) and re.search(r"(?i)recall|sensitiv",t): h["f1"]=["F1 with recall"]
+    if re.search(r"(?i)\bSE\b|standard error",t) and re.search(r"(?i)\bβ|\bbeta|coef|estimate",t): h["se"]=["coefficient and SE"]
+    return h
+def na(lid,reason,considered=(),quote=None,note=None):
+    """considered: name each candidate the item seems to offer (pct, ci, test, total, f1, se) after ruling it out; say why in reason."""
+    _stale(lid); t=text(lid); q=t if quote is None else quote
+    if q not in t: no("quote is not one contiguous span of the item text")
+    if len(reason)<20: no("give a specific reason: what the table prints and why nothing recomputes")
+    h=hints(t); rest=[k for k in h if k not in considered]
+    if rest: no("this item may be checkable: "+"; ".join(f"{k}: {h[k][:3]}" for k in rest)+". Look again; if it really cannot be used, add the word to considered and say why in reason")
+    return _write({"lease_id":lid,"quote":q,"extraction":{"check":"not_applicable","reason":reason},"label":"not_applicable"},note,None,())
+
+# ---------- command line ----------
+def _w(*a):
+    r=subprocess.run([sys.executable,"w.py",*a],cwd=PP,capture_output=True,text=True); print((r.stdout+r.stderr).strip()); return r.stdout
+def show(lid):
+    t=text(lid)
+    for i,l in enumerate(t.split("\n")):
+        c=l.split("|"); print(f"{i:3} "+(f"[{len(c)}] "+" | ".join(f"{k}:{x.strip()}" for k,x in enumerate(c)) if len(c)>1 else l))
+    print("candidates:",{k:len(v) if k=="pct" else v for k,v in hints(t).items()})
+def send(slot,model,lids,lease=False):
+    if len(set(lids))!=len(lids): no("a lease id is repeated")
+    for l in lids:
+        if not os.path.exists(f"{PP}/items/{_lid(l)}.body.json"): no("no body for "+l)
+        if json.load(open(f"{PP}/items/{l}.body.json")).get("lease_id")!=l: no("body belongs to another lease: "+l)
+    for l in lids: print("--",l); _w("submit",slot,model,f"items/{l}.body.json")
+    unsent=[l for l in lids if not os.path.exists(f"{PP}/items/{l}.submit.json")]
+    if unsent: print("NOT leasing: fix and resend first, you still hold: "+" ".join(unsent)); return
+    if lease:
+        for _ in range(4):
+            if not _w("lease",slot).startswith("SKIP"): break
+def main(a):
+    if len(a)==2 and a[0]=="show": show(a[1])
+    elif len(a)>=4 and a[0]=="send": send(a[1],a[2],[x for x in a[3:] if x!="--lease"],"--lease" in a)
+    else: print(__doc__)
+def _hook(tp,v,tb):
+    if issubclass(tp,Refused): print(v)
+    else: sys.__excepthook__(tp,v,tb)
+sys.excepthook=_hook
+if __name__=="__main__": main(sys.argv[1:])

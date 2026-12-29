@@ -19,6 +19,11 @@ from publicpapers.checks.references import (
     work_from_crossref,
     work_from_openalex,
 )
+from publicpapers.corpus.metadata import (
+    openalex_credentials,
+    openalex_request_hides_key,
+    scrub_openalex_secret,
+)
 
 
 def _looks_like_review(printed: str, work: ResolvedWork) -> bool:
@@ -104,6 +109,21 @@ class CrossrefResolver(WorkResolver):
     def _headers(self) -> dict[str, str]:
         return {"User-Agent": user_agent(self.contact), "Accept": "application/json"}
 
+    def _openalex_params(self, params: dict | None) -> dict | None:
+        """Attach the OpenAlex API key when it is configured. Mailto stays as today."""
+        merged = dict(params or {})
+        _mailto, api_key = openalex_credentials(self.contact)
+        if api_key:
+            merged["api_key"] = api_key
+        return merged or None
+
+    def _raise_upstream(self, code: str, exc: BaseException | None = None) -> None:
+        if exc is not None and openalex_request_hides_key(exc):
+            raise UpstreamError(code) from None
+        if exc is not None:
+            raise UpstreamError(code) from exc
+        raise UpstreamError(code)
+
     def _get_with_retry(
         self, url: str, code: str, *, follow_redirects: bool = False, **kwargs
     ) -> httpx.Response:
@@ -112,6 +132,13 @@ class CrossrefResolver(WorkResolver):
         A timeout is not retried: the caller has already waited the full
         client timeout, and waiting again would hold the request open.
         """
+        host = httpx.URL(url).host or ""
+        if host == "api.openalex.org":
+            merged = self._openalex_params(kwargs.get("params"))
+            if merged is None:
+                kwargs.pop("params", None)
+            else:
+                kwargs["params"] = merged
         attempts = len(_RETRY_DELAYS) + 1
         for attempt in range(attempts):
             delay = _RETRY_DELAYS[attempt] if attempt < len(_RETRY_DELAYS) else None
@@ -121,11 +148,16 @@ class CrossrefResolver(WorkResolver):
                 )
             except httpx.TimeoutException as exc:
                 logger.warning("upstream_error source=%s reason=timeout", code)
-                raise UpstreamError(code) from exc
+                self._raise_upstream(code, exc)
             except httpx.HTTPError as exc:
                 if delay is None:
-                    logger.warning("upstream_error source=%s reason=%s attempts=%s", code, type(exc).__name__, attempts)
-                    raise UpstreamError(code) from exc
+                    logger.warning(
+                        "upstream_error source=%s reason=%s attempts=%s",
+                        code,
+                        scrub_openalex_secret(type(exc).__name__),
+                        attempts,
+                    )
+                    self._raise_upstream(code, exc)
                 time.sleep(delay)
                 continue
             if response.status_code in _RETRY_STATUSES and delay is not None:

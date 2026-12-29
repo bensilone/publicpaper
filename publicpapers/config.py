@@ -165,6 +165,17 @@ class Settings(BaseSettings):
     leaderboard_raised_question_points: int = 20
     leaderboard_discovery_finding_points: int = 40
     leaderboard_public_lead_points: int = 75
+    # Per-account sliding windows, in requests per minute. Defaults sit well
+    # above current heavy use: lease cap 5, thousands of submissions a day on
+    # one account, and about 60 submissions a minute site-wide. 0 disables
+    # that bucket. PUBLICPAPERS_RATE_* overrides each value.
+    rate_window_seconds: int = 60
+    rate_intake_per_min: int = 180
+    rate_assignments_per_min: int = 360
+    rate_submissions_per_min: int = 300
+    # Unauthenticated device-auth is limited per client IP.
+    rate_device_start_per_min: int = 20
+    rate_device_poll_per_min: int = 60
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

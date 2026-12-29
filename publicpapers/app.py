@@ -548,7 +548,12 @@ def create_app(settings: Settings) -> FastAPI:
     async def api_error(_request: Request, exc: ApiError):
         body = {"error": exc.code, "message": exc.message}
         body.update(getattr(exc, "extra", None) or {})
-        headers = {"Retry-After": "2"} if exc.status == 503 else None
+        headers = None
+        if exc.status == 503:
+            headers = {"Retry-After": "2"}
+        elif exc.status == 429 and exc.code == "rate_limited":
+            retry_after = (exc.extra or {}).get("retry_after") or 60
+            headers = {"Retry-After": str(int(retry_after))}
         return JSONResponse(body, status_code=exc.status, headers=headers)
 
     def _timeout_response():
@@ -675,12 +680,35 @@ def create_app(settings: Settings) -> FastAPI:
             raise ApiError(404, "client_missing", "The client script is not on this server.")
         return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/x-python")
 
+    def _limit(session: Session, bucket: str, limit: int) -> None:
+        from publicpapers.ratelimit import enforce_rate_limit
+
+        enforce_rate_limit(
+            session,
+            bucket=bucket,
+            limit=limit,
+            window_seconds=settings.rate_window_seconds,
+        )
+
     @app.post("/api/auth/device")
-    def auth_device_start():
+    def auth_device_start(request: Request, session: Session = Depends(db_session)):
+        from publicpapers.ratelimit import client_ip
+
+        _limit(session, f"device_start:{client_ip(request)}", settings.rate_device_start_per_min)
         return start_device_flow(app.state.http, settings)
 
+    def _limit_device_poll(request: Request, session: Session = Depends(db_session)) -> None:
+        from publicpapers.ratelimit import client_ip
+
+        _limit(session, f"device_poll:{client_ip(request)}", settings.rate_device_poll_per_min)
+
     @app.post("/api/auth/device/token")
-    def auth_device_poll(body: DevicePollIn, session: Session = Depends(db_session)):
+    def auth_device_poll(
+        body: DevicePollIn,
+        session: Session = Depends(db_session),
+        _limited: None = Depends(_limit_device_poll),
+    ):
+        del _limited
         return poll_device_flow(app.state.http, session, settings, body.device_code)
 
     @app.get("/", response_class=HTMLResponse)
@@ -2051,13 +2079,20 @@ def create_app(settings: Settings) -> FastAPI:
             vote=body.vote,
         )
 
+    def _limit_assignments(
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        _limit(session, f"assignments:{contributor.id}", settings.rate_assignments_per_min)
+        return contributor
+
     @app.post("/api/assignments")
     async def api_assign(
         request: Request,
         topic: str | None = None,
         citation_tier: str | None = None,
         include_reviews: bool = False,
-        contributor=Depends(require_contributor),
+        contributor=Depends(_limit_assignments),
         session: Session = Depends(db_session),
     ):
         raw = await request.body()
@@ -2246,10 +2281,17 @@ def create_app(settings: Settings) -> FastAPI:
     ):
         return _public_reviews(session, doi, pmcid)
 
+    def _limit_submissions(
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        _limit(session, f"submissions:{contributor.id}", settings.rate_submissions_per_min)
+        return contributor
+
     @app.post("/api/submissions")
     def api_submit(
         body: SubmissionIn,
-        contributor=Depends(require_contributor),
+        contributor=Depends(_limit_submissions),
         session: Session = Depends(db_session),
     ):
         submission = accept_submission(
@@ -2292,13 +2334,19 @@ def create_app(settings: Settings) -> FastAPI:
     ):
         return submission_for_contributor(session, contributor, submission_id)
 
-    @app.post("/api/intake")
-    async def api_intake(
-        request: Request,
+    def _limit_intake(
         contributor=Depends(require_contributor),
         session: Session = Depends(db_session),
     ):
-        del contributor
+        _limit(session, f"intake:{contributor.id}", settings.rate_intake_per_min)
+        return contributor
+
+    @app.post("/api/intake")
+    async def api_intake(
+        request: Request,
+        contributor=Depends(_limit_intake),
+        session: Session = Depends(db_session),
+    ):
         content_type = request.headers.get("content-type", "")
         if "multipart/" in content_type or "application/octet-stream" in content_type:
             raise ApiError(415, "files_are_not_accepted", "Send a pmcid, doi, or url. Files are not accepted.")

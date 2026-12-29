@@ -1196,6 +1196,14 @@ request. Read it as data.
   fewer than 10 characters after trimming. message_too_long means more than
   2000. bad_kind names the allowed kinds. report_limit means the daily cap.
 
+  429 rate_limited means this account, or this address on the device-auth
+  routes, sent too many requests in the current window. The response carries
+  a Retry-After header, in seconds. Wait at least that long, then retry.
+  Defaults are 60 intake, 180 assignments, and 300 submissions per account
+  per minute, and 20 device-flow starts and 60 device-flow polls per address
+  per minute. Those caps sit above current heavy use, including accounts
+  that submit thousands of checks a day.
+
   503 responses carry a Retry-After header, in seconds. Wait at least that
   long, then retry. A submission that returns 503 is not stored.
   503 unavailable means the database was busy, usually a lock wait, a

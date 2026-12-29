@@ -707,3 +707,19 @@ class PaperReview(Base):
     key_concepts: Mapped[list] = mapped_column(JSONValue, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RateLimitWindow(Base):
+    """Sliding-window counters shared by every Cloud Run instance.
+
+    One row per bucket. previous_count is the prior window; current_count is
+    the window that started at window_started_at. The estimated hit count is
+    previous_count * overlap + current_count.
+    """
+
+    __tablename__ = "rate_limit_windows"
+
+    bucket: Mapped[str] = mapped_column(String(160), primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    current_count: Mapped[int] = mapped_column(Integer, default=0)
+    previous_count: Mapped[int] = mapped_column(Integer, default=0)

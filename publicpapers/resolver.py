@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import csv
+import logging
+import random
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,6 +53,35 @@ def _candidate_rank(
     return (overlap, int(year_ok), int(not review), score)
 from publicpapers.intake.fetch import UpstreamError, user_agent
 
+logger = logging.getLogger("publicpapers")
+
+# A DOI lookup runs while the contributor waits. No row lock or database
+# connection is held during it, so a brief refusal is worth a short wait.
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRY_DELAYS = (1.0, 2.0)
+# Up to this share is added to each delay, so parallel lookups do not retry together.
+_RETRY_JITTER = 0.5
+# A source that asks for a longer pause than this is an outage for the request.
+_MAX_RETRY_AFTER = 5.0
+# No retry starts later than this after the first attempt began.
+_RETRY_WINDOW = 10.0
+
+
+def _retry_after_seconds(response: httpx.Response) -> float:
+    """Seconds from Retry-After, or 0 when it is missing.
+
+    An HTTP date or any other form is treated as a long pause, so the lookup
+    does not retry sooner than the source asked.
+    """
+    raw = response.headers.get("Retry-After", "").strip()
+    if not raw:
+        return 0.0
+    return float(raw) if raw.isascii() and raw.isdigit() else float("inf")
+
+
+def _too_late(started: float, wait: float) -> bool:
+    return time.monotonic() - started + wait > _RETRY_WINDOW
+
 
 class WorkResolver:
     def resolve(self, extraction: dict) -> ResolvedWork:
@@ -80,12 +112,40 @@ class CrossrefResolver(WorkResolver):
     def _headers(self) -> dict[str, str]:
         return {"User-Agent": user_agent(self.contact), "Accept": "application/json"}
 
+    def _get_record(self, url: str, code: str) -> httpx.Response:
+        """GET one record, retrying a brief refusal or a dropped connection.
+
+        A timeout is not retried, because it has already used most of the
+        time the caller will wait. The last response is returned as is, so the
+        caller still decides what a status means.
+        """
+        attempts = len(_RETRY_DELAYS) + 1
+        started = time.monotonic()
+        for attempt in range(1, attempts + 1):
+            last = attempt == attempts
+            wait = 0.0 if last else _RETRY_DELAYS[attempt - 1] * (1 + random.uniform(0, _RETRY_JITTER))
+            try:
+                response = self.client.get(url, headers=self._headers(), follow_redirects=False)
+            except httpx.HTTPError as exc:
+                logger.warning("%s attempt=%s error=%s", code, attempt, type(exc).__name__)
+                if last or isinstance(exc, httpx.TimeoutException) or _too_late(started, wait):
+                    raise UpstreamError(code) from exc
+            else:
+                if response.status_code in {200, 404}:
+                    return response
+                logger.warning("%s attempt=%s status=%s", code, attempt, response.status_code)
+                asked = _retry_after_seconds(response)
+                if last or response.status_code not in _RETRY_STATUSES or asked > _MAX_RETRY_AFTER:
+                    return response
+                wait = max(wait, asked)
+                if _too_late(started, wait):
+                    return response
+            time.sleep(wait)
+        raise UpstreamError(code)
+
     def _by_doi(self, doi: str) -> ResolvedWork:
         url = f"https://api.crossref.org/works/{quote(doi, safe='')}"
-        try:
-            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise UpstreamError("crossref_failed") from exc
+        response = self._get_record(url, "crossref_failed")
         if response.status_code == 404:
             return self._openalex(doi) or ResolvedWork(found=False, doi=doi)
         if response.status_code != 200:
@@ -97,10 +157,7 @@ class CrossrefResolver(WorkResolver):
 
     def _openalex(self, doi: str) -> ResolvedWork | None:
         url = f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}"
-        try:
-            response = self.client.get(url, headers=self._headers(), follow_redirects=False)
-        except httpx.HTTPError as exc:
-            raise UpstreamError("openalex_failed") from exc
+        response = self._get_record(url, "openalex_failed")
         if response.status_code == 404:
             return None
         if response.status_code != 200:

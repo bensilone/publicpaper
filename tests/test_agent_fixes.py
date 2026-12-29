@@ -342,7 +342,7 @@ def test_client_script_is_served_and_linked(client):
     assert "Enable Device Flow" in Path("README.md").read_text(encoding="utf-8")
     assert "Enable Device Flow" in Path("deploy/README.md").read_text(encoding="utf-8")
     assert "pp_ExampleTokenNotReal_8f3a0c1d9e" in join
-    assert "Keys do not expire" in join
+    assert "Keys expire 90 days" in join
     assert "/api/me/tokens" in join
     assert "keep_current=true" in join
     assert "source repository" not in join

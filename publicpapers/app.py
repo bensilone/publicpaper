@@ -65,6 +65,7 @@ from publicpapers.service import (
     list_api_tokens,
     revoke_api_token,
     revoke_api_tokens,
+    rotate_api_token,
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
@@ -456,6 +457,14 @@ def create_app(settings: Settings) -> FastAPI:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        from publicpapers.security_headers import apply_security_headers
+
+        response = await call_next(request)
+        apply_security_headers(response.headers)
+        return response
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def _refresh_paper_notices(session, doi: str) -> None:
@@ -531,7 +540,7 @@ def create_app(settings: Settings) -> FastAPI:
     def require_admin(contributor=Depends(require_contributor)):
         from publicpapers.reports import is_admin
 
-        if not is_admin(contributor):
+        if not is_admin(contributor, settings):
             raise ApiError(403, "admin_required", "This account cannot review reports.")
         return contributor
 
@@ -1112,7 +1121,7 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.reports import is_admin
 
         contributor = _session_contributor(request, session)
-        return bool(contributor is not None and is_admin(contributor))
+        return bool(contributor is not None and is_admin(contributor, settings))
 
     def _citation_graph_payload(
         request: Request,
@@ -1421,9 +1430,13 @@ def create_app(settings: Settings) -> FastAPI:
             contributor = link_github_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
-                contributor, raw = upsert_github_contributor(session, profile)
+                contributor, raw = upsert_github_contributor(
+                    session, profile, ttl_days=settings.token_ttl_days
+                )
         else:
-            contributor, raw = upsert_github_contributor(session, profile)
+            contributor, raw = upsert_github_contributor(
+                session, profile, ttl_days=settings.token_ttl_days
+            )
         response = templates.TemplateResponse(
             request,
             "auth.html",
@@ -1521,9 +1534,13 @@ def create_app(settings: Settings) -> FastAPI:
             contributor = link_x_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
-                contributor, raw = upsert_x_contributor(session, profile)
+                contributor, raw = upsert_x_contributor(
+                    session, profile, ttl_days=settings.token_ttl_days
+                )
         else:
-            contributor, raw = upsert_x_contributor(session, profile)
+            contributor, raw = upsert_x_contributor(
+                session, profile, ttl_days=settings.token_ttl_days
+            )
         response = templates.TemplateResponse(
             request,
             "auth.html",
@@ -1850,6 +1867,17 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = Depends(db_session),
     ):
         return {"tokens": list_api_tokens(session, contributor, token)}
+
+    @app.post("/api/me/tokens/rotate")
+    def api_rotate_token(
+        token: str = Depends(presented_token),
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        """Issue a new key and revoke the key used on this request."""
+        return rotate_api_token(
+            session, contributor, token, ttl_days=settings.token_ttl_days
+        )
 
     @app.delete("/api/me/tokens/{token_id}")
     def api_revoke_token(

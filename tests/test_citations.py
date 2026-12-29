@@ -266,7 +266,7 @@ def test_propagation_chains_mark_compounding_hops():
 
 
 def test_public_graph_hides_preliminary_until_showcase_toggle(client):
-    make_user(client, "bensilone")
+    make_user(client, "site-admin")
     make_user(client, "prelim-author")
     add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.23 (N = 10).")])
     add_paper(client, doi="10.9/cite-a", field="biology", texts=[("statistic", "Mean 5.23 (N = 10).")])
@@ -355,6 +355,8 @@ def test_citation_web_selected_paper_bar_sits_above_canvas(client):
     assert 'id="citation-selected-clear"' in html
     assert "Clear selection" in html
     assert html.index('id="citation-selected"') < html.index('id="citation-web"')
+    assert 'id="citation-graph-data"' in html
+    assert '<script type="application/json"' not in html
     assert 'id="citation-detail"' not in html
     assert "citation-layout" not in html
     assert 'id="detail-title"' in html
@@ -456,7 +458,7 @@ def test_citation_web_highlights_by_line_color_without_animation(client):
 
 def test_admin_expand_requires_admin_and_assignment_stays_anonymous(client):
     make_user(client, "ordinary")
-    make_user(client, "bensilone")
+    make_user(client, "site-admin")
     add_paper(client, doi="10.9/seed", field="biology", texts=[("statistic", "Mean 5.20 (N = 10).")])
     denied = client.post(
         "/api/admin/citations/expand",

@@ -2,8 +2,8 @@
 
 The OAuth App must have Device Flow enabled. The client secret stays on the
 server. The bot polls until a human enters the code at github.com/login/device,
-then receives a Public Paper token. Keys do not expire. Signing in adds a
-key and leaves older keys active, up to 10 per account.
+then receives a Public Paper token. Keys expire after 90 days by default.
+Signing in adds a key and leaves older keys active, up to 10 per account.
 """
 
 from __future__ import annotations
@@ -128,13 +128,19 @@ def poll_device_flow(client: httpx.Client, session: Session, settings: Settings,
     if user_response.status_code != 200:
         raise ApiError(502, "github_user_failed", "GitHub did not return the approved account.")
     profile = _github_json(user_response)
-    contributor, token = upsert_github_contributor(session, profile)
+    contributor, token = upsert_github_contributor(
+        session, profile, ttl_days=settings.token_ttl_days
+    )
+    from publicpapers.service import TOKEN_TTL_DAYS
+
+    days = settings.token_ttl_days if settings.token_ttl_days > 0 else TOKEN_TTL_DAYS
     return {
         "token": token,
         "token_type": "Bearer",
         "login": contributor.github_login or "",
         "message": (
-            "This key does not expire. Signing in added it and left earlier keys active, "
-            "up to 10 per account. List or revoke keys with GET /api/me/tokens."
+            f"This key expires in {days} days. Signing in added it and left earlier keys active, "
+            "up to 10 per account. Rotate with POST /api/me/tokens/rotate before expiry. "
+            "List or revoke keys with GET /api/me/tokens."
         ),
     }

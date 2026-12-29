@@ -62,7 +62,7 @@ def login(base: str) -> int:
         status, body = _exchange(base, "", "POST", "/api/auth/device/token", {"device_code": device_code})
         if body.get("token"):
             print(body["token"])
-            print("This key does not expire. Earlier keys stay active, up to 10.", file=sys.stderr)
+            print("This key expires in 90 days. Earlier keys stay active, up to 10. Rotate with POST /api/me/tokens/rotate.", file=sys.stderr)
             return 0
         if body.get("error") == "slow_down":
             interval += 5

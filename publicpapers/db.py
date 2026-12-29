@@ -415,6 +415,18 @@ _INDEXES = (
     ON papers (confirmed_at)
     WHERE confirmed_at IS NOT NULL AND public = true AND retracted = false
     """,
+    # Leaderboard Layer 2 window scans live reviews by account and time.
+    """
+    CREATE INDEX IF NOT EXISTS ix_paper_reviews_live_contributor_created
+    ON paper_reviews (contributor_id, created_at)
+    WHERE voided_at IS NULL
+    """,
+    # Leaderboard Discovery window scans original credits by role and time.
+    """
+    CREATE INDEX IF NOT EXISTS ix_contributions_role_created
+    ON contributions (role, created_at)
+    WHERE corrects_id IS NULL
+    """,
 )
 
 

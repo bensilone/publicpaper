@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import String, case, cast, delete, func, or_, select, text
+from sqlalchemy import String, and_, case, cast, delete, false, func, or_, select, text, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, load_only
 
@@ -71,11 +71,15 @@ from publicpapers.models import (
     ApiToken,
     ClusterFlag,
     Contributor,
+    Contribution,
     Item,
+    Lead,
     Lease,
     CorpusPaper,
     MetadataSuggestion,
+    OpenQuestion,
     Paper,
+    PaperReview,
     PrivateLog,
     Submission,
 )
@@ -6063,6 +6067,77 @@ def _cached_leaderboard_rows(key: tuple[int, int, str], now: float) -> list[dict
     return _copy_leaderboard_rows(cached[1])
 
 
+def _leaderboard_settings(settings: Settings | None) -> Settings:
+    if settings is not None:
+        return settings
+    # Read current env without filling the process-wide get_settings cache.
+    return Settings()
+
+
+def _leaderboard_score(
+    *,
+    submissions: int,
+    confirmed_checks: int,
+    papers_helped: int,
+    layer2_reviews: int,
+    layer2_consensus_reviews: int,
+    raised_questions: int,
+    discovery_findings: int,
+    public_leads: int,
+    settings: Settings,
+) -> int:
+    return (
+        submissions * int(settings.leaderboard_submission_points)
+        + confirmed_checks * int(settings.leaderboard_confirmed_check_points)
+        + papers_helped * int(settings.leaderboard_paper_helped_points)
+        + layer2_reviews * int(settings.leaderboard_layer2_review_points)
+        + layer2_consensus_reviews * int(settings.leaderboard_layer2_consensus_points)
+        + raised_questions * int(settings.leaderboard_raised_question_points)
+        + discovery_findings * int(settings.leaderboard_discovery_finding_points)
+        + public_leads * int(settings.leaderboard_public_lead_points)
+    )
+
+
+def _layer2_consensus_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """Paper ids whose live reviews already meet Layer 2 consensus.
+
+    Reuses ``review_consensus_reached`` so the leaderboard bonus follows the
+    same count and model-family rules as public Layer 2 pages.
+    """
+    from publicpapers.reviews import review_consensus_reached
+
+    paper_ids = list(
+        session.scalars(
+            select(PaperReview.paper_id)
+            .join(Paper, Paper.id == PaperReview.paper_id)
+            .where(
+                PaperReview.voided_at.is_(None),
+                Paper.public.is_(True),
+            )
+            .group_by(PaperReview.paper_id)
+            .having(func.count() >= int(settings.review_min_count))
+        )
+    )
+    if not paper_ids:
+        return []
+    reviews = list(
+        session.scalars(
+            select(PaperReview).where(
+                PaperReview.paper_id.in_(paper_ids),
+                PaperReview.voided_at.is_(None),
+            )
+        )
+    )
+    by_paper: dict[str, list[PaperReview]] = {}
+    for review in reviews:
+        by_paper.setdefault(review.paper_id, []).append(review)
+    return [
+        paper_id
+        for paper_id, rows in by_paper.items()
+        if review_consensus_reached(rows, settings)
+    ]
+
+
 def leaderboard_rows(
     session: Session,
     limit: int = 100,
@@ -6070,23 +6145,25 @@ def leaderboard_rows(
     since: datetime | None = None,
     window: str | None = None,
     cache_seconds: int = 0,
+    settings: Settings | None = None,
 ) -> list[dict]:
-    """Recorded public submissions, with extra weight for confirmed results.
+    """Public Layer 1, Layer 2, and Discovery work, ranked by score.
 
-    ``since`` limits those submissions to a window. Hidden tests, calibration
-    papers, non-public papers, and voided submissions are not counted.
-    Score is 1 per recorded submission, plus 10 per confirmed check, plus 25
-    per confirmed paper.
+    ``since`` limits each source to a window using that source's own
+    timestamp. Hidden tests, calibration papers, non-public papers, voided
+    submissions, voided reviews, private leads, and failed reproductions
+    are not counted. Score uses the configurable leaderboard weights.
 
     A value of 0 or less skips the cache. Callers receive a copy, so mutating
     the returned list or a row cannot change the stored ranking. Pass the
     window name (``all``, ``7d``, ``30d``) so a rolling ``since`` still hits.
     """
+    resolved = _leaderboard_settings(settings)
     if cache_seconds <= 0:
-        return _compute_leaderboard_rows(session, limit, since=since)
+        return _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
     window_key = _leaderboard_window_key(window, since)
     if window_key is None:
-        return _compute_leaderboard_rows(session, limit, since=since)
+        return _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
     key = _leaderboard_cache_key(session, limit, window_key)
     now = time.monotonic()
     with _leaderboard_cache_guard:
@@ -6103,7 +6180,7 @@ def leaderboard_rows(
             hit = _cached_leaderboard_rows(key, now)
             if hit is not None:
                 return hit
-        computed = _compute_leaderboard_rows(session, limit, since=since)
+        computed = _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
         stored = tuple(dict(row) for row in computed)
         with _leaderboard_cache_guard:
             _leaderboard_cache[key] = (time.monotonic() + cache_seconds, stored)
@@ -6115,26 +6192,142 @@ def _compute_leaderboard_rows(
     limit: int = 100,
     *,
     since: datetime | None = None,
+    settings: Settings | None = None,
 ) -> list[dict]:
-    submissions = func.count(Submission.id)
+    resolved = _leaderboard_settings(settings)
     confirmed_match = Submission.in_confirmed_result.is_(True) & Paper.confirmed_at.is_not(None)
-    confirmed_checks = func.count(case((confirmed_match, Submission.id)))
     # Public confirmed-paper credit matches /findings and /api/stats: a paper
     # whose confirmed items are all not_applicable is finished, but it is not
     # a public confirmed study.
     confirmed_paper_match = confirmed_match & _substantive_finding_exists()
-    papers_helped = func.count(func.distinct(case((confirmed_paper_match, Item.paper_id))))
-    score = submissions * 1 + confirmed_checks * 10 + papers_helped * 25
-    # Group the scalar columns only. contributors.fields is JSON and must not
-    # be part of GROUP BY or SELECT DISTINCT.
-    filters = [
+    layer1_filters = [
         Submission.voided_at.is_(None),
         Item.is_hidden_test.is_(False),
         Paper.public.is_(True),
         Paper.source != "calibration",
     ]
     if since is not None:
-        filters.append(Submission.created_at >= since)
+        layer1_filters.append(Submission.created_at >= since)
+    layer1 = (
+        select(
+            Submission.contributor_id.label("contributor_id"),
+            func.count(Submission.id).label("submissions"),
+            func.count(case((confirmed_match, Submission.id))).label("confirmed_checks"),
+            func.count(func.distinct(case((confirmed_paper_match, Item.paper_id)))).label(
+                "papers_helped"
+            ),
+        )
+        .join(Item, Item.id == Submission.item_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*layer1_filters)
+        .group_by(Submission.contributor_id)
+        .subquery()
+    )
+
+    consensus_ids = _layer2_consensus_paper_ids(session, resolved)
+    consensus_match = (
+        PaperReview.paper_id.in_(consensus_ids) if consensus_ids else false()
+    )
+    layer2_filters = [
+        PaperReview.voided_at.is_(None),
+        Paper.public.is_(True),
+    ]
+    if since is not None:
+        layer2_filters.append(PaperReview.created_at >= since)
+    layer2 = (
+        select(
+            PaperReview.contributor_id.label("contributor_id"),
+            func.count(PaperReview.id).label("layer2_reviews"),
+            func.count(case((consensus_match, PaperReview.id))).label(
+                "layer2_consensus_reviews"
+            ),
+        )
+        .join(Paper, Paper.id == PaperReview.paper_id)
+        .where(*layer2_filters)
+        .group_by(PaperReview.contributor_id)
+        .subquery()
+    )
+
+    question_match = and_(
+        Contribution.role == "raised_question",
+        Contribution.target_type == "open_question",
+        OpenQuestion.status == "accepted",
+    )
+    lead_public = and_(
+        Contribution.target_type.in_(("lead", "finding")),
+        Lead.status == "public",
+    )
+    proposed_match = and_(Contribution.role == "proposed_lead", lead_public)
+    finding_match = and_(
+        Contribution.role.in_(("reproduced", "extended", "challenged")),
+        lead_public,
+    )
+    discovery_filters = [
+        Contribution.corrects_id.is_(None),
+        Contribution.role.in_(
+            (
+                "raised_question",
+                "proposed_lead",
+                "reproduced",
+                "extended",
+                "challenged",
+            )
+        ),
+        or_(question_match, proposed_match, finding_match),
+    ]
+    if since is not None:
+        discovery_filters.append(Contribution.created_at >= since)
+    discovery = (
+        select(
+            Contribution.contributor_id.label("contributor_id"),
+            func.count(case((question_match, Contribution.id))).label("raised_questions"),
+            func.count(case((finding_match, Contribution.id))).label("discovery_findings"),
+            func.count(case((proposed_match, Contribution.id))).label("public_leads"),
+        )
+        .outerjoin(
+            OpenQuestion,
+            and_(
+                Contribution.target_type == "open_question",
+                OpenQuestion.id == Contribution.target_id,
+            ),
+        )
+        .outerjoin(
+            Lead,
+            and_(
+                Contribution.target_type.in_(("lead", "finding")),
+                Lead.id == Contribution.target_id,
+            ),
+        )
+        .where(*discovery_filters)
+        .group_by(Contribution.contributor_id)
+        .subquery()
+    )
+
+    active = union(
+        select(layer1.c.contributor_id),
+        select(layer2.c.contributor_id),
+        select(discovery.c.contributor_id),
+    ).subquery()
+
+    submissions = func.coalesce(layer1.c.submissions, 0)
+    confirmed_checks = func.coalesce(layer1.c.confirmed_checks, 0)
+    papers_helped = func.coalesce(layer1.c.papers_helped, 0)
+    layer2_reviews = func.coalesce(layer2.c.layer2_reviews, 0)
+    layer2_consensus_reviews = func.coalesce(layer2.c.layer2_consensus_reviews, 0)
+    raised_questions = func.coalesce(discovery.c.raised_questions, 0)
+    discovery_findings = func.coalesce(discovery.c.discovery_findings, 0)
+    public_leads = func.coalesce(discovery.c.public_leads, 0)
+    discoveries = raised_questions + discovery_findings + public_leads
+    score = (
+        submissions * int(resolved.leaderboard_submission_points)
+        + confirmed_checks * int(resolved.leaderboard_confirmed_check_points)
+        + papers_helped * int(resolved.leaderboard_paper_helped_points)
+        + layer2_reviews * int(resolved.leaderboard_layer2_review_points)
+        + layer2_consensus_reviews * int(resolved.leaderboard_layer2_consensus_points)
+        + raised_questions * int(resolved.leaderboard_raised_question_points)
+        + discovery_findings * int(resolved.leaderboard_discovery_finding_points)
+        + public_leads * int(resolved.leaderboard_public_lead_points)
+    )
     display = func.coalesce(Contributor.github_login, Contributor.x_username)
     rows = session.execute(
         select(
@@ -6149,22 +6342,19 @@ def _compute_leaderboard_rows(
             submissions,
             confirmed_checks,
             papers_helped,
+            layer2_reviews,
+            layer2_consensus_reviews,
+            raised_questions,
+            discovery_findings,
+            public_leads,
+            discoveries,
             score,
         )
-        .join(Submission, Submission.contributor_id == Contributor.id)
-        .join(Item, Item.id == Submission.item_id)
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*filters)
-        .group_by(
-            Contributor.id,
-            Contributor.github_login,
-            Contributor.x_username,
-            Contributor.github_created_at,
-            Contributor.x_created_at,
-            Contributor.created_at,
-            Contributor.test_total,
-            Contributor.test_correct,
-        )
+        .select_from(active)
+        .join(Contributor, Contributor.id == active.c.contributor_id)
+        .outerjoin(layer1, layer1.c.contributor_id == Contributor.id)
+        .outerjoin(layer2, layer2.c.contributor_id == Contributor.id)
+        .outerjoin(discovery, discovery.c.contributor_id == Contributor.id)
         .order_by(
             score.desc(),
             confirmed_checks.desc(),
@@ -6186,6 +6376,12 @@ def _compute_leaderboard_rows(
         submitted,
         confirmed,
         helped,
+        reviews_n,
+        consensus_n,
+        questions_n,
+        findings_n,
+        leads_n,
+        discoveries_n,
         points,
     ) in rows:
         person = Contributor(
@@ -6202,6 +6398,23 @@ def _compute_leaderboard_rows(
         submitted_n = int(submitted)
         confirmed_n = int(confirmed)
         helped_n = int(helped)
+        layer2_n = int(reviews_n)
+        consensus_reviews_n = int(consensus_n)
+        raised_n = int(questions_n)
+        finding_n = int(findings_n)
+        lead_n = int(leads_n)
+        discovery_n = int(discoveries_n)
+        fallback = _leaderboard_score(
+            submissions=submitted_n,
+            confirmed_checks=confirmed_n,
+            papers_helped=helped_n,
+            layer2_reviews=layer2_n,
+            layer2_consensus_reviews=consensus_reviews_n,
+            raised_questions=raised_n,
+            discovery_findings=finding_n,
+            public_leads=lead_n,
+            settings=resolved,
+        )
         effective = account_created_at(person)
         result.append(
             {
@@ -6209,7 +6422,13 @@ def _compute_leaderboard_rows(
                 "submissions": submitted_n,
                 "confirmed_checks": confirmed_n,
                 "papers_helped": helped_n,
-                "score": int(points) if points is not None else submitted_n + confirmed_n * 10 + helped_n * 25,
+                "layer2_reviews": layer2_n,
+                "layer2_consensus_reviews": consensus_reviews_n,
+                "raised_questions": raised_n,
+                "discovery_findings": finding_n,
+                "public_leads": lead_n,
+                "discoveries": discovery_n,
+                "score": int(points) if points is not None else fallback,
                 "github_since": effective.year,
                 "account_since": effective.year,
                 "profile_url": profile_href(person),

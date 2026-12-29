@@ -322,8 +322,11 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
     assert QUIET_LOGIN in page.text
     assert f"https://github.com/{NEW_LOGIN}" in page.text
     assert (
-        "Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper. "
-        "Test accuracy is the share of hidden calibration checks passed (shown after 3 scored)."
+        "Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper, "
+        "+15 per Layer 2 review, +30 more per Layer 2 review once that study reaches consensus, "
+        "+20 per accepted open question, +40 per reproduced, extended, or challenged public finding, "
+        "and +75 per proposed lead that becomes public. Private leads and failed reproductions earn "
+        "no Discovery points. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored)."
         in page.text
     )
     assert 'class="leaderboard-note"' in page.text
@@ -334,7 +337,8 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
     home = client.get("/")
     assert OLD_LOGIN in home.text
     assert QUIET_LOGIN in home.text
-    assert "1 pt per recorded submission, +10 per confirmed item, +25 per confirmed paper" in home.text
+    assert "1 pt per recorded submission, +10 per confirmed item, +25 per confirmed study" in home.text
+    assert "+15 per Layer 2 review" in home.text
     assert SECRET_TITLE not in home.text
 
 

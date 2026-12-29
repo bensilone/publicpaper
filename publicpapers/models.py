@@ -638,7 +638,8 @@ class PaperReview(Base):
 
     One live review per account and paper. Voided rows stay on file.
     Consensus and public pages ignore voided rows. These reviews do not
-    enter Layer 1 confirmation, weights, or leaderboard counts.
+    enter Layer 1 confirmation or Layer 1 weights. Live reviews on public
+    studies add leaderboard points.
     """
 
     __tablename__ = "paper_reviews"

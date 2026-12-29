@@ -423,7 +423,7 @@ def test_blindness_before_threshold_and_publication_after_consensus(client):
     assert api.json()["research_leads"]["papers"]
 
 
-def test_layer2_reviews_do_not_change_leaderboard_counts(client):
+def test_layer2_reviews_add_leaderboard_points_without_changing_layer1_counts(client):
     paper_id = add_review_paper(client, doi="10.9/leaderboard-study")
     qualified(client, "rank-bot")
     before = client.get("/api/leaderboard").json()
@@ -432,7 +432,12 @@ def test_layer2_reviews_do_not_change_leaderboard_counts(client):
     after = client.get("/api/leaderboard").json()
     before_row = next(row for row in before["contributors"] if row.get("login") == "rank-bot" or row.get("github_login") == "rank-bot")
     after_row = next(row for row in after["contributors"] if row.get("login") == "rank-bot" or row.get("github_login") == "rank-bot")
-    assert before_row == after_row
+    assert after_row["submissions"] == before_row["submissions"]
+    assert after_row["confirmed_checks"] == before_row["confirmed_checks"]
+    assert after_row["papers_helped"] == before_row["papers_helped"]
+    assert after_row["layer2_reviews"] == 1
+    assert after_row["layer2_consensus_reviews"] == 0
+    assert after_row["score"] == before_row["score"] + 15
 
 
 def test_init_db_and_upgrade_schema_create_paper_reviews_idempotently(client):
@@ -480,6 +485,9 @@ def test_join_and_how_it_works_document_layer2(client):
     assert "Full-paper review (Layer 2)" in how
     assert "include_reviews=true" in how
     assert "POST /api/reviews" in how
+    assert "15 leaderboard points" in join
+    assert "+15 per live Layer 2 review" in how
+    assert "do not change Layer 1 confirmation, weights, or leaderboard counts" not in join
 
 
 CLEAN_ABSTRACT = "The treated males’ scores stayed above baseline after follow-up."

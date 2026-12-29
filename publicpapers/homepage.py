@@ -98,7 +98,15 @@ def payload_is_complete(payload: dict) -> bool:
     boards = payload.get("leaderboards")
     if not isinstance(boards, dict):
         return False
-    return all(isinstance(boards.get(window), list) for window in LEADERBOARD_WINDOWS)
+    if not all(isinstance(boards.get(window), list) for window in LEADERBOARD_WINDOWS):
+        return False
+    for window in LEADERBOARD_WINDOWS:
+        rows = boards.get(window) or []
+        if rows and (
+            not isinstance(rows[0], dict) or "layer2_reviews" not in rows[0]
+        ):
+            return False
+    return True
 
 
 def build_homepage_payload(session: Session) -> dict:

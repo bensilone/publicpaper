@@ -401,7 +401,7 @@ def test_empty_database_stats_and_leaderboard_snapshot_is_safe(client):
     assert stats.status_code == 200
     assert stats.json()["papers"] == 0
     assert board.status_code == 200
-    assert "No recorded submissions yet." in board.text
+    assert "No recorded contributions yet." in board.text
     assert api.status_code == 200
     assert api.json() == {"window": "7d", "contributors": []}
     session = client.app.state.Session()

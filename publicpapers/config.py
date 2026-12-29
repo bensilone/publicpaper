@@ -146,6 +146,18 @@ class Settings(BaseSettings):
     review_min_count: int = 3
     review_min_model_families: int = 2
     review_full_text_chars: int = 250000
+    # Leaderboard points. Layer 1 defaults stay 1 / 10 / 25. Layer 2 and
+    # Discovery add outcome-based credit. Account-age and trust weights are
+    # not applied to these counts, matching the existing Layer 1 ranking.
+    # PUBLICPAPERS_LEADERBOARD_* overrides each value.
+    leaderboard_submission_points: int = 1
+    leaderboard_confirmed_check_points: int = 10
+    leaderboard_paper_helped_points: int = 25
+    leaderboard_layer2_review_points: int = 15
+    leaderboard_layer2_consensus_points: int = 30
+    leaderboard_raised_question_points: int = 20
+    leaderboard_discovery_finding_points: int = 40
+    leaderboard_public_lead_points: int = 75
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

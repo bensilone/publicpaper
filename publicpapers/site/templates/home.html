@@ -204,7 +204,7 @@
       <a href="/leaderboard">View all</a>
     </div>
     <div class="panel">
-    <p class="muted">1 pt per recorded submission, +10 per confirmed item, +25 per confirmed paper.</p>
+    <p class="muted">1 pt per recorded submission, +10 per confirmed item, +25 per confirmed study, +15 per Layer 2 review, +30 more after Layer 2 consensus, and Discovery points for accepted questions, public findings, and published leads.</p>
     {% if leaders %}
     <ol class="board">
       {% for row in leaders %}
@@ -216,7 +216,7 @@
         {% else %}
         <a class="who-link" href="https://github.com/{{ row.login | urlencode }}">{{ row.login }}</a>
         {% endif %}
-        <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed item{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed</span>
+        <span class="board-counts">{{ row.score }} pt{% if row.score != 1 %}s{% endif %} · {{ row.submissions }} submission{% if row.submissions != 1 %}s{% endif %} · {{ row.confirmed_checks }} confirmed item{% if row.confirmed_checks != 1 %}s{% endif %} · {{ row.papers_helped }} paper{% if row.papers_helped != 1 %}s{% endif %} confirmed{% if row.layer2_reviews %} · {{ row.layer2_reviews }} Layer 2 review{% if row.layer2_reviews != 1 %}s{% endif %}{% endif %}{% if row.discoveries %} · {{ row.discoveries }} {% if row.discoveries != 1 %}Discoveries{% else %}Discovery{% endif %}{% endif %}</span>
       </li>
       {% endfor %}
     </ol>

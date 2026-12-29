@@ -94,8 +94,11 @@ from publicpapers.service import (
     upsert_github_contributor,
 )
 from publicpapers.merge import (
+    cancel_pending_merge,
+    consume_pending_merge,
     contributor_activity,
     contributor_is_empty,
+    create_pending_merge,
     find_identity_owner,
     merge_contributors,
     merge_preview,
@@ -1536,15 +1539,15 @@ def create_app(settings: Settings) -> FastAPI:
         if owner is None or owner.id == current.id or owner.merged_into_id:
             return None
         empty = contributor_is_empty(session, owner)
-        nonce = secrets.token_urlsafe(24)
-        pending = "|".join(
-            [
-                owner.id,
-                current.id,
-                "empty" if empty else "full",
-                nonce,
-                provider,
-            ]
+        session_token = _request_session_token(request)
+        nonce = create_pending_merge(
+            session,
+            source_id=owner.id,
+            target_id=current.id,
+            mode="empty" if empty else "full",
+            provider=provider,
+            provider_id=str(profile["id"]),
+            session_token=session_token,
         )
         plan = merge_preview(session, owner.id, current.id)
         response = templates.TemplateResponse(
@@ -1560,15 +1563,17 @@ def create_app(settings: Settings) -> FastAPI:
                 "error": None,
             },
         )
-        _set_oauth_cookie(response, "merge_pending", pending, settings.public_base_url)
+        _set_oauth_cookie(response, "merge_pending", nonce, settings.public_base_url)
         return response
 
-    def _pending_merge(request: Request) -> tuple[str, str, str, str, str] | None:
-        raw = request.cookies.get("merge_pending") or ""
-        parts = raw.split("|")
-        if len(parts) != 5:
-            return None
-        return parts[0], parts[1], parts[2], parts[3], parts[4]
+    def _request_session_token(request: Request) -> str:
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            return header[7:].strip()
+        return (request.cookies.get("pp_token") or "").strip()
+
+    def _pending_token(request: Request) -> str:
+        return (request.cookies.get("merge_pending") or "").strip()
 
     async def _form_nonce(request: Request) -> str:
         raw = (await request.body()).decode("utf-8", "replace")
@@ -1594,24 +1599,28 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/auth/merge/confirm", response_class=HTMLResponse)
     async def merge_confirm(request: Request, session: Session = Depends(db_session)):
         contributor = _session_contributor(request, session)
-        pending = _pending_merge(request)
+        pending_token = _pending_token(request)
         nonce = await _form_nonce(request)
+        session_token = _request_session_token(request)
         if contributor is None:
             return _merge_error(request, "Sign in before merging accounts.", 401)
-        if pending is None:
+        if not pending_token:
             return _merge_error(request, "That merge confirmation expired. Start the sign-in again.", 400)
-        source_id, target_id, mode, expected, _provider = pending
-        if not nonce or nonce != expected:
+        if not nonce or nonce != pending_token:
             return _merge_error(request, "The merge confirmation did not match this browser session.", 403)
-        if contributor.id != target_id:
-            return _merge_error(request, "Sign in as the account that started this merge.", 403)
         try:
-            if mode == "empty":
+            pending = consume_pending_merge(
+                session,
+                pending_token,
+                target_id=contributor.id,
+                session_token=session_token,
+            )
+            if pending.mode == "empty":
                 transfer_empty_identity(
                     session,
                     app.state.storage,
-                    source_id=source_id,
-                    target_id=target_id,
+                    source_id=pending.source_id,
+                    target_id=pending.target_id,
                     actor_id=contributor.id,
                 )
             else:
@@ -1619,8 +1628,8 @@ def create_app(settings: Settings) -> FastAPI:
                     session,
                     app.state.storage,
                     settings,
-                    source_id=source_id,
-                    target_id=target_id,
+                    source_id=pending.source_id,
+                    target_id=pending.target_id,
                     actor_id=contributor.id,
                 )
         except ApiError as exc:
@@ -1631,11 +1640,25 @@ def create_app(settings: Settings) -> FastAPI:
         return response
 
     @app.post("/auth/merge/cancel")
-    async def merge_cancel(request: Request):
-        pending = _pending_merge(request)
+    async def merge_cancel(request: Request, session: Session = Depends(db_session)):
+        contributor = _session_contributor(request, session)
+        pending_token = _pending_token(request)
         nonce = await _form_nonce(request)
-        if pending is None or nonce != pending[3]:
+        session_token = _request_session_token(request)
+        if contributor is None:
+            return RedirectResponse("/auth", status_code=302)
+        if not pending_token or nonce != pending_token:
             return _merge_error(request, "The merge confirmation did not match this browser session.", 403)
+        try:
+            cancel_pending_merge(
+                session,
+                pending_token,
+                target_id=contributor.id,
+                session_token=session_token,
+            )
+        except ApiError as exc:
+            session.rollback()
+            return _merge_error(request, exc.message, exc.status)
         response = RedirectResponse("/me", status_code=303)
         response.delete_cookie("merge_pending")
         return response

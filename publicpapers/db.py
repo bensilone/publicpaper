@@ -218,6 +218,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_paper_reviews(engine)
     _upgrade_contributor_identities(engine)
     _ensure_contributor_merge_column(engine)
+    _ensure_pending_merges(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -1332,15 +1333,27 @@ def _ensure_contributor_merge_column(engine) -> None:
         return
     _add_column(engine, "contributors", "merged_into_id", "VARCHAR(36)", "VARCHAR(36)")
     if engine.dialect.name == "postgresql":
-        with engine.begin() as conn:
-            conn.execute(text("SET LOCAL lock_timeout = '5s'"))
-            conn.execute(text("ALTER TABLE contributors DROP CONSTRAINT IF EXISTS ck_contributor_identity"))
-            conn.execute(
+        with engine.connect() as conn:
+            definition = conn.execute(
                 text(
-                    "ALTER TABLE contributors ADD CONSTRAINT ck_contributor_identity "
-                    "CHECK (github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL)"
+                    """
+                    SELECT pg_get_constraintdef(oid)
+                    FROM pg_constraint
+                    WHERE conname = 'ck_contributor_identity'
+                    """
                 )
-            )
+            ).scalar()
+        wanted = "merged_into_id IS NOT NULL"
+        if not definition or wanted not in str(definition):
+            with engine.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+                conn.execute(text("ALTER TABLE contributors DROP CONSTRAINT IF EXISTS ck_contributor_identity"))
+                conn.execute(
+                    text(
+                        "ALTER TABLE contributors ADD CONSTRAINT ck_contributor_identity "
+                        "CHECK (github_id IS NOT NULL OR x_id IS NOT NULL OR merged_into_id IS NOT NULL)"
+                    )
+                )
         _run_ddl(
             engine,
             "CREATE INDEX IF NOT EXISTS ix_contributors_merged_into_id ON contributors (merged_into_id)",
@@ -1442,6 +1455,38 @@ def _sqlite_rebuild_contributor_merge_check(engine) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_x_username ON contributors (x_username)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_contributors_merged_into_id ON contributors (merged_into_id)"))
         conn.execute(text("PRAGMA foreign_keys=ON"))
+
+
+def _ensure_pending_merges(engine) -> None:
+    """Create pending_merges when this revision is the first to need it."""
+    if "pending_merges" in set(inspect(engine).get_table_names()):
+        return
+    if engine.dialect.name == "postgresql":
+        created = "TIMESTAMPTZ NOT NULL"
+        consumed = "TIMESTAMPTZ"
+    else:
+        created = "DATETIME NOT NULL"
+        consumed = "DATETIME"
+    _run_ddl(
+        engine,
+        f"""
+        CREATE TABLE IF NOT EXISTS pending_merges (
+            token_hash VARCHAR(64) NOT NULL PRIMARY KEY,
+            source_id VARCHAR(36) NOT NULL,
+            target_id VARCHAR(36) NOT NULL,
+            mode VARCHAR(16) NOT NULL,
+            provider VARCHAR(16) NOT NULL,
+            provider_id VARCHAR(64) NOT NULL,
+            session_digest VARCHAR(64) NOT NULL,
+            created_at {created},
+            expires_at {created},
+            consumed_at {consumed}
+        )
+        """,
+    )
+    _run_ddl(engine, "CREATE INDEX IF NOT EXISTS ix_pending_merges_source_id ON pending_merges (source_id)")
+    _run_ddl(engine, "CREATE INDEX IF NOT EXISTS ix_pending_merges_target_id ON pending_merges (target_id)")
+    _run_ddl(engine, "CREATE INDEX IF NOT EXISTS ix_pending_merges_expires_at ON pending_merges (expires_at)")
 
 
 def _sqlite_relax_contributor_identities(engine) -> None:

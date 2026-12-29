@@ -7,9 +7,11 @@ ledger stays append-only: existing rows are never rewritten.
 
 from __future__ import annotations
 
-from datetime import datetime
+import hashlib
+import secrets
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.orm import Session
 
 from publicpapers.identity import display_login
@@ -27,6 +29,7 @@ from publicpapers.models import (
     OpenQuestion,
     Paper,
     PaperReview,
+    PendingMerge,
     PrivateLog,
     SiteReport,
     Submission,
@@ -45,6 +48,8 @@ from publicpapers.storage import Storage
 
 MERGE_VOID_REASON = "account merge: later live submission on the same item"
 MERGE_REVIEW_VOID_REASON = "account merge: later live review on the same paper"
+PENDING_MERGE_MINUTES = 10
+JSON_REWRITE_BATCH = 100
 EMPTY_ACTIVITY_KEYS = (
     "submissions",
     "leases",
@@ -62,10 +67,7 @@ EMPTY_ACTIVITY_KEYS = (
 def contributor_activity(session: Session, contributor: Contributor) -> dict:
     """Counts used on the merge page and for the empty-duplicate check."""
     contributor_id = contributor.id
-    cluster_flags = 0
-    for flag in session.scalars(select(ClusterFlag)):
-        if contributor_id in (flag.contributor_ids or []):
-            cluster_flags += 1
+    cluster_flags = _count_json_refs(session, ClusterFlag, ClusterFlag.contributor_ids, contributor_id)
     return {
         "id": contributor.id,
         "login": display_login(contributor),
@@ -211,6 +213,7 @@ def merge_contributors(
     _void_overlapping_reviews(session, source, target)
     _release_overlapping_leases(session, source, target)
     _drop_duplicate_votes(session, source, target)
+    touched_suggestions = _touched_suggestion_ids(session, source.id)
     _reassign_rows(session, source.id, target.id)
     _rewrite_json_references(session, source.id, target.id)
     _drop_self_votes(session, target.id)
@@ -232,9 +235,9 @@ def merge_contributors(
     now = utcnow()
     if affected_papers:
         recompute_papers(session, storage, settings, sorted(affected_papers), now)
-    from publicpapers.suggestions import resolve_open_suggestions
+    from publicpapers.suggestions import resolve_suggestions
 
-    resolve_open_suggestions(session, settings)
+    resolve_suggestions(session, settings, touched_suggestions)
     payload = {
         "mode": "full_merge",
         "from": source.id,
@@ -319,10 +322,12 @@ def _lock_pair(session: Session, source_id: str, target_id: str) -> tuple[Contri
     first, second = (source, target) if source.id < target.id else (target, source)
     _lock_contributor(session, first)
     _lock_contributor(session, second)
-    source = session.get(Contributor, source_id)
-    target = session.get(Contributor, target_id)
+    source = session.get(Contributor, source_id, populate_existing=True)
+    target = session.get(Contributor, target_id, populate_existing=True)
     if source is None or target is None:
         raise ApiError(404, "contributor_not_found", "One of those contributor ids does not exist.")
+    session.refresh(source)
+    session.refresh(target)
     return source, target
 
 
@@ -704,20 +709,69 @@ def _reassign_rows(session: Session, source_id: str, target_id: str) -> None:
     session.flush()
 
 
+def _json_text_mentions(column, contributor_id: str):
+    return cast(column, String).like(f"%{contributor_id}%")
+
+
+def _count_json_refs(session: Session, model, column, contributor_id: str) -> int:
+    count = 0
+    last_id = ""
+    while True:
+        rows = list(
+            session.scalars(
+                select(model)
+                .where(model.id > last_id, _json_text_mentions(column, contributor_id))
+                .order_by(model.id)
+                .limit(JSON_REWRITE_BATCH)
+            )
+        )
+        if not rows:
+            return count
+        for row in rows:
+            values = getattr(row, column.key) or []
+            if contributor_id in values:
+                count += 1
+            last_id = row.id
+    return count
+
+
 def _rewrite_json_references(session: Session, source_id: str, target_id: str) -> None:
-    for item in session.scalars(select(Item).where(Item.confirmed_contributor_ids.is_not(None))):
-        rewritten = _replace_id(item.confirmed_contributor_ids, source_id, target_id)
-        if rewritten != list(item.confirmed_contributor_ids or []):
-            item.confirmed_contributor_ids = rewritten
-    for flag in session.scalars(select(ClusterFlag)):
-        rewritten = _replace_id(flag.contributor_ids, source_id, target_id)
-        if rewritten != list(flag.contributor_ids or []):
-            flag.contributor_ids = rewritten
-    for question in session.scalars(select(OpenQuestion)):
-        rewritten = _replace_id(question.support_ids, source_id, target_id)
-        if rewritten != list(question.support_ids or []):
-            question.support_ids = rewritten
+    _rewrite_json_column(session, Item, Item.confirmed_contributor_ids, source_id, target_id)
+    _rewrite_json_column(session, ClusterFlag, ClusterFlag.contributor_ids, source_id, target_id)
+    _rewrite_json_column(session, OpenQuestion, OpenQuestion.support_ids, source_id, target_id)
     session.flush()
+
+
+def _rewrite_json_column(session: Session, model, column, source_id: str, target_id: str) -> None:
+    last_id = ""
+    while True:
+        rows = list(
+            session.scalars(
+                select(model)
+                .where(model.id > last_id, column.is_not(None), _json_text_mentions(column, source_id))
+                .order_by(model.id)
+                .limit(JSON_REWRITE_BATCH)
+            )
+        )
+        if not rows:
+            return
+        for row in rows:
+            current = list(getattr(row, column.key) or [])
+            rewritten = _replace_id(current, source_id, target_id)
+            if rewritten != current:
+                setattr(row, column.key, rewritten)
+            last_id = row.id
+        session.flush()
+
+
+def _touched_suggestion_ids(session: Session, source_id: str) -> list[str]:
+    ids = set(
+        session.scalars(select(MetadataSuggestion.id).where(MetadataSuggestion.suggester_id == source_id))
+    )
+    ids.update(
+        session.scalars(select(MetadataVote.suggestion_id).where(MetadataVote.contributor_id == source_id))
+    )
+    return sorted(ids)
 
 
 def _replace_id(values, source_id: str, target_id: str) -> list:
@@ -843,3 +897,98 @@ def _combine_account_fields(source: Contributor, target: Contributor) -> None:
         target.kinds = list(source.kinds)
     if (target.recency or "any") == "any" and source.recency and source.recency != "any":
         target.recency = source.recency
+
+
+def _digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def create_pending_merge(
+    session: Session,
+    *,
+    source_id: str,
+    target_id: str,
+    mode: str,
+    provider: str,
+    provider_id: str,
+    session_token: str,
+) -> str:
+    """Store a pending merge and return the raw token for the browser cookie."""
+    if not session_token:
+        raise ApiError(401, "token_missing", "Sign in before merging accounts.")
+    raw = secrets.token_urlsafe(32)
+    now = utcnow()
+    session.add(
+        PendingMerge(
+            token_hash=_digest(raw),
+            source_id=source_id,
+            target_id=target_id,
+            mode=mode,
+            provider=provider,
+            provider_id=str(provider_id),
+            session_digest=_digest(session_token),
+            created_at=now,
+            expires_at=now + timedelta(minutes=PENDING_MERGE_MINUTES),
+            consumed_at=None,
+        )
+    )
+    session.flush()
+    return raw
+
+
+def load_pending_merge(session: Session, raw_token: str) -> PendingMerge | None:
+    if not raw_token:
+        return None
+    return session.get(PendingMerge, _digest(raw_token))
+
+
+def consume_pending_merge(
+    session: Session,
+    raw_token: str,
+    *,
+    target_id: str,
+    session_token: str,
+) -> PendingMerge:
+    """Validate and consume a pending merge. Replay, expiry, and session mismatch fail."""
+    pending = load_pending_merge(session, raw_token)
+    if pending is None:
+        raise ApiError(400, "merge_expired", "That merge confirmation expired. Start the sign-in again.")
+    now = utcnow()
+    if pending.consumed_at is not None:
+        raise ApiError(409, "merge_consumed", "That merge confirmation was already used.")
+    if as_utc(pending.expires_at) <= now:
+        raise ApiError(400, "merge_expired", "That merge confirmation expired. Start the sign-in again.")
+    if pending.target_id != target_id or pending.session_digest != _digest(session_token or ""):
+        raise ApiError(403, "merge_session", "The merge confirmation did not match this browser session.")
+    owner = find_identity_owner(session, pending.provider, {"id": pending.provider_id})
+    if owner is None or owner.id != pending.source_id:
+        raise ApiError(
+            409,
+            "identity_moved",
+            "That provider identity is no longer on the account that started this merge.",
+        )
+    result = session.execute(
+        update(PendingMerge)
+        .where(
+            PendingMerge.token_hash == pending.token_hash,
+            PendingMerge.consumed_at.is_(None),
+        )
+        .values(consumed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        raise ApiError(409, "merge_consumed", "That merge confirmation was already used.")
+    session.flush()
+    session.refresh(pending)
+    return pending
+
+
+def cancel_pending_merge(session: Session, raw_token: str, *, target_id: str, session_token: str) -> None:
+    pending = consume_pending_merge(
+        session,
+        raw_token,
+        target_id=target_id,
+        session_token=session_token,
+    )
+    session.delete(pending)
+    session.flush()

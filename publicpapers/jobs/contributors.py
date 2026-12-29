@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 
+from sqlalchemy import text
+
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.merge import format_merge_plan, merge_contributors
@@ -27,10 +29,13 @@ def main(argv: list[str] | None = None) -> int:
 def merge_by_admin(source_id: str, target_id: str, *, dry_run: bool) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
-    init_db(engine)
+    if not dry_run:
+        init_db(engine)
     session = make_session_factory(engine)()
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     try:
+        if dry_run:
+            _begin_read_only(session)
         plan = merge_contributors(
             session,
             storage,
@@ -52,3 +57,11 @@ def merge_by_admin(source_id: str, target_id: str, *, dry_run: bool) -> int:
         session.close()
     print(format_merge_plan(plan), end="", flush=True)
     return 0
+
+
+def _begin_read_only(session) -> None:
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        return
+    session.execute(text("PRAGMA query_only = ON"))

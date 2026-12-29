@@ -22,6 +22,7 @@ from publicpapers.models import (
     OpenQuestion,
     Paper,
     PaperReview,
+    PendingMerge,
     PrivateLog,
     SiteReport,
     Submission,
@@ -216,6 +217,93 @@ def test_merge_confirm_requires_session_and_csrf_nonce(tmp_path: Path):
         nonce = page.text[page.text.find(marker) + len(marker) :].split('"', 1)[0]
         ok = site.post("/auth/merge/confirm", data={"nonce": nonce}, follow_redirects=False)
         assert ok.status_code == 303
+    finally:
+        site.__exit__(None, None, None)
+
+
+def _merge_nonce(page) -> str:
+    marker = 'name="nonce" value="'
+    return page.text[page.text.find(marker) + len(marker) :].split('"', 1)[0]
+
+
+def _start_empty_x_merge(site):
+    _x_sign_in(site)
+    site.cookies.clear()
+    github_token = _github_sign_in(site)
+    started = site.get("/auth/x?link=1", follow_redirects=False)
+    page = site.get("/auth/x/callback", params={"code": "x-code", "state": started.cookies.get("x_oauth_state")})
+    assert page.status_code == 200, page.text
+    return github_token, page, _merge_nonce(page)
+
+
+def test_merge_confirm_rejects_tampered_replayed_expired_and_foreign_session(tmp_path: Path):
+    site, _mock = _app(tmp_path)
+    try:
+        github_token, page, nonce = _start_empty_x_merge(site)
+        pending_cookie = site.cookies.get("merge_pending")
+        assert pending_cookie == nonce
+        assert "|" not in pending_cookie
+
+        site.cookies.set("merge_pending", "forged-token-value")
+        tampered = site.post("/auth/merge/confirm", data={"nonce": "forged-token-value"}, follow_redirects=False)
+        assert tampered.status_code in {400, 403, 409}
+        session = site.app.state.Session()
+        try:
+            github = session.scalar(select(Contributor).where(Contributor.github_id == "4242"))
+            x_owner = session.scalar(select(Contributor).where(Contributor.x_id == "9988"))
+            assert github.x_id is None
+            assert x_owner.id != github.id
+        finally:
+            session.close()
+
+        site.cookies.set("merge_pending", pending_cookie)
+        site.cookies.set("pp_token", github_token)
+        first = site.post("/auth/merge/confirm", data={"nonce": nonce}, follow_redirects=False)
+        assert first.status_code == 303, first.text
+        replay = site.post("/auth/merge/confirm", data={"nonce": nonce}, follow_redirects=False)
+        assert replay.status_code in {400, 403, 409}
+    finally:
+        site.__exit__(None, None, None)
+
+    site, _mock = _app(tmp_path / "expired")
+    try:
+        _github_token, page, nonce = _start_empty_x_merge(site)
+        session = site.app.state.Session()
+        try:
+            row = session.scalar(select(PendingMerge))
+            row.expires_at = utcnow() - timedelta(minutes=1)
+            session.commit()
+        finally:
+            session.close()
+        expired = site.post("/auth/merge/confirm", data={"nonce": nonce}, follow_redirects=False)
+        assert expired.status_code in {400, 403, 409}
+        session = site.app.state.Session()
+        try:
+            github = session.scalar(select(Contributor).where(Contributor.github_id == "4242"))
+            assert github.x_id is None
+        finally:
+            session.close()
+    finally:
+        site.__exit__(None, None, None)
+
+    site, _mock = _app(tmp_path / "session")
+    try:
+        github_token, page, nonce = _start_empty_x_merge(site)
+        pending_cookie = site.cookies.get("merge_pending")
+        started = site.get("/auth/github", follow_redirects=False)
+        resigned = site.get("/auth/github/callback", params={"code": "abc", "state": started.cookies.get("oauth_state")})
+        assert resigned.status_code == 200
+        new_token = resigned.cookies.get("pp_token") or site.cookies.get("pp_token")
+        assert new_token and new_token != github_token
+        site.cookies.set("merge_pending", pending_cookie)
+        foreign = site.post("/auth/merge/confirm", data={"nonce": nonce}, follow_redirects=False)
+        assert foreign.status_code in {400, 403, 409}
+        session = site.app.state.Session()
+        try:
+            github = session.scalar(select(Contributor).where(Contributor.github_id == "4242"))
+            assert github.x_id is None
+        finally:
+            session.close()
     finally:
         site.__exit__(None, None, None)
 
@@ -470,6 +558,11 @@ def test_cli_merge_dry_run_prints_plan(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setenv("PUBLICPAPERS_DATABASE_URL", url)
     monkeypatch.setenv("PUBLICPAPERS_STORAGE_DIR", str(tmp_path / "cli-store"))
     get_settings.cache_clear()
+
+    def _no_init(*_args, **_kwargs):
+        raise AssertionError("dry-run must not run init_db or migrations")
+
+    monkeypatch.setattr("publicpapers.jobs.contributors.init_db", _no_init)
     try:
         code = contributors_main(["merge", "--from", "src-cli", "--into", "dst-cli", "--dry-run"])
         assert code == 0

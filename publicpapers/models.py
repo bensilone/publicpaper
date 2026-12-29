@@ -64,6 +64,23 @@ class Contributor(Base):
     merged_into_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
+class PendingMerge(Base):
+    """Server-side merge confirmation. The browser only holds the random token."""
+
+    __tablename__ = "pending_merges"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[str] = mapped_column(String(36), index=True)
+    target_id: Mapped[str] = mapped_column(String(36), index=True)
+    mode: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(16))
+    provider_id: Mapped[str] = mapped_column(String(64))
+    session_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ApiToken(Base):
     __tablename__ = "api_tokens"
 

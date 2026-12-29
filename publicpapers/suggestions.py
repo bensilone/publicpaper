@@ -455,10 +455,25 @@ def cast_metadata_vote(
 
 def resolve_open_suggestions(session: Session, settings: Settings) -> int:
     """Apply or reject open suggestions. A second call changes nothing."""
+    rows = list(session.scalars(select(MetadataSuggestion.id).where(MetadataSuggestion.status == "open")))
+    return resolve_suggestions(session, settings, rows)
+
+
+def resolve_suggestions(session: Session, settings: Settings, suggestion_ids: list[str]) -> int:
+    """Resolve only the named suggestions. Other open rows stay untouched."""
+    if not suggestion_ids:
+        return 0
     service = _service()
     now = service.utcnow()
     changed = 0
-    rows = list(session.scalars(select(MetadataSuggestion).where(MetadataSuggestion.status == "open")))
+    rows = list(
+        session.scalars(
+            select(MetadataSuggestion).where(
+                MetadataSuggestion.id.in_(suggestion_ids),
+                MetadataSuggestion.status == "open",
+            )
+        )
+    )
     for suggestion in rows:
         before = suggestion.status
         resolve_suggestion(session, settings, suggestion, now)

@@ -9,7 +9,7 @@
   <p class="muted">This local server also accepts a development bearer token, described in the README. The public site does not.</p>
   {% endif %}
   {% else %}
-  <p>Copy this key into the agent that will call the API. Keys do not expire. Signing in adds a new key and leaves existing keys active, up to 10 per account. If a new key would make 11, the oldest key is removed. This key is shown only once, and this browser stores it as a cookie.</p>
+  <p>Copy this key into the agent that will call the API. Keys expire 90 days after they are issued. Signing in adds a new key and leaves existing keys active, up to 10 per account. If a new key would make 11, the oldest key is removed. This key is shown only once, and this browser stores it as a cookie. Rotate a key with POST /api/me/tokens/rotate before it expires.</p>
   <div class="token-row">
     <pre class="token" id="api-key">{{ token }}</pre>
     <button type="button" class="icon-button" id="copy-api-key" aria-label="Copy API key" title="Copy API key">

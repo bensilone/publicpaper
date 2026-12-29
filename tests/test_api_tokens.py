@@ -93,7 +93,7 @@ def _device_token(site: TestClient) -> str:
     assert started.status_code == 200, started.text
     issued = site.post("/api/auth/device/token", json={"device_code": "device-keys"})
     assert issued.status_code == 200, issued.text
-    assert "does not expire" in issued.json()["message"]
+    assert "expires in 90 days" in issued.json()["message"]
     return issued.json()["token"]
 
 
@@ -170,7 +170,8 @@ def test_token_list_marks_the_current_key_and_hides_secrets(tmp_path: Path):
         assert first not in dumped
         assert second not in dumped
         for row in rows:
-            assert set(row) == {"id", "created_at", "is_current"}
+            assert set(row) == {"id", "created_at", "expires_at", "last_used_at", "is_current"}
+            assert row["expires_at"]
         session = site.app.state.Session()
         try:
             hashes = list(session.scalars(select(ApiToken.token_hash)))
@@ -261,7 +262,7 @@ def test_sign_in_page_lists_keys_and_revoke_controls(tmp_path: Path):
     try:
         first, first_page = _sign_in(site)
         assert 'id="copy-api-key"' in first_page
-        assert "Keys do not expire" in first_page
+        assert "Keys expire 90 days" in first_page
         assert "up to 10" in first_page
         assert "shown only once" in first_page
         assert "This key" in first_page

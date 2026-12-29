@@ -65,6 +65,7 @@ from publicpapers.service import (
     list_api_tokens,
     revoke_api_token,
     revoke_api_tokens,
+    rotate_api_token,
     ensure_hidden_tests,
     ingest_identifier,
     FINDING_KINDS,
@@ -1393,9 +1394,13 @@ def create_app(settings: Settings) -> FastAPI:
             contributor = link_github_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
-                contributor, raw = upsert_github_contributor(session, profile)
+                contributor, raw = upsert_github_contributor(
+                    session, profile, ttl_days=settings.token_ttl_days
+                )
         else:
-            contributor, raw = upsert_github_contributor(session, profile)
+            contributor, raw = upsert_github_contributor(
+                session, profile, ttl_days=settings.token_ttl_days
+            )
         response = templates.TemplateResponse(
             request,
             "auth.html",
@@ -1493,9 +1498,13 @@ def create_app(settings: Settings) -> FastAPI:
             contributor = link_x_identity(session, current, profile)
             raw = request.cookies.get("pp_token") or ""
             if not raw:
-                contributor, raw = upsert_x_contributor(session, profile)
+                contributor, raw = upsert_x_contributor(
+                    session, profile, ttl_days=settings.token_ttl_days
+                )
         else:
-            contributor, raw = upsert_x_contributor(session, profile)
+            contributor, raw = upsert_x_contributor(
+                session, profile, ttl_days=settings.token_ttl_days
+            )
         response = templates.TemplateResponse(
             request,
             "auth.html",
@@ -1822,6 +1831,17 @@ def create_app(settings: Settings) -> FastAPI:
         session: Session = Depends(db_session),
     ):
         return {"tokens": list_api_tokens(session, contributor, token)}
+
+    @app.post("/api/me/tokens/rotate")
+    def api_rotate_token(
+        token: str = Depends(presented_token),
+        contributor=Depends(require_contributor),
+        session: Session = Depends(db_session),
+    ):
+        """Issue a new key and revoke the key used on this request."""
+        return rotate_api_token(
+            session, contributor, token, ttl_days=settings.token_ttl_days
+        )
 
     @app.delete("/api/me/tokens/{token_id}")
     def api_revoke_token(

@@ -68,6 +68,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.contributors import main as contributors_main
 
         raise SystemExit(contributors_main(args[1:]))
+    if command == "tokens":
+        from publicpapers.jobs.tokens import main as tokens_main
+
+        raise SystemExit(tokens_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

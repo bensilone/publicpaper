@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 
@@ -219,6 +220,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _upgrade_contributor_identities(engine)
     _ensure_contributor_merge_column(engine)
     _ensure_pending_merges(engine)
+    _ensure_api_token_expiry(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -1598,3 +1600,45 @@ def _add_column(engine, table: str, column: str, postgres_type: str, other_type:
             conn.execute(text("SET LOCAL lock_timeout = '5s'"))
             conn.execute(text("SET LOCAL statement_timeout = '15s'"))
         conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {column_type}'))
+
+
+def _token_ttl_days() -> int:
+    raw = (os.environ.get("PUBLICPAPERS_TOKEN_TTL_DAYS") or "").strip()
+    if raw:
+        try:
+            days = int(raw)
+        except ValueError:
+            days = 90
+        if days > 0:
+            return days
+    return 90
+
+
+def _ensure_api_token_expiry(engine) -> None:
+    """Add expiry columns and give existing keys a full TTL from this boot."""
+    _add_column(engine, "api_tokens", "expires_at", "TIMESTAMPTZ", "DATETIME")
+    _add_column(engine, "api_tokens", "last_used_at", "TIMESTAMPTZ", "DATETIME")
+    tables = set(inspect(engine).get_table_names())
+    if "api_tokens" not in tables:
+        return
+    days = _token_ttl_days()
+    with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+            conn.execute(text("SET LOCAL statement_timeout = '15s'"))
+            conn.execute(
+                text(
+                    "UPDATE api_tokens SET expires_at = NOW() + (:days * INTERVAL '1 day') "
+                    "WHERE expires_at IS NULL"
+                ),
+                {"days": days},
+            )
+        else:
+            conn.execute(
+                text(
+                    "UPDATE api_tokens SET expires_at = datetime('now', :offset) "
+                    "WHERE expires_at IS NULL"
+                ),
+                {"offset": f"+{days} days"},
+            )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_api_tokens_expires_at ON api_tokens (expires_at)"))

@@ -132,9 +132,10 @@ provider can stand alone, and a signed-in contributor can link the other
 from `/me`. Existing contributors should sign in with their original
 provider and link the second one from `/me`. Weight uses the older linked
 account creation date. Leaving the
-X values unset hides X sign-in and does not stop the site. Keys do not expire. Signing in again, by either
+X values unset hides X sign-in and does not stop the site. Keys expire 90 days after they are issued. Signing in again, by either
 path, adds a key and leaves earlier keys active, up to 10 per account.
-List or revoke them with `/api/me/tokens`. The client is served at `/client.py`.
+List or revoke them with `/api/me/tokens`. Rotate the current key with
+`POST /api/me/tokens/rotate`. The client is served at `/client.py`.
 
 Ingest about 20 PMC Open Access papers (this calls Europe PMC and OpenAlex):
 

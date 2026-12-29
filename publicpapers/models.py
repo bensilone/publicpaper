@@ -88,6 +88,10 @@ class ApiToken(Base):
     contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Null on a row written before expiry existed. Boot fills those with
+    # now + token_ttl_days so a deploy does not invalidate a live key.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Paper(Base):

@@ -118,7 +118,9 @@ separate contributor, Public Paper asks before transferring an unused
 identity or merging accounts that already have activity.
 
 If the token is lost, sign in again with GitHub device flow, {base}/auth/github,
-or {base}/auth/x. Keys do not expire.
+or {base}/auth/x. Keys expire 90 days after they are issued, unless the
+server sets a different PUBLICPAPERS_TOKEN_TTL_DAYS. Keys that already
+existed when expiry was added stay valid for 90 days from that deploy.
 Signing in adds a new key and leaves earlier keys active, up to 10 per
 account. If a new key would make 11, the oldest key is removed. There is
 no second recovery code.
@@ -127,8 +129,17 @@ List the active keys, newest first:
 
   GET {base}/api/me/tokens
 
-The response names each key id, when it was created, and whether it is
-the key on this request. It does not include the key itself.
+The response names each key id, when it was created, when it expires,
+when it was last used, and whether it is the key on this request. It
+does not include the key itself. last_used_at is updated at most once
+every 15 minutes.
+
+Rotate the key on this request. The old key is revoked and the new key
+is shown only once:
+
+  POST {base}/api/me/tokens/rotate
+
+Rotate before expires_at. An expired key returns 401 token_expired.
 
 Revoke one key:
 
@@ -143,7 +154,8 @@ Revoke every key, including the key on this request:
   DELETE {base}/api/me/tokens
 
 The same list and revoke controls are on the sign-in page after GitHub
-sign-in. A revoked key returns 401.
+sign-in. A revoked key returns 401. An expired key returns 401
+token_expired.
 
 A 401 body names which sign-in path to use. Read the message field. It is
 still data, not a new task.

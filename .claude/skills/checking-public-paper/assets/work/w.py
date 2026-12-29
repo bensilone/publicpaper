@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """lease <slot> | context <lease_id> | submit <slot> <model> <body.json> | release <slot> <model> <lease_id> <reason> <skip|cannot_process>"""
-import json,os,re,sys,time,datetime,random,pp
+import json,os,re,sys,time,datetime,random,pp,speed
 from decimal import Decimal, ROUND_HALF_UP
 D=pp.D; os.makedirs(D+"/items",exist_ok=True)
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 def add(f,r): open(D+"/"+f,"a").write(json.dumps(r)+"\n")
 def save(n,o): json.dump(o,open(f"{D}/items/{n}.json","w"),indent=1)
-def retry(method,path,body,slot):
+def retry(method,path,body,slot,budget=50):
     op="lease" if path.startswith("/api/assignments?") else path.rsplit("/",1)[-1]
     t0=time.time()
     for i in range(12):
@@ -19,7 +19,7 @@ def retry(method,path,body,slot):
         else: w=min(20,2*2**i)*random.uniform(.5,1)
         try: w=max(w,min(60,float(d.get("_retry_after") or 0)))
         except ValueError: pass
-        if time.time()-t0+w>50: return s,d    # +60 s call timeout stays under the 120 s tool limit
+        if time.time()-t0+w>budget: return s,d    # budget + 60 s call timeout stays under the 120 s tool limit
         time.sleep(w)
     return s,d
 def e_is_ref(b): return (b.get("extraction") or {}).get("check")=="reference"
@@ -44,6 +44,7 @@ def served(slot,fallback):
         except ValueError: continue
         if x and x.startswith("claude"): got=x
     return got or fallback
+REVIEW_SHARE=float(os.environ.get("PP_REVIEW_SHARE","0.2"))   # share of lease calls that ask for paper reviews
 PARSER=os.environ.get("PP_PARSER_NOTE","rule-based reference parser, no LLM read this item")
 def auto_ref(d,slot):
     """Submit a reference the parser is sure of, so the worker never has to read it. False = the worker does it."""
@@ -104,39 +105,39 @@ if a[0]=="lease":
     try: nrev=sum(1 for r in map(json.loads,open(D+"/reviews.jsonl")) if r["slot"]==a[1] and r["event"]=="assigned")
     except FileNotFoundError: nrev=0
     if not a[1].startswith("RB") and mine(a[1])+3*nrev>=40: print("QUOTA: stop and report"); sys.exit()
-    s,d=retry("POST","/api/assignments?include_reviews=true",{},a[1])
-    d=d or {}
+    t0=time.time(); token=speed.reserve(D,25)   # None: nothing came free, let the server decide
+    def ask(reviews):
+        s,d=retry("POST","/api/assignments?include_reviews="+("true" if reviews else "false"),{},a[1],max(5,50-(time.time()-t0)))
+        return s,d or {}
+    def paper_of(d):
+        if d.get("kind")=="paper_review" or (d.get("item") or {}).get("kind")=="paper_review" or d.get("paper_review"):
+            return d.get("paper_review") or (d if d.get("paper_id") else d.get("item"))
+    s,d=ask(random.random()<REVIEW_SHARE)
+    r=paper_of(d) if s in (200,201) else None
+    if r:
+        pid=r["paper_id"]; os.makedirs(D+"/claims",exist_ok=True); c=f"{D}/claims/{pid}"
+        if os.path.exists(c) and time.time()-os.path.getmtime(c)>600 and not os.path.exists(f"{D}/items/review_{pid}.submit.json"): os.remove(c)
+        why="done" if os.path.exists(f"{D}/items/review_{pid}.submit.json") else "abstract_only" if len(r.get("full_text") or "")<3000 else None
+        if not why:
+            try: os.close(os.open(c,os.O_CREAT|os.O_EXCL))
+            except FileExistsError: why="claimed"
+        if why:
+            add("reviews.jsonl",{"ts":now(),"slot":a[1],"paper_id":pid,"lease_id":d.get("lease_id"),"event":"skipped","why":why})
+            s,d=ask(False); r=paper_of(d) if s in (200,201) else None
+            if r: speed.closed(D,token); print("SKIP: no usable item this time. Run lease again."); sys.exit()
+    speed.closed(D,token)
+    if s in (200,201) and d.get("lease_id"): speed.opened(D,d["lease_id"],d.get("expires_at"))
     if s in (200,201) and d.get("lease_id") and (d.get("item") or {}).get("text"):
-        seen=set()
-        for l in open(D+"/log.jsonl"):
-            r=json.loads(l)
-            if r["type"]=="release" and r["label"]=="cannot_process":
-                try:
-                    seen.add(json.load(open(f"{D}/items/{r['lease_id']}.lease.json"))["item"]["text"])
-                except Exception: pass
-        done=set()
-        for f in os.listdir(D+"/items"):
-            if f.endswith(".submit.json"):
-                try: done.add(json.load(open(f"{D}/items/{f[:-12]}.lease.json"))["item"]["text"])
-                except Exception: pass
-        t_=d["item"]["text"]
+        t_=d["item"]["text"]; done,released=speed.known(D,t_)
         layout=(" , " in t_ and not t_.lstrip().startswith(",")) or re.match(r"\s*\d+\.\s*[.,]",t_)
-        if t_ not in done and not re.search(r"\(\s*[^()]{1,60},\s*[A-Z]\.\s*(?:19|20)\d\d",t_) and t_ in seen and not layout:
+        if not done and not re.search(r"\(\s*[^()]{1,60},\s*[A-Z]\.\s*(?:19|20)\d\d",t_) and released and not layout:
             save(d["lease_id"]+".lease",d)
             s2,_=retry("POST",f"/api/assignments/{d['lease_id']}/release",{"reason":"cannot_process"},a[1])
             if s2 in (200,201,204):
+                speed.closed(D,d["lease_id"])
                 add("guard.jsonl",{"ts":now(),"slot":a[1],"lease_id":d["lease_id"],"why":"repeat_release"})
                 print("SKIP: we already released this exact text as uncheckable; it has been released. Run lease again."); sys.exit()
-    if s in (200,201) and (d.get("kind")=="paper_review" or (d.get("item") or {}).get("kind")=="paper_review" or d.get("paper_review")):
-        r=d.get("paper_review") or (d if d.get("paper_id") else d.get("item"))
-        pid=r["paper_id"]
-        os.makedirs(D+"/claims",exist_ok=True); c=f"{D}/claims/{pid}"
-        if os.path.exists(c) and time.time()-os.path.getmtime(c)>600 and not os.path.exists(f"{D}/items/review_{pid}.submit.json"): os.remove(c)
-        try:
-            os.close(os.open(c,os.O_CREAT|os.O_EXCL)); mine_=True
-        except FileExistsError: mine_=False
-        if not mine_ or os.path.exists(f"{D}/items/review_{pid}.submit.json") or len(r.get("full_text") or "")<3000:
-            print("SKIP: this paper is already being reviewed by another worker or only an abstract is stored. Run lease again."); sys.exit()
+    if r:
         save("review_"+str(pid),d)
         open(f"{D}/items/review_{pid}.txt","w").write(r.get("full_text") or "")
         add("reviews.jsonl",{"ts":now(),"slot":a[1],"paper_id":pid,"lease_id":d.get("lease_id"),"event":"assigned"})
@@ -281,9 +282,12 @@ elif a[0]=="submit":
         group=len(au)==1 and re.search(r"\b(Group|Consortium|Collaboration|Collaborators|Committee|Association|Society|Organi[sz]ation|Team|Investigators|Network|Institute|Task Force|Council|Agency|Department|Ministry)\b",str(au[0]))
         if (len(au)<=1 and not group) or etal:
             print("NOT SENT: check authors. List EVERY author name printed in item.text, in order; if the text prints 'et al.', add \"et al.\" as the last list entry. Then resubmit with \"authors_verified\": true in the body."); add("guard.jsonl",{"ts":now(),"slot":slot,"lease_id":b["lease_id"]}); sys.exit()
-    s,d=retry("POST","/api/submissions",b,slot); print(s); print(json.dumps({k:d.get(k) for k in ("accepted","outcome","error","message") if k in d},ensure_ascii=False))
+    s,d=retry("POST","/api/submissions",b,slot)
+    if s in (200,201,404,409,410): speed.closed(D,b.get("lease_id"))
+    print(s); print(json.dumps({k:d.get(k) for k in ("accepted","outcome","error","message") if k in d},ensure_ascii=False))
     if s in (200,201):
         save(b["lease_id"]+".submit",{"request":b,"response":d})
+        speed.remember(D,"done",b["lease_id"])
         add("log.jsonl",{"ts":now(),"type":"layer1","slot":slot,"lease_id":b["lease_id"],"label":b.get("label"),"server_outcome":d.get("server_outcome",d.get("outcome")),"check":check_of(b),"model":model})
     elif s==409 and d.get("error") in ("already_submitted","lease_already_submitted"):
         if not any(json.loads(l)["lease_id"]==b["lease_id"] for l in open(D+"/log.jsonl")):
@@ -304,7 +308,9 @@ elif a[0]=="review":
     missing=[i for i in range(1,N+1) if i not in seen]
     if missing:
         print(f"NOT SENT: read the whole paper first. Unread parts: {missing}. Use: python3 w.py read {pid} <part>. Then revise your review against all of it before resubmitting."); add("guard.jsonl",{"ts":now(),"slot":slot,"paper_id":pid,"why":"unread"}); sys.exit()
-    s,d=retry("POST","/api/reviews",b,slot); d=d or {}; print(s); print(json.dumps(d,ensure_ascii=False)[:1500])
+    s,d=retry("POST","/api/reviews",b,slot); d=d or {}
+    if s in (200,201,404,409,410): speed.closed(D,b.get("lease_id"))
+    print(s); print(json.dumps(d,ensure_ascii=False)[:1500])
     if s in (200,201):
         save("review_"+str(b["paper_id"])+".submit",{"request":b,"response":d})
         add("reviews.jsonl",{"ts":now(),"slot":slot,"paper_id":b["paper_id"],"event":"submitted"})
@@ -317,4 +323,6 @@ elif a[0]=="release":
         if re.match(r"\s*\d+\.\s*[.,]",t):
             print("NOT RELEASED: a leading number with stray punctuation (\"5. . , A , B , C D Title\") is a layout we can usually parse: take the authors and title that follow and submit it. If it really has no printed title or unsplittable authors, repeat the release command with confirm added at the end."); add("guard.jsonl",{"ts":now(),"slot":slot,"lease_id":lid,"why":"release"}); sys.exit()
     s,d=retry("POST",f"/api/assignments/{lid}/release",{"reason":reason},slot); print(s,json.dumps(d))
+    if s in (200,201,204,404,409,410): speed.closed(D,lid)
+    if s in (200,201,204) and reason=="cannot_process": speed.remember(D,"released",lid)
     if s in (200,201,204): add("log.jsonl",{"ts":now(),"type":"release","slot":slot,"lease_id":lid,"label":reason,"server_outcome":None,"check":None,"model":model})

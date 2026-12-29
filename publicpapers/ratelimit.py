@@ -54,6 +54,12 @@ def enforce_rate_limit(
     key = bucket[:_MAX_BUCKET]
     retry_after = _consume(session, key, limit, window_seconds, utcnow())
     session.commit()
+    # The commit ends the transaction that carried this request's SET LOCAL
+    # timeouts. Put them back so the handler keeps its lock, statement, and
+    # idle bounds.
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
+
+    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
     if retry_after is not None:
         raise ApiError(
             429,

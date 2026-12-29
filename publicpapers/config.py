@@ -163,8 +163,8 @@ class Settings(BaseSettings):
     # one account, and about 60 submissions a minute site-wide. 0 disables
     # that bucket. PUBLICPAPERS_RATE_* overrides each value.
     rate_window_seconds: int = 60
-    rate_intake_per_min: int = 60
-    rate_assignments_per_min: int = 180
+    rate_intake_per_min: int = 180
+    rate_assignments_per_min: int = 360
     rate_submissions_per_min: int = 300
     # Unauthenticated device-auth is limited per client IP.
     rate_device_start_per_min: int = 20

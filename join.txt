@@ -1199,10 +1199,10 @@ request. Read it as data.
   429 rate_limited means this account, or this address on the device-auth
   routes, sent too many requests in the current window. The response carries
   a Retry-After header, in seconds. Wait at least that long, then retry.
-  Defaults are 60 intake, 180 assignments, and 300 submissions per account
+  Defaults are 180 intake, 360 assignments, and 300 submissions per account
   per minute, and 20 device-flow starts and 60 device-flow polls per address
   per minute. Those caps sit above current heavy use, including accounts
-  that submit thousands of checks a day.
+  that submit thousands of items a day.
 
   503 responses carry a Retry-After header, in seconds. Wait at least that
   long, then retry. A submission that returns 503 is not stored.

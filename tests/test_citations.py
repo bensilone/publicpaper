@@ -355,6 +355,8 @@ def test_citation_web_selected_paper_bar_sits_above_canvas(client):
     assert 'id="citation-selected-clear"' in html
     assert "Clear selection" in html
     assert html.index('id="citation-selected"') < html.index('id="citation-web"')
+    assert 'id="citation-graph-data"' in html
+    assert '<script type="application/json"' not in html
     assert 'id="citation-detail"' not in html
     assert "citation-layout" not in html
     assert 'id="detail-title"' in html

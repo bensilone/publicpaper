@@ -456,6 +456,14 @@ def create_app(settings: Settings) -> FastAPI:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        from publicpapers.security_headers import apply_security_headers
+
+        response = await call_next(request)
+        apply_security_headers(response.headers)
+        return response
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def _refresh_paper_notices(session, doi: str) -> None:

@@ -11,12 +11,19 @@ MEAN_OK = "The treated group had a mean score of 5.20 (N = 10) on the integer sc
 MEAN_BAD = "The treated group had a mean score of 5.23 (N = 10) on the integer scale."
 
 
-def auth(name: str, created: str = OLD) -> dict[str, str]:
+ADMIN_GITHUB_ID = "81483518"
+
+
+def auth(name: str, created: str = OLD, *, github_id: str | None = None) -> dict[str, str]:
     return {
         "Authorization": f"Bearer dev:{name}",
         "X-Dev-Github-Created-At": created,
-        "X-Dev-Github-Id": name,
+        "X-Dev-Github-Id": github_id or name,
     }
+
+
+def admin_auth() -> dict[str, str]:
+    return auth("site-admin", github_id=ADMIN_GITHUB_ID)
 
 
 def young_created() -> str:

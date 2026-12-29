@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from publicpapers.models import Paper, SiteReport
 from publicpapers.service import new_id, utcnow
-from tests.test_api import auth
+from tests.test_api import admin_auth, auth
 
 
 def test_create_report_returns_id_and_stores_a_trimmed_message(client):
@@ -176,16 +176,16 @@ def test_admin_list_filters_and_status_update_leave_the_paper_alone(client):
     anonymous = client.get("/api/admin/reports")
     assert anonymous.status_code == 401
 
-    bad_status = client.get("/api/admin/reports", headers=auth("bensilone"), params={"status": "closed"})
+    bad_status = client.get("/api/admin/reports", headers=admin_auth(), params={"status": "closed"})
     assert bad_status.status_code == 422
     assert bad_status.json()["error"] == "bad_status"
-    bad_since = client.get("/api/admin/reports", headers=auth("bensilone"), params={"since": "yesterday"})
+    bad_since = client.get("/api/admin/reports", headers=admin_auth(), params={"since": "yesterday"})
     assert bad_since.status_code == 422
     assert bad_since.json()["error"] == "bad_since"
 
     listed = client.get(
         "/api/admin/reports",
-        headers=auth("bensilone"),
+        headers=admin_auth(),
         params={"status": "open", "since": cutoff},
     )
     assert listed.status_code == 200, listed.text
@@ -195,12 +195,12 @@ def test_admin_list_filters_and_status_update_leave_the_paper_alone(client):
     assert reports[0]["kind"] == "broken_page"
     assert reports[0]["status"] == "open"
 
-    newest = client.get("/api/admin/reports", headers=auth("bensilone"))
+    newest = client.get("/api/admin/reports", headers=admin_auth())
     assert [row["id"] for row in newest.json()["reports"]] == [second.json()["id"], first.json()["id"]]
 
     updated = client.post(
         f"/api/admin/reports/{first.json()['id']}",
-        headers=auth("bensilone"),
+        headers=admin_auth(),
         json={"status": "resolved"},
     )
     assert updated.status_code == 200, updated.text
@@ -209,26 +209,26 @@ def test_admin_list_filters_and_status_update_leave_the_paper_alone(client):
 
     dismissed = client.post(
         f"/api/admin/reports/{second.json()['id']}",
-        headers=auth("bensilone"),
+        headers=admin_auth(),
         json={"status": "dismissed"},
     )
     assert dismissed.status_code == 200
     assert dismissed.json()["status"] == "dismissed"
 
-    open_rows = client.get("/api/admin/reports", headers=auth("bensilone"), params={"status": "open"})
+    open_rows = client.get("/api/admin/reports", headers=admin_auth(), params={"status": "open"})
     assert open_rows.json()["reports"] == []
-    resolved = client.get("/api/admin/reports", headers=auth("bensilone"), params={"status": "resolved"})
+    resolved = client.get("/api/admin/reports", headers=admin_auth(), params={"status": "resolved"})
     assert [row["id"] for row in resolved.json()["reports"]] == [first.json()["id"]]
 
     missing = client.post(
         "/api/admin/reports/missing-report",
-        headers=auth("bensilone"),
+        headers=admin_auth(),
         json={"status": "resolved"},
     )
     assert missing.status_code == 404
     reopen = client.post(
         f"/api/admin/reports/{first.json()['id']}",
-        headers=auth("bensilone"),
+        headers=admin_auth(),
         json={"status": "open"},
     )
     assert reopen.status_code == 422

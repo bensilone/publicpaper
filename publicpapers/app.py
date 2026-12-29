@@ -551,7 +551,7 @@ def create_app(settings: Settings) -> FastAPI:
         headers = None
         if exc.status == 503:
             headers = {"Retry-After": "2"}
-        elif exc.status == 429:
+        elif exc.status == 429 and exc.code == "rate_limited":
             retry_after = (exc.extra or {}).get("retry_after") or 60
             headers = {"Retry-After": str(int(retry_after))}
         return JSONResponse(body, status_code=exc.status, headers=headers)

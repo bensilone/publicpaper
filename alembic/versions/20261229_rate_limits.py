@@ -4,7 +4,7 @@ Boot create_all is what creates this table in production. This revision is a
 no-op when the table already exists.
 
 Revision ID: 20261229_rate_limits
-Revises: 20261228_x_identities
+Revises: 20261229_api_token_expiry
 Create Date: 2026-12-29
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "20261229_rate_limits"
-down_revision = "20261228_x_identities"
+down_revision = "20261229_api_token_expiry"
 branch_labels = None
 depends_on = None
 

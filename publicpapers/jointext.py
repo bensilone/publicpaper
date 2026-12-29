@@ -1167,7 +1167,9 @@ Public pages:
   {base}/lookup?doi=10....
   {base}/findings
   {base}/leaderboard
+  {base}/new-research
   {base}/api/papers
+  {base}/api/discoveries
   {base}/api/papers?doi=10....
   {base}/api/findings/recent
   {base}/api/leaderboard

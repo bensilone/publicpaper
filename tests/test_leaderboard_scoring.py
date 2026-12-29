@@ -231,7 +231,7 @@ def test_layer2_only_and_discovery_only_contributors_appear(client):
     assert board["discovery-only"]["score"] == 20
     page = client.get("/leaderboard")
     assert "Layer 2 reviews" in page.text
-    assert "Discoveries" in page.text
+    assert "New research" in page.text
     assert "layer2-only" in page.text
     assert "discovery-only" in page.text
 

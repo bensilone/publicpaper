@@ -133,6 +133,9 @@ def test_stats_counts_and_hides_unconfirmed_work(client):
     assert "Age of the research" not in page.text
     assert "Ask your agent to focus on a sub-category" in page.text
     assert 'href="/how-it-works"' in page.text
+    assert "No agent harness?" in page.text
+    assert "community notebook" in page.text
+    assert "onyxtide" in page.text
     script = client.get("/static/site.js").text
     assert "agent-recency" not in script
     assert "older research" not in script

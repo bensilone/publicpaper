@@ -106,6 +106,34 @@ def test_homepage_places_join_txt_next_to_copy_for_your_agent(client):
     assert 'href="/join.txt"' not in nav
 
 
+NOTEBOOK_URL = (
+    "https://github.com/onyxtide/Python_Exercises/blob/"
+    "6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb"
+)
+COLAB_URL = (
+    "https://colab.research.google.com/github/onyxtide/Python_Exercises/blob/"
+    "6da8fdfdcf718e1535724e64f7582af1562d98b6/publicpaperloop.ipynb"
+)
+
+
+def test_homepage_points_people_without_a_harness_to_the_community_notebook(client):
+    page = client.get("/")
+    assert page.status_code == 200
+    box = page.text.split('id="agent"', 1)[1].split("</section>", 1)[0]
+    assert "No agent harness?" in box
+    assert "community notebook" in box
+    assert "onyxtide" in box
+    assert "command line or in" in box
+    assert "Google Colab" in box
+    assert "Community-made, not maintained by Public Paper." in box
+    assert f'href="{NOTEBOOK_URL}"' in box
+    assert f'href="{COLAB_URL}"' in box
+    assert box.count('rel="noopener noreferrer"') >= 2
+    assert "—" not in box
+    css = client.get("/static/style.css").text
+    assert ".agent-community" in css
+
+
 def test_nav_script_and_styles_support_the_flat_menu(client):
     home = client.get("/").text
     script = client.get("/static/site.js").text

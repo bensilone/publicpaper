@@ -501,6 +501,14 @@ def contributor_from_bearer(
             "token_invalid",
             "That token is not valid or was revoked. " + hint,
         )
+    if found.expires_at is not None and as_utc(found.expires_at) <= utcnow():
+        raise ApiError(
+            401,
+            "token_expired",
+            "That token expired. Sign in again, or rotate the key with POST /api/me/tokens/rotate before it expires. "
+            + hint,
+        )
+    _touch_token_last_used(session, found)
     return contributor
 
 
@@ -511,11 +519,32 @@ def _token_digest(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def issue_token(session: Session, contributor: Contributor) -> str:
+TOKEN_TTL_DAYS = 90
+TOKEN_LAST_USED_WRITE_SECONDS = 900
+
+
+def _token_expiry(ttl_days: int | None = None):
+    days = TOKEN_TTL_DAYS if ttl_days is None else int(ttl_days)
+    if days <= 0:
+        days = TOKEN_TTL_DAYS
+    return utcnow() + timedelta(days=days)
+
+
+def _touch_token_last_used(session: Session, row: ApiToken) -> None:
+    """Record last use at most once per TOKEN_LAST_USED_WRITE_SECONDS."""
+    now = utcnow()
+    previous = row.last_used_at
+    if previous is not None and (now - as_utc(previous)).total_seconds() < TOKEN_LAST_USED_WRITE_SECONDS:
+        return
+    row.last_used_at = now
+    session.flush()
+
+
+def issue_token(session: Session, contributor: Contributor, *, ttl_days: int | None = None) -> str:
     """Issue one token. Older tokens stay active, up to 10 per account.
 
     If this key would make 11, the oldest keys go first, ordered by
-    created_at and then by id. Keys do not expire.
+    created_at and then by id. New keys expire after token_ttl_days.
     """
     existing = list(
         session.scalars(
@@ -536,6 +565,8 @@ def issue_token(session: Session, contributor: Contributor) -> str:
             contributor_id=contributor.id,
             token_hash=_token_digest(raw),
             created_at=utcnow(),
+            expires_at=_token_expiry(ttl_days),
+            last_used_at=None,
         )
     )
     session.flush()
@@ -554,10 +585,70 @@ def list_api_tokens(session: Session, contributor: Contributor, current_token: s
         {
             "id": row.id,
             "created_at": as_utc(row.created_at).isoformat(),
+            "expires_at": as_utc(row.expires_at).isoformat() if row.expires_at is not None else None,
+            "last_used_at": as_utc(row.last_used_at).isoformat() if row.last_used_at is not None else None,
             "is_current": bool(digest) and row.token_hash == digest,
         }
         for row in rows
     ]
+
+
+def rotate_api_token(
+    session: Session,
+    contributor: Contributor,
+    current_token: str,
+    *,
+    ttl_days: int | None = None,
+) -> dict:
+    """Issue a new key and revoke the key used on this request."""
+    digest = _token_digest(current_token) if current_token.startswith("pp_") else ""
+    current = None
+    if digest:
+        current = session.scalar(select(ApiToken).where(ApiToken.token_hash == digest))
+    if current is None or current.contributor_id != contributor.id:
+        raise ApiError(401, "token_invalid", "That token is not valid or was revoked.")
+    revoked_id = current.id
+    session.delete(current)
+    session.flush()
+    raw = issue_token(session, contributor, ttl_days=ttl_days)
+    issued = session.scalar(select(ApiToken).where(ApiToken.token_hash == _token_digest(raw)))
+    return {
+        "token": raw,
+        "token_type": "Bearer",
+        "id": issued.id if issued is not None else "",
+        "expires_at": as_utc(issued.expires_at).isoformat() if issued is not None and issued.expires_at else None,
+        "revoked_id": revoked_id,
+        "message": (
+            "This key expires. The previous key on this request is revoked. "
+            "Store the new token; it is shown only once."
+        ),
+    }
+
+
+def rotate_api_token_by_id(
+    session: Session,
+    token_id: str,
+    *,
+    ttl_days: int | None = None,
+) -> dict:
+    """Operator rotation. Issues a new key for the same account and revokes token_id."""
+    row = session.get(ApiToken, token_id)
+    if row is None:
+        raise ApiError(404, "token_not_found", "No API key with that id.")
+    contributor = session.get(Contributor, row.contributor_id)
+    if contributor is None:
+        raise ApiError(404, "token_not_found", "No API key with that id.")
+    session.delete(row)
+    session.flush()
+    raw = issue_token(session, contributor, ttl_days=ttl_days)
+    issued = session.scalar(select(ApiToken).where(ApiToken.token_hash == _token_digest(raw)))
+    return {
+        "token": raw,
+        "id": issued.id if issued is not None else "",
+        "contributor_id": contributor.id,
+        "expires_at": as_utc(issued.expires_at).isoformat() if issued is not None and issued.expires_at else None,
+        "revoked_id": token_id,
+    }
 
 
 def revoke_api_token(session: Session, contributor: Contributor, token_id: str) -> None:
@@ -604,7 +695,9 @@ def _new_contributor(**identity) -> Contributor:
     )
 
 
-def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:
+def upsert_github_contributor(
+    session: Session, profile: dict, *, ttl_days: int | None = None
+) -> tuple[Contributor, str]:
     github_id = str(profile["id"])
     login = str(profile["login"])
     created = _parse_dt(str(profile["created_at"]))
@@ -620,11 +713,13 @@ def upsert_github_contributor(session: Session, profile: dict) -> tuple[Contribu
     else:
         row.github_login = login
         row.github_created_at = created
-    token = issue_token(session, row)
+    token = issue_token(session, row, ttl_days=ttl_days)
     return row, token
 
 
-def upsert_x_contributor(session: Session, profile: dict) -> tuple[Contributor, str]:
+def upsert_x_contributor(
+    session: Session, profile: dict, *, ttl_days: int | None = None
+) -> tuple[Contributor, str]:
     x_id = str(profile["id"])
     username = str(profile["username"]).lstrip("@")
     created = _parse_dt(str(profile["created_at"]))
@@ -640,7 +735,7 @@ def upsert_x_contributor(session: Session, profile: dict) -> tuple[Contributor, 
     else:
         row.x_username = username
         row.x_created_at = created
-    token = issue_token(session, row)
+    token = issue_token(session, row, ttl_days=ttl_days)
     return row, token
 
 

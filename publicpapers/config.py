@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     # Optional. Sent only to api.github.com when pinning a repository.
     # GITHUB_TOKEN is also read when this is empty. The token is not required.
     github_token: str = ""
+    # API keys expire after this many days. Existing keys with no expiry are
+    # given this many days from boot, not revoked immediately.
+    # PUBLICPAPERS_TOKEN_TTL_DAYS overrides this.
+    token_ttl_days: int = 90
     # Numeric GitHub user id allowed to review reports and toggle preliminary
     # citation graphs. Empty keeps the code default. A login string is not used.
     admin_github_id: str = "81483518"

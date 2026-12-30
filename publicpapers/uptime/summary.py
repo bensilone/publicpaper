@@ -15,7 +15,14 @@ from sqlalchemy.orm import Session
 
 from publicpapers.models import UptimeCheck, UptimeSnapshot
 from publicpapers.service import as_utc, utcnow
-from publicpapers.uptime.classify import SITE_BLOCKED, SITE_DEGRADED, SITE_DOWN, SITE_UNKNOWN, SITE_UP
+from publicpapers.uptime.classify import (
+    SITE_BLOCKED,
+    SITE_DEGRADED,
+    SITE_DOWN,
+    SITE_REACHABLE,
+    SITE_UNKNOWN,
+    SITE_UP,
+)
 from publicpapers.uptime.sites import GROUPS, SITES, Site
 
 SNAPSHOT_NAME = "uptime"
@@ -41,11 +48,11 @@ def prune_old_checks(session: Session, *, now: datetime | None = None) -> int:
 
 
 def uptime_percent(states: list[str]) -> float | None:
-    """Share of counted checks that were up or degraded. Blocked is excluded."""
+    """Share of counted checks that were not down. Blocked and unknown are excluded."""
     counted = [state for state in states if state not in {SITE_BLOCKED, SITE_UNKNOWN, ""}]
     if not counted:
         return None
-    good = sum(1 for state in counted if state in {SITE_UP, SITE_DEGRADED})
+    good = sum(1 for state in counted if state in {SITE_UP, SITE_DEGRADED, SITE_REACHABLE})
     return round(100.0 * good / len(counted), 2)
 
 
@@ -73,6 +80,9 @@ def load_summary(session: Session, *, now: datetime | None = None) -> dict:
     row = session.get(UptimeSnapshot, SNAPSHOT_NAME)
     if row is not None and isinstance(row.payload, dict) and row.payload.get("sites") is not None:
         payload = row.payload
+        first = (payload.get("sites") or [{}])[0]
+        if "down" not in payload or "history_7d" not in first:
+            payload = build_summary(session, now=now)
     else:
         payload = build_summary(session, now=now)
     with _guard:
@@ -98,19 +108,28 @@ def build_summary(session: Session, *, now: datetime | None = None) -> dict:
             last_checked = checked
 
     sites_out = [_site_summary(site, by_site[site.id], now) for site in SITES]
-    attention = [item for item in sites_out if item["state"] in {SITE_DOWN, SITE_DEGRADED}]
-    attention.sort(key=lambda item: (0 if item["state"] == SITE_DOWN else 1, item["name"]))
+    down = [item for item in sites_out if item["state"] == SITE_DOWN]
+    degraded = [item for item in sites_out if item["state"] == SITE_DEGRADED]
+    down.sort(key=lambda item: item["name"])
+    degraded.sort(key=lambda item: item["name"])
+    attention = down + degraded
     grouped = []
-    attention_ids = {item["id"] for item in attention}
     for group in GROUPS:
-        members = [item for item in sites_out if item["group"] == group and item["id"] not in attention_ids]
+        members = [item for item in sites_out if item["group"] == group and item["state"] == SITE_UP]
         if members:
             grouped.append({"name": group, "sites": members})
+    quiet = [
+        item
+        for item in sites_out
+        if item["state"] in {SITE_REACHABLE, SITE_BLOCKED, SITE_UNKNOWN}
+    ]
+    quiet.sort(key=lambda item: (0 if item["state"] == SITE_REACHABLE else 1, item["name"]))
 
     counts = {
         "up": sum(1 for item in sites_out if item["state"] == SITE_UP),
         "degraded": sum(1 for item in sites_out if item["state"] == SITE_DEGRADED),
         "down": sum(1 for item in sites_out if item["state"] == SITE_DOWN),
+        "reachable": sum(1 for item in sites_out if item["state"] == SITE_REACHABLE),
         "blocked": sum(1 for item in sites_out if item["state"] == SITE_BLOCKED),
         "unknown": sum(1 for item in sites_out if item["state"] == SITE_UNKNOWN),
         "sites": len(sites_out),
@@ -123,12 +142,15 @@ def build_summary(session: Session, *, now: datetime | None = None) -> dict:
         "check_region": CHECK_REGION,
         "note": (
             "Checks run from a single cloud region (us-east1). "
-            "Blocked means the site refused our automated checker rather than being down. "
-            "Blocked checks are left out of uptime percentages."
+            "Reachable means the site answered, but a bot wall blocked the checker. "
+            "That is not an outage. Blocked or unknown checks are left out of uptime percentages."
         ),
         "counts": counts,
         "attention": attention,
+        "down": down,
+        "degraded": degraded,
         "groups": grouped,
+        "quiet": quiet,
         "sites": sites_out,
     }
 
@@ -164,6 +186,8 @@ def _site_summary(site: Site, rows: list[UptimeCheck], now: datetime) -> dict:
     states_7d = _states_since(rounds, now - timedelta(days=7))
     states_30d = _states_since(rounds, now - timedelta(days=30))
     history = _history(rounds, now)
+    history_7d = _history_hours(rounds, now, 24 * 7)
+    history_30d = _history_days(rounds, now, 30)
     outage = _last_outage(rounds, now)
     response_ms = None
     if latest:
@@ -183,6 +207,8 @@ def _site_summary(site: Site, rows: list[UptimeCheck], now: datetime) -> dict:
         "uptime_7d": uptime_percent(states_7d),
         "uptime_30d": uptime_percent(states_30d),
         "history": history,
+        "history_7d": history_7d,
+        "history_30d": history_30d,
         "response_ms": response_ms,
         "last_outage_started_at": outage["started_at"],
         "last_outage_started_et": outage["started_et"],
@@ -216,15 +242,35 @@ def _states_since(rounds: list[dict], since: datetime) -> list[str]:
 
 
 def _history(rounds: list[dict], now: datetime) -> list[dict]:
-    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=HISTORY_HOURS - 1)
+    return _history_hours(rounds, now, HISTORY_HOURS)
+
+
+def _history_hours(rounds: list[dict], now: datetime, hours: int) -> list[dict]:
+    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
     by_hour: dict[datetime, str] = {}
     for item in rounds:
         hour = item["checked_at"].astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
         by_hour[hour] = item["state"]
     cells = []
-    for offset in range(HISTORY_HOURS):
+    for offset in range(hours):
         hour = start + timedelta(hours=offset)
         cells.append({"hour": hour.isoformat(), "state": by_hour.get(hour, SITE_UNKNOWN)})
+    return cells
+
+
+def _history_days(rounds: list[dict], now: datetime, days: int) -> list[dict]:
+    start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    rank = {SITE_DOWN: 4, SITE_DEGRADED: 3, SITE_REACHABLE: 2, SITE_BLOCKED: 1, SITE_UNKNOWN: 0, SITE_UP: 0}
+    by_day: dict[datetime, str] = {}
+    for item in rounds:
+        day = item["checked_at"].astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        current = by_day.get(day)
+        if current is None or rank.get(item["state"], 0) > rank.get(current, 0):
+            by_day[day] = item["state"]
+    cells = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        cells.append({"day": day.isoformat(), "state": by_day.get(day, SITE_UNKNOWN)})
     return cells
 
 

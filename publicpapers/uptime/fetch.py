@@ -10,12 +10,13 @@ import socket
 import ssl
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
+from urllib.parse import urlparse
 
 import httpx
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.rng.sources import _pinned_request, _require_public
-from publicpapers.uptime.classify import ProbeResult, classify_probe
+from publicpapers.uptime.classify import ProbeResult, classify_probe, looks_like_login_url
 
 USER_AGENT = (
     "PublicPaper-Uptime/0.1 (+https://publicpaper.org/about; "
@@ -23,23 +24,38 @@ USER_AGENT = (
 )
 TIMEOUT_SECONDS = 12.0
 MAX_BODY = 65_536
-MAX_REDIRECTS = 8
+MAX_REDIRECTS = 12
 
 
-def probe_url(url: str, *, timeout: float = TIMEOUT_SECONDS, user_agent: str = USER_AGENT) -> ProbeResult:
+def probe_url(
+    url: str,
+    *,
+    timeout: float = TIMEOUT_SECONDS,
+    user_agent: str = USER_AGENT,
+    method: str = "GET",
+) -> ProbeResult:
     started = time.perf_counter()
     current = url.strip()
     deadline = time.monotonic() + timeout
+    seen: set[str] = set()
+    saw_login = looks_like_login_url(current)
+    verb = method.upper() if method.upper() in {"GET", "HEAD"} else "GET"
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return _fail("timeout", started)
+                marker = _redirect_key(current)
+                if marker in seen:
+                    return _blocked("redirect_loop", started)
+                seen.add(marker)
+                if looks_like_login_url(current):
+                    saw_login = True
                 pinned_ip = _require_public(current, deadline)
                 connect_url, host_header, sni_hostname = _pinned_request(current, pinned_ip)
                 with client.stream(
-                    "GET",
+                    verb,
                     connect_url,
                     headers={
                         "User-Agent": user_agent,
@@ -53,16 +69,20 @@ def probe_url(url: str, *, timeout: float = TIMEOUT_SECONDS, user_agent: str = U
                         location = response.headers.get("location") or ""
                         current = str(httpx.URL(current).join(location))
                         continue
-                    body = _read_capped(response, deadline)
+                    body = b"" if verb == "HEAD" else _read_capped(response, deadline)
                     elapsed_ms = int((time.perf_counter() - started) * 1000)
                     headers = {key.lower(): value for key, value in response.headers.items()}
-                    return classify_probe(
+                    result = classify_probe(
                         status_code=response.status_code,
                         response_ms=elapsed_ms,
                         error_type=None,
                         headers=headers,
                         body=body,
                     )
+                    if saw_login and result.state not in {"up", "slow"}:
+                        return ProbeResult("blocked", result.status_code, result.response_ms, "login_redirect", False)
+                    return result
+            return _blocked("redirect_limit", started)
     except ExtractionError as exc:
         return _from_extraction(exc, started)
     except httpx.TimeoutException:
@@ -78,6 +98,11 @@ def probe_url(url: str, *, timeout: float = TIMEOUT_SECONDS, user_agent: str = U
     except OSError as exc:
         return _fail(_os_error_type(exc), started)
     return _fail("connection", started)
+
+
+def _redirect_key(url: str) -> str:
+    parsed = urlparse(url)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
 def _read_capped(response: httpx.Response, deadline: float) -> bytes:
@@ -98,6 +123,14 @@ def _elapsed_ms(started: float) -> int:
 
 
 def _fail(error_type: str, started: float) -> ProbeResult:
+    return classify_probe(
+        status_code=None,
+        response_ms=_elapsed_ms(started),
+        error_type=error_type,
+    )
+
+
+def _blocked(error_type: str, started: float) -> ProbeResult:
     return classify_probe(
         status_code=None,
         response_ms=_elapsed_ms(started),

@@ -193,23 +193,12 @@ def run_consensus(
     busy: list[str] = []
     from publicpapers.db import is_lock_timeout, set_lock_timeout
 
-    def _lock_ready(paper_id: str) -> bool:
-        """Take row locks for one paper. A savepoint keeps earlier papers locked."""
-        bind = session.get_bind()
-        if bind is None or bind.dialect.name != "postgresql":
-            return True
-        nested = session.begin_nested()
-        try:
-            ready = _try_lock_paper(session, paper_id)
-        except Exception:
-            nested.rollback()
-            raise
-        if not ready:
-            nested.rollback()
+    def _lock_ready_chunk(chunk: list[str]) -> tuple[list[str], list[str]]:
+        """Lock papers and items in one SKIP LOCKED pass. Busy rows stay unlocked."""
+        ready, busy = _lock_ready_papers(session, chunk)
+        for paper_id in busy:
             log.warning("consensus phase=recompute skipped paper=%s: locked", paper_id)
-            return False
-        nested.commit()
-        return True
+        return ready, busy
 
     def _flush_ready(ready: list[str]) -> None:
         nonlocal items, last_ok, next_log
@@ -239,18 +228,10 @@ def run_consensus(
 
     def _walk(ids: list[str]) -> tuple[list[str], bool]:
         leftover: list[str] = []
-        ready: list[str] = []
         unfinished = False
-        for index, paper_id in enumerate(ids):
+        for offset in range(0, len(ids), _PAPER_CHUNK):
             if _budget_hit(deadline):
-                try:
-                    _flush_ready(ready)
-                except Exception as exc:
-                    session.rollback()
-                    session.info["ledger_lock"] = "try"
-                    leftover.extend(ready)
-                    log.warning("consensus phase=recompute batch failed: %s", type(exc).__name__)
-                leftover.extend(ids[index:])
+                leftover.extend(ids[offset:])
                 unfinished = True
                 log.info(
                     "consensus budget exhausted phase=recompute processed=%s elapsed=%.2f",
@@ -258,42 +239,20 @@ def run_consensus(
                     time.perf_counter() - clock,
                 )
                 return leftover, unfinished
+            chunk = ids[offset : offset + _PAPER_CHUNK]
             try:
                 set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
-                if _lock_ready(paper_id):
-                    ready.append(paper_id)
-                    if len(ready) >= _PAPER_CHUNK:
-                        _flush_ready(ready)
-                        ready = []
-                else:
-                    leftover.append(paper_id)
+                ready, busy_chunk = _lock_ready_chunk(chunk)
+                leftover.extend(busy_chunk)
+                _flush_ready(ready)
             except Exception as exc:
                 session.rollback()
                 session.info["ledger_lock"] = "try"
-                leftover.extend(ready)
-                ready = []
-                leftover.append(paper_id)
+                leftover.extend(chunk)
                 if is_lock_timeout(exc):
-                    log.warning(
-                        "consensus phase=recompute skipped paper=%s: lock timeout",
-                        paper_id,
-                    )
+                    log.warning("consensus phase=recompute skipped batch: lock timeout")
                 else:
-                    log.warning(
-                        "consensus phase=recompute paper=%s failed: %s",
-                        paper_id,
-                        type(exc).__name__,
-                    )
-        try:
-            _flush_ready(ready)
-        except Exception as exc:
-            session.rollback()
-            session.info["ledger_lock"] = "try"
-            leftover.extend(ready)
-            if is_lock_timeout(exc):
-                log.warning("consensus phase=recompute skipped batch: lock timeout")
-            else:
-                log.warning("consensus phase=recompute batch failed: %s", type(exc).__name__)
+                    log.warning("consensus phase=recompute batch failed: %s", type(exc).__name__)
         return leftover, unfinished
 
     walk_stopped = False
@@ -748,32 +707,60 @@ def _run_demote(session, storage, settings, deadline: float, clock: float) -> bo
     return stopped
 
 
-def _try_lock_paper(session: Session, paper_id: str) -> bool:
-    """Lock one paper and its public items. False when another transaction holds a row.
+def _lock_ready_papers(session: Session, paper_ids: list[str]) -> tuple[list[str], list[str]]:
+    """Return papers whose rows this transaction locked, and papers that were busy.
 
-    SQLite has no SKIP LOCKED, so the caller proceeds. One busy paper does not
-    block the rest of the walk.
+    SQLite has no SKIP LOCKED, so every id is ready. One busy paper or item
+    does not drop the rest of the chunk.
     """
+    if not paper_ids:
+        return [], []
     bind = session.get_bind()
-    if bind is None or bind.dialect.name != "postgresql" or not paper_id:
-        return True
-    locked_paper = session.scalar(
-        select(Paper.id).where(Paper.id == paper_id).with_for_update(skip_locked=True)
+    if bind is None or bind.dialect.name != "postgresql":
+        return list(paper_ids), []
+    locked_papers = set(
+        session.scalars(select(Paper.id).where(Paper.id.in_(paper_ids)).with_for_update(skip_locked=True))
     )
-    if locked_paper is None:
-        exists = session.scalar(select(Paper.id).where(Paper.id == paper_id))
-        return exists is None
-    item_ids = list(
-        session.scalars(
-            select(Item.id).where(Item.paper_id == paper_id, Item.is_hidden_test.is_(False))
+    missing = [paper_id for paper_id in paper_ids if paper_id not in locked_papers]
+    existing_missing = set()
+    if missing:
+        existing_missing = set(session.scalars(select(Paper.id).where(Paper.id.in_(missing))))
+    busy = [paper_id for paper_id in missing if paper_id in existing_missing]
+    gone = [paper_id for paper_id in missing if paper_id not in existing_missing]
+    candidates = [paper_id for paper_id in paper_ids if paper_id in locked_papers]
+    if not candidates:
+        return gone, busy
+    item_rows = list(
+        session.execute(
+            select(Item.id, Item.paper_id).where(
+                Item.paper_id.in_(candidates),
+                Item.is_hidden_test.is_(False),
+            )
         )
     )
-    if not item_ids:
-        return True
-    locked_items = set(
-        session.scalars(select(Item.id).where(Item.id.in_(item_ids)).with_for_update(skip_locked=True))
-    )
-    return len(locked_items) == len(item_ids)
+    item_ids = [item_id for item_id, _paper_id in item_rows]
+    locked_items: set[str] = set()
+    if item_ids:
+        locked_items = set(
+            session.scalars(select(Item.id).where(Item.id.in_(item_ids)).with_for_update(skip_locked=True))
+        )
+    items_by_paper: dict[str, list[str]] = {}
+    for item_id, paper_id in item_rows:
+        items_by_paper.setdefault(paper_id, []).append(item_id)
+    ready: list[str] = []
+    for paper_id in candidates:
+        ids = items_by_paper.get(paper_id, [])
+        if all(item_id in locked_items for item_id in ids):
+            ready.append(paper_id)
+        else:
+            busy.append(paper_id)
+    return gone + ready, busy
+
+
+def _try_lock_paper(session: Session, paper_id: str) -> bool:
+    """Lock one paper and its public items. False when another transaction holds a row."""
+    ready, _busy = _lock_ready_papers(session, [paper_id] if paper_id else [])
+    return bool(paper_id) and paper_id in ready
 
 
 def _load_retry_papers(session: Session) -> list[str]:

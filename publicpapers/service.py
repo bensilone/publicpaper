@@ -7029,6 +7029,14 @@ def leaderboard_rows(
     """
     resolved = _leaderboard_settings(settings)
     quality_view = (view or "").strip().lower() == "quality" or bool(resolved.leaderboard_quality_rank)
+    if quality_view:
+        from publicpapers.quality import note_quality_view_requested
+
+        try:
+            with session.begin_nested():
+                note_quality_view_requested(session)
+        except Exception:
+            pass
     if cache_seconds <= 0:
         return _leaderboard_rows_uncached(
             session, limit, since=since, settings=resolved, quality_view=quality_view

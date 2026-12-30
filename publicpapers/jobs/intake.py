@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
     stored = 0
     with factory() as session:
-        ensure_hidden_tests(session, storage)
+        ensure_hidden_tests(session, storage, settings)
         session.commit()
     with httpx.Client(timeout=45.0) as client:
         pmcids = [item.upper() for item in args.pmcid]

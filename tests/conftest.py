@@ -1,6 +1,9 @@
 import os
 from pathlib import Path
 
+_SAMPLE_BANK = Path(__file__).resolve().parent / "fixtures" / "calibration_sample.json"
+os.environ.setdefault("PUBLICPAPERS_CALIBRATION_BANK_PATH", str(_SAMPLE_BANK))
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -49,6 +52,7 @@ def client(tmp_path: Path):
         homepage_snapshot_seconds=0,
         frontier_cache_ttl_seconds=0,
         lookup_notices=False,
+        calibration_bank_path=str(_SAMPLE_BANK),
         citation_expand_per_consensus=0,
         citation_assignment_rate=0,
         github_client_id="",

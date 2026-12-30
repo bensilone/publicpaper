@@ -169,6 +169,9 @@ class Item(Base):
     text: Mapped[str] = mapped_column(Text)
     is_hidden_test: Mapped[bool] = mapped_column(Boolean, default=False)
     answer_key: Mapped[dict | None] = mapped_column(JSONValue, nullable=True)
+    # Private bank row that planted this hidden item. Null on ordinary items
+    # and on hidden items planted before the private bank existed.
+    calibration_bank_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     confirmed_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
     confirmed_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     confirmed_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -732,3 +735,40 @@ class RateLimitWindow(Base):
     window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     current_count: Mapped[int] = mapped_column(Integer, default=0)
     previous_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CalibrationBankItem(Base):
+    """Private hidden-test bank. Answer keys never leave this table or the item row."""
+
+    __tablename__ = "calibration_bank_items"
+    __table_args__ = (UniqueConstraint("slug", name="uq_calibration_bank_slug"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), default="statistic")
+    text: Mapped[str] = mapped_column(Text)
+    answer_key: Mapped[dict] = mapped_column(JSONValue)
+    template_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rotation_id: Mapped[str] = mapped_column(String(64), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    active_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    active_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ContributorQuality(Base):
+    """Stored consensus-agreement and skip rates. Admin reads these. Weights use them only behind a flag."""
+
+    __tablename__ = "contributor_quality"
+
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), primary_key=True)
+    consensus_items: Mapped[int] = mapped_column(Integer, default=0)
+    consensus_agreed: Mapped[int] = mapped_column(Integer, default=0)
+    consensus_agreement_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    skip_count: Mapped[int] = mapped_column(Integer, default=0)
+    lease_count: Mapped[int] = mapped_column(Integer, default=0)
+    skip_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    not_applicable_count: Mapped[int] = mapped_column(Integer, default=0)
+    submission_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

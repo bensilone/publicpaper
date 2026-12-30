@@ -1,0 +1,49 @@
+{
+  "rotation_id": "test-sample",
+  "items": [
+    {
+      "slug": "sample-grim-ok",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture sample A had a mean of 4.00 (N = 8) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "4.00", "n": 8}
+    },
+    {
+      "slug": "sample-grim-flag",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture sample B had a mean of 4.12 (N = 8) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "4.12", "n": 8}
+    },
+    {
+      "slug": "sample-t-ok",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture contrast was t(16) = 2.50, p = 0.024 in the reported test.",
+      "answer_key": {
+        "check": "pvalue",
+        "test": "t",
+        "statistic": "2.50",
+        "df": 16,
+        "p": "0.024",
+        "comparison": "=",
+        "tails": 2
+      }
+    },
+    {
+      "slug": "sample-t-flag",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture contrast was t(16) = 3.80, p = .70 in the first analysis.",
+      "answer_key": {
+        "check": "pvalue",
+        "test": "t",
+        "statistic": "3.80",
+        "df": 16,
+        "p": ".70",
+        "comparison": "=",
+        "tails": 2
+      }
+    }
+  ]
+}

@@ -3,12 +3,17 @@
 {% block body %}
 <section class="page-intro">
   <h1>Leaderboard</h1>
+  {% if rank_view == "quality" %}
+  <p class="leaderboard-note">Quality ranking scores confirmed checks that agreed with consensus, weighted by the account's consensus agreement rate. Raw submission volume earns no points. Papers confirmed, Layer 2 consensus reviews, and public Discovery outcomes still count. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored).</p>
+  {% else %}
   <p class="leaderboard-note">Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper, +15 per Layer 2 review, +30 more per Layer 2 review once that study reaches consensus, +20 per accepted open question, +40 per reproduced, extended, or challenged public finding, and +75 per proposed lead that becomes public. Private leads and failed reproductions earn no Discovery points. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored).</p>
+  {% endif %}
 </section>
 <nav class="tabs" aria-label="Time window">
-  <a href="/leaderboard" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>
-  <a href="/leaderboard?window=30d" {% if window == "30d" %}aria-current="page"{% endif %}>30 days</a>
-  <a href="/leaderboard?window=7d" {% if window == "7d" %}aria-current="page"{% endif %}>7 days</a>
+  {% set view_q = "&view=quality" if rank_view == "quality" else "" %}
+  <a href="/leaderboard{% if view_q %}?view=quality{% endif %}" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>
+  <a href="/leaderboard?window=30d{{ view_q }}" {% if window == "30d" %}aria-current="page"{% endif %}>30 days</a>
+  <a href="/leaderboard?window=7d{{ view_q }}" {% if window == "7d" %}aria-current="page"{% endif %}>7 days</a>
 </nav>
 {% if rows %}
 <div class="table-wrap">

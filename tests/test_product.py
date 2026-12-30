@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from publicpapers.calibration import calibration_specs
+from publicpapers.calibration import load_bank_file
 from publicpapers.checks.runner import run_check
 from publicpapers.grounding import assert_grounded, appears
 from publicpapers.jointext import render_join_text
@@ -163,7 +163,9 @@ def test_printed_decimals_do_not_match_a_shorter_number():
 
 
 def test_calibration_items_are_grounded_and_checkable():
-    specs = calibration_specs()
+    from pathlib import Path
+
+    _rotation, specs = load_bank_file(Path(__file__).resolve().parent / "fixtures" / "calibration_sample.json")
     assert len(specs) >= 3
     labels = []
     for spec in specs:

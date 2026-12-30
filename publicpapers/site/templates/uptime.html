@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Research site uptime · Public Paper{% endblock %}
+{% block meta_description %}Hourly checks of journal, preprint, index, university, observatory, and data-repository sites. See which research sites are up, slow, or down.{% endblock %}
+{% block og_title %}Research site uptime · Public Paper{% endblock %}
+{% block og_description %}Hourly checks of journal, preprint, index, university, observatory, and data-repository sites from one cloud region.{% endblock %}
+{% block twitter_title %}Research site uptime · Public Paper{% endblock %}
+{% block twitter_description %}Hourly checks of journal, preprint, index, university, observatory, and data-repository sites from one cloud region.{% endblock %}
+{% block body %}
+<article class="uptime-page">
+  <header class="uptime-hero">
+    <p class="eyebrow">Public Paper</p>
+    <h1>Research site uptime</h1>
+    <p class="lede">
+      Hourly checks of journal, preprint, index, university, observatory, and data-repository sites.
+      Each site is checked at the homepage and one article or landing page.
+    </p>
+    <dl class="uptime-counts">
+      <div>
+        <dt>Down</dt>
+        <dd>{{ summary.counts.down }}</dd>
+      </div>
+      <div>
+        <dt>Degraded</dt>
+        <dd>{{ summary.counts.degraded }}</dd>
+      </div>
+      <div>
+        <dt>Blocked</dt>
+        <dd>{{ summary.counts.blocked }}</dd>
+      </div>
+      <div>
+        <dt>Up</dt>
+        <dd>{{ summary.counts.up }}</dd>
+      </div>
+    </dl>
+    <p class="uptime-checked">
+      {% if summary.last_checked_et %}
+      Last checked {{ summary.last_checked_et }}.
+      {% else %}
+      No checks have been recorded yet.
+      {% endif %}
+    </p>
+    <p class="uptime-note">{{ summary.note }}</p>
+  </header>
+
+  {% if summary.attention %}
+  <section class="uptime-section" aria-labelledby="uptime-attention">
+    <h2 id="uptime-attention">Down or degraded</h2>
+    <ul class="uptime-list">
+      {% for site in summary.attention %}
+      {% include "uptime_site.html" %}
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% for group in summary.groups %}
+  <section class="uptime-section" aria-labelledby="uptime-{{ loop.index }}">
+    <h2 id="uptime-{{ loop.index }}">{{ group.name }}</h2>
+    <ul class="uptime-list">
+      {% for site in group.sites %}
+      {% include "uptime_site.html" %}
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+
+  <section class="uptime-section uptime-suggest" aria-labelledby="uptime-suggest">
+    <h2 id="uptime-suggest">Suggest a site to monitor</h2>
+    <p class="uptime-note">
+      Send a public URL. A person reviews each suggestion. It is not added to the monitored list automatically.
+    </p>
+    {% if suggest_thanks %}
+    <p class="notice">Thanks. A person will review this suggestion. It is not added to the monitored list automatically.</p>
+    {% elif suggest_error %}
+    <p class="notice">{{ suggest_error }}</p>
+    {% endif %}
+    {% if not suggest_thanks %}
+    <form class="uptime-suggest-form" method="post" action="/uptime/suggest">
+      <label for="suggest-url">URL
+        <input id="suggest-url" name="url" type="url" required maxlength="2048" placeholder="https://example.edu/">
+      </label>
+      <label for="suggest-name">Name <span class="uptime-optional">(optional)</span>
+        <input id="suggest-name" name="name" type="text" maxlength="120">
+      </label>
+      <label for="suggest-note">Note <span class="uptime-optional">(optional)</span>
+        <textarea id="suggest-note" name="note" rows="3" maxlength="500"></textarea>
+      </label>
+      <div class="uptime-hp" aria-hidden="true">
+        <label for="suggest-company">Company
+          <input id="suggest-company" name="company" type="text" tabindex="-1" autocomplete="off">
+        </label>
+      </div>
+      <button type="submit">Send suggestion</button>
+    </form>
+    {% endif %}
+  </section>
+</article>
+{% endblock %}

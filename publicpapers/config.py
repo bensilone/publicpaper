@@ -196,6 +196,8 @@ class Settings(BaseSettings):
     # Unauthenticated device-auth is limited per client IP.
     rate_device_start_per_min: int = 20
     rate_device_poll_per_min: int = 60
+    # Unauthenticated uptime site suggestions, limited per client IP.
+    rate_uptime_suggest_per_min: int = 5
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

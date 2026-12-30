@@ -1,0 +1,39 @@
+<li class="uptime-card uptime-{{ site.state }}">
+  <div class="uptime-card-head">
+    <div>
+      <p class="uptime-name"><a href="{{ site.homepage }}">{{ site.name }}</a></p>
+      <p class="uptime-publisher">{{ site.publisher }}</p>
+    </div>
+    <span class="chip chip-uptime-{{ site.state }}">{{ site.state }}</span>
+  </div>
+  <dl class="uptime-metrics">
+    <div>
+      <dt>24h</dt>
+      <dd>{% if site.uptime_24h is none %}—{% else %}{{ site.uptime_24h }}%{% endif %}</dd>
+    </div>
+    <div>
+      <dt>7d</dt>
+      <dd>{% if site.uptime_7d is none %}—{% else %}{{ site.uptime_7d }}%{% endif %}</dd>
+    </div>
+    <div>
+      <dt>30d</dt>
+      <dd>{% if site.uptime_30d is none %}—{% else %}{{ site.uptime_30d }}%{% endif %}</dd>
+    </div>
+    <div>
+      <dt>Response</dt>
+      <dd>{% if site.response_ms is none %}—{% else %}{{ site.response_ms }} ms{% endif %}</dd>
+    </div>
+  </dl>
+  <ol class="uptime-strip" aria-label="Last 48 hourly checks for {{ site.name }}">
+    {% for cell in site.history %}
+    <li class="uptime-cell uptime-cell-{{ cell.state }}" title="{{ cell.state }}"></li>
+    {% endfor %}
+  </ol>
+  <p class="uptime-outage">
+    {% if site.last_outage_started_et %}
+    Last outage {{ site.last_outage_started_et }}{% if site.last_outage_ongoing %}, ongoing{% endif %}{% if site.last_outage_duration %} · {{ site.last_outage_duration }}{% endif %}.
+    {% else %}
+    No outage in the last 30 days.
+    {% endif %}
+  </p>
+</li>

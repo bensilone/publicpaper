@@ -85,6 +85,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.quality import main as quality_main
 
         raise SystemExit(quality_main(args[1:]))
+    if command == "uptime":
+        from publicpapers.jobs.uptime import main as uptime_main
+
+        raise SystemExit(uptime_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

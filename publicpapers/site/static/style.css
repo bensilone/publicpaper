@@ -12,6 +12,8 @@
   --hue-green-soft: #e6f4ea;
   --hue-amber: #7a4e00;
   --hue-amber-soft: #fef7e0;
+  --hue-red: #b3261e;
+  --hue-red-soft: #fce8e6;
   --hue-violet: #5b21b6;
   --hue-violet-soft: #f3e8ff;
   --hue-teal: #0f766e;
@@ -79,6 +81,8 @@
   --hue-green-soft: #1e3a2a;
   --hue-amber: #e2b657;
   --hue-amber-soft: #3c3010;
+  --hue-red: #f2b8b5;
+  --hue-red-soft: #3c1f1e;
   --hue-violet: #d0bcff;
   --hue-violet-soft: #2a2144;
   --hue-teal: #5eead4;
@@ -2086,6 +2090,128 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
     padding: 0;
     margin: 0.8rem 0 0;
   }
+}
+
+.uptime-page { max-width: 72rem; }
+.uptime-hero { margin-bottom: 1.6rem; }
+.uptime-hero h1 { max-width: none; }
+.uptime-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin: 1.2rem 0 0.9rem;
+}
+.uptime-counts div {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.85rem;
+  background: var(--bg-elev);
+}
+.uptime-counts dt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.uptime-counts dd {
+  margin: 0.2rem 0 0;
+  font-size: 1.55rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.uptime-checked, .uptime-note, .uptime-outage, .uptime-publisher {
+  color: var(--muted);
+  margin: 0.35rem 0;
+}
+.uptime-note { max-width: 68ch; }
+.uptime-section { margin: 1.6rem 0 0; }
+.uptime-section h2 { margin: 0 0 0.7rem; font-size: 1.15rem; }
+.uptime-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.7rem;
+}
+.uptime-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.85rem 0.95rem 0.8rem;
+  background: var(--bg-elev);
+}
+.uptime-card.uptime-down { border-color: color-mix(in srgb, var(--hue-red) 45%, var(--line)); }
+.uptime-card.uptime-degraded { border-color: color-mix(in srgb, var(--hue-amber) 45%, var(--line)); }
+.uptime-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.8rem;
+  align-items: flex-start;
+}
+.uptime-name { margin: 0; font-weight: 650; }
+.uptime-name a { color: var(--ink); text-decoration: none; }
+.uptime-name a:hover { color: var(--accent); }
+.uptime-publisher { margin: 0.15rem 0 0; font-size: 0.88rem; }
+.chip-uptime-up { background: var(--hue-green-soft); color: var(--hue-green); }
+.chip-uptime-degraded { background: var(--hue-amber-soft); color: var(--hue-amber); }
+.chip-uptime-down { background: var(--hue-red-soft); color: var(--hue-red); }
+.chip-uptime-blocked,
+.chip-uptime-unknown { background: var(--open-bg); color: var(--open); }
+.uptime-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0.75rem 0 0.65rem;
+}
+.uptime-metrics dt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.uptime-metrics dd { margin: 0.1rem 0 0; font-weight: 600; }
+.uptime-strip {
+  display: grid;
+  grid-template-columns: repeat(48, minmax(0, 1fr));
+  gap: 2px;
+  list-style: none;
+  padding: 0;
+  margin: 0.2rem 0 0.45rem;
+  height: 0.7rem;
+}
+.uptime-cell { border-radius: 1px; background: var(--open-bg); }
+.uptime-cell-up { background: var(--hue-green); }
+.uptime-cell-degraded { background: var(--hue-amber); }
+.uptime-cell-down { background: var(--hue-red); }
+.uptime-cell-blocked { background: var(--muted); }
+.uptime-cell-unknown { background: var(--line); }
+.uptime-outage { font-size: 0.88rem; }
+.uptime-suggest { max-width: 36rem; }
+.uptime-suggest-form { display: grid; gap: 0.8rem; margin-top: 0.8rem; }
+.uptime-suggest-form input,
+.uptime-suggest-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+  font: inherit;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
+}
+.uptime-optional { font-weight: 400; }
+.uptime-hp {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@media (max-width: 800px) {
+  .uptime-counts, .uptime-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .uptime-strip { height: 0.85rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -190,15 +190,20 @@ docker compose run --rm api maintenance run
 
 The hourly consensus job already runs that pass at the end of
 `python -m publicpapers consensus`. Existing Cloud Run job args stay
-`-m,publicpapers,consensus`. No job-args change is required. The pass is
-capped at 90 seconds of wall clock
-(`PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS`) and is skipped when consensus
-itself has already used more than 420 seconds. Watermarks are saved after
-each batch so the next hourly run resumes the backlog. A maintenance
-failure is logged and does not change the consensus exit code. A Postgres
-advisory lock lets only one maintenance run write at a time. Credits for
-newly confirmed items are written in the same transaction as confirmation;
-the backfill repairs older rows.
+`-m,publicpapers,consensus`. No job-args change is required. Confirmation
+recompute runs first and commits a cursor after every batch. Fingerprint
+rewrites, mixed-label repair, and confirmation demotion keep their own
+watermarks and only rescan rows changed since the last success, or resume
+a bounded full walk. The job stops starting new phases or batches after
+480 seconds (`PUBLICPAPERS_CONSENSUS_BUDGET_SECONDS`) of the 600 second
+task timeout and still exits 0. Maintenance stays last, capped at 90
+seconds of wall clock (`PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS`), and is
+skipped when consensus itself has already used more than 420 seconds.
+Watermarks are saved after each batch so the next hourly run resumes the
+backlog. A maintenance failure is logged and does not change the consensus
+exit code. A Postgres advisory lock lets only one maintenance run write at
+a time. Credits for newly confirmed items are written in the same
+transaction as confirmation; the backfill repairs older rows.
 
 Re-ground stored submissions and run the related maintenance scans. The
 web process does not do this on startup:

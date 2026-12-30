@@ -2779,6 +2779,11 @@ def demote_confirmed_below_threshold(
     session: Session,
     storage: Storage,
     settings: Settings,
+    *,
+    after_id: str | None = None,
+    deadline: float | None = None,
+    progress: dict | None = None,
+    since=None,
 ) -> dict[str, int]:
     """Drop confirmation that no longer meets the current weights.
 
@@ -2787,41 +2792,69 @@ def demote_confirmed_below_threshold(
     changes nothing. Papers are recomputed in batches of 50. A lock timeout
     commits nothing for the blocked batch and skips the rest. The consensus
     job calls this. API startup does not.
+
+    ``after_id`` resumes a keyset walk. ``deadline`` stops between batches
+    and records the last finished paper id in ``progress``. ``since`` limits
+    the walk to confirmed papers with a submission touched at or after that
+    time.
     """
     from publicpapers.db import is_lock_timeout, set_lock_timeout
     from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS
 
-    paper_ids = list(
-        session.scalars(
-            select(Item.paper_id)
-            .where(Item.confirmed_at.is_not(None), Item.is_hidden_test.is_(False))
-            .distinct()
-        )
-    )
     clean = 0
     flag = 0
-    for start in range(0, len(paper_ids), _DEMOTE_BATCH):
-        chunk = paper_ids[start : start + _DEMOTE_BATCH]
+    last_id = after_id or ""
+    finished = True
+    while True:
+        if deadline is not None and time.perf_counter() >= deadline:
+            finished = False
+            break
+        filters = [
+            Item.confirmed_at.is_not(None),
+            Item.is_hidden_test.is_(False),
+            Item.paper_id > last_id,
+        ]
+        if since is not None:
+            touched = (
+                select(Item.paper_id)
+                .join(Submission, Submission.item_id == Item.id)
+                .where(or_(Submission.touched_at.is_(None), Submission.touched_at >= since))
+            )
+            filters.append(Item.paper_id.in_(touched))
+        paper_ids = list(
+            session.scalars(
+                select(Item.paper_id)
+                .where(*filters)
+                .distinct()
+                .order_by(Item.paper_id)
+                .limit(_DEMOTE_BATCH)
+            )
+        )
+        if not paper_ids:
+            last_id = ""
+            break
         try:
             set_lock_timeout(session, "5s")
             prior = [
                 (item, item.confirmed_label)
                 for item in session.scalars(
                     select(Item).where(
-                        Item.paper_id.in_(chunk),
+                        Item.paper_id.in_(paper_ids),
                         Item.confirmed_at.is_not(None),
                         Item.is_hidden_test.is_(False),
                     )
                 )
             ]
-            recompute_papers(session, storage, settings, chunk, utcnow())
+            recompute_papers(session, storage, settings, paper_ids, utcnow())
             session.commit()
         except Exception as exc:
             if is_lock_timeout(exc):
                 session.rollback()
                 logger.warning("demote_confirmed_below_threshold skipped: lock timeout")
+                finished = False
                 break
             raise
+        last_id = paper_ids[-1]
         for item, label in prior:
             if item.confirmed_at is not None:
                 continue
@@ -2829,6 +2862,15 @@ def demote_confirmed_below_threshold(
                 flag += 1
             elif label in CLEAN_LABELS:
                 clean += 1
+        session.expire_all()
+        if len(paper_ids) < _DEMOTE_BATCH:
+            last_id = ""
+            break
+    if progress is not None:
+        progress["last_id"] = last_id
+        progress["finished"] = finished and not last_id
+        progress["clean"] = clean
+        progress["flag"] = flag
     logger.info("demoted_below_threshold clean=%s flag=%s", clean, flag)
     return {"clean": clean, "flag": flag}
 
@@ -2923,9 +2965,6 @@ def recompute_papers(
                 item,
             )
             _store_decision(item, decision, now)
-            from publicpapers.ledger import credit_confirmed_item
-
-            credit_confirmed_item(session, item)
             counted += 1
         visible = [
             item
@@ -2940,6 +2979,9 @@ def recompute_papers(
             [row for row in paper_submissions if row.item_id in visible_ids],
             now,
         )
+    from publicpapers.ledger import credit_confirmed_items
+
+    credit_confirmed_items(session, items)
     return counted
 
 
@@ -3707,6 +3749,9 @@ def backfill_normalized_fingerprints(
     commit_batches: bool = False,
     max_batches: int | None = None,
     deadline: float | None = None,
+    since=None,
+    after_id: str = "",
+    progress: dict | None = None,
 ) -> set[str]:
     """Rewrite legacy not_applicable, reference, and multi-row fingerprints. Safe to repeat.
 
@@ -3714,16 +3759,20 @@ def backfill_normalized_fingerprints(
     label, and fingerprint columns are loaded, and each batch is expired
     afterwards so a full table of JSON rows never sits in memory. Rows whose
     stored fingerprint already matches the canonical digest are left alone.
-    Returns the item ids whose stored submission fingerprints changed.
+    ``since`` limits the scan to rows touched at or after that time.
+    ``after_id`` resumes a previous walk. Returns the item ids whose stored
+    submission fingerprints changed.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
     changed_items: set[str] = set()
-    last_id = ""
+    last_id = after_id or ""
     batches = 0
     rewritten = 0
+    finished = True
     while True:
         if max_batches is not None and batches >= max_batches:
+            finished = False
             break
         if deadline is not None and time.perf_counter() >= deadline:
             logger.info(
@@ -3732,7 +3781,11 @@ def backfill_normalized_fingerprints(
                 rewritten,
                 len(changed_items),
             )
+            finished = False
             break
+        filters = [Submission.voided_at.is_(None), Submission.id > last_id]
+        if since is not None:
+            filters.append(or_(Submission.touched_at.is_(None), Submission.touched_at >= since))
         rows = list(
             session.scalars(
                 select(Submission)
@@ -3747,12 +3800,13 @@ def backfill_normalized_fingerprints(
                         Submission.voided_at,
                     )
                 )
-                .where(Submission.voided_at.is_(None), Submission.id > last_id)
+                .where(*filters)
                 .order_by(Submission.id)
                 .limit(batch_size)
             )
         )
         if not rows:
+            last_id = ""
             break
         last_id = rows[-1].id
         batches += 1
@@ -3791,6 +3845,14 @@ def backfill_normalized_fingerprints(
         if commit_batches:
             session.commit()
         session.expire_all()
+        if len(rows) < batch_size:
+            last_id = ""
+            break
+    if progress is not None:
+        progress["last_id"] = last_id
+        progress["finished"] = finished and not last_id
+        progress["batches"] = batches
+        progress["rewritten"] = rewritten
     logger.info(
         "normalized_fingerprints items=%s rewritten=%s batches=%s",
         len(changed_items),
@@ -3814,34 +3876,51 @@ def mixed_label_unconfirmed_paper_ids(
     session: Session,
     *,
     batch_size: int = _MIXED_LABEL_SCAN_BATCH,
+    since=None,
+    after_id: str = "",
+    deadline: float | None = None,
+    progress: dict | None = None,
 ) -> list[str]:
     """Public papers with an unconfirmed item whose latest labels disagree on one extraction.
 
     Each account still contributes only its latest non-voided submission. The
-    scan loads a bounded slice of unconfirmed items at a time.
+    scan loads a bounded slice of unconfirmed items at a time. ``since``
+    limits the scan to items with a submission touched at or after that time.
+    ``after_id`` resumes a previous walk.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
     paper_ids: set[str] = set()
-    last_id = ""
+    last_id = after_id or ""
+    finished = True
     while True:
+        if deadline is not None and time.perf_counter() >= deadline:
+            finished = False
+            break
+        filters = [
+            Item.confirmed_at.is_(None),
+            Item.is_hidden_test.is_(False),
+            Item.retired_at.is_(None),
+            Item.kind.not_in(_COUNTED_SKIP_KINDS),
+            Paper.public.is_(True),
+            Item.id > last_id,
+        ]
+        if since is not None:
+            touched_items = select(Submission.item_id).where(
+                or_(Submission.touched_at.is_(None), Submission.touched_at >= since)
+            )
+            filters.append(Item.id.in_(touched_items))
         items = list(
             session.execute(
                 select(Item.id, Item.paper_id, Item.kind)
                 .join(Paper, Paper.id == Item.paper_id)
-                .where(
-                    Item.confirmed_at.is_(None),
-                    Item.is_hidden_test.is_(False),
-                    Item.retired_at.is_(None),
-                    Item.kind.not_in(_COUNTED_SKIP_KINDS),
-                    Paper.public.is_(True),
-                    Item.id > last_id,
-                )
+                .where(*filters)
                 .order_by(Item.id)
                 .limit(batch_size)
             )
         )
         if not items:
+            last_id = ""
             break
         last_id = items[-1].id
         item_ids = [row.id for row in items]
@@ -3889,6 +3968,12 @@ def mixed_label_unconfirmed_paper_ids(
             if any(len(labels) > 1 for labels in labels_by_fingerprint.values()):
                 paper_ids.add(paper_by_item[item_id])
         session.expire_all()
+        if len(items) < batch_size:
+            last_id = ""
+            break
+    if progress is not None:
+        progress["last_id"] = last_id
+        progress["finished"] = finished and not last_id
     return sorted(paper_ids)
 
 

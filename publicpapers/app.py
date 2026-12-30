@@ -218,6 +218,14 @@ class ReportStatusIn(BaseModel):
     status: str
 
 
+class UptimeSuggestionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str
+    name: str | None = None
+    note: str | None = None
+    company: str | None = None
+
+
 class CitationExpandIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     paper_id: str | None = None
@@ -672,6 +680,7 @@ def create_app(settings: Settings) -> FastAPI:
             "/contact",
             "/corrections",
         ]
+        # /uptime is public and unlisted. It stays off the sitemap.
         urls = "\n".join(f"  <url><loc>{base}{path}</loc></url>" for path in paths)
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1077,6 +1086,96 @@ def create_app(settings: Settings) -> FastAPI:
             "flag_weight": display_number(settings.flag_weight),
             "min_model_families": display_number(settings.min_model_families),
         }
+
+    def _uptime_page(request: Request, session: Session, *, thanks: bool = False, error: str = ""):
+        from publicpapers.uptime.summary import load_summary
+
+        summary = load_summary(session)
+        response = templates.TemplateResponse(
+            request,
+            "uptime.html",
+            {"summary": summary, "suggest_thanks": thanks, "suggest_error": error},
+        )
+        response.headers["Cache-Control"] = "private, max-age=30, stale-while-revalidate=30"
+        response.headers["Vary"] = "Cookie, Authorization"
+        return response
+
+    def _limit_uptime_suggest(request: Request, session: Session) -> None:
+        from publicpapers.ratelimit import client_ip
+
+        _limit(session, f"uptime_suggest:{client_ip(request)}", settings.rate_uptime_suggest_per_min)
+
+    @app.get("/uptime", response_class=HTMLResponse)
+    def uptime_page(request: Request, session: Session = Depends(db_session)):
+        thanks = request.query_params.get("thanks") == "1"
+        return _uptime_page(request, session, thanks=thanks)
+
+    @app.post("/uptime/suggest", response_class=HTMLResponse)
+    async def uptime_suggest_form(request: Request, session: Session = Depends(db_session)):
+        from publicpapers.ratelimit import client_ip
+        from publicpapers.uptime.suggest import create_suggestion
+
+        raw = (await request.body()).decode("utf-8", "replace")
+        fields = {key: (values[0] if values else "") for key, values in parse_qs(raw, keep_blank_values=True).items()}
+        try:
+            _limit_uptime_suggest(request, session)
+            create_suggestion(
+                session,
+                url=fields.get("url") or "",
+                name=fields.get("name"),
+                note=fields.get("note"),
+                ip=client_ip(request),
+                secret=settings.secret_key,
+                honeypot=fields.get("company"),
+            )
+        except ApiError as exc:
+            return _uptime_page(request, session, error=exc.message)
+        return RedirectResponse("/uptime?thanks=1", status_code=303)
+
+    @app.get("/api/uptime")
+    def api_uptime(session: Session = Depends(db_session)):
+        from publicpapers.uptime.summary import load_summary
+
+        return JSONResponse(
+            load_summary(session),
+            headers={"Cache-Control": "public, max-age=30, stale-while-revalidate=30"},
+        )
+
+    @app.post("/api/uptime/suggestions")
+    def api_uptime_suggestion(
+        body: UptimeSuggestionIn,
+        request: Request,
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.ratelimit import client_ip
+        from publicpapers.uptime.suggest import create_suggestion
+
+        _limit_uptime_suggest(request, session)
+        result = create_suggestion(
+            session,
+            url=body.url,
+            name=body.name,
+            note=body.note,
+            ip=client_ip(request),
+            secret=settings.secret_key,
+            honeypot=body.company,
+        )
+        return {
+            "ok": True,
+            "message": "Thanks. A person will review this suggestion. It is not added to the monitored list automatically.",
+            "stored": result["stored"],
+        }
+
+    @app.get("/api/admin/uptime/suggestions")
+    def api_admin_uptime_suggestions(
+        status: str | None = "pending",
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.uptime.suggest import list_suggestions
+
+        wanted = None if status in {None, "", "all"} else status
+        return {"suggestions": list_suggestions(session, status=wanted)}
 
     @app.get("/about", response_class=HTMLResponse)
     def about_page(request: Request):

@@ -235,6 +235,11 @@ def _simulate_batch(
         for row in rows
     }
     contributors = _load_contributors(session, contributor_ids)
+    qualities = {}
+    if settings.agreement_weighting:
+        from publicpapers.quality import qualities_for
+
+        qualities = qualities_for(session, contributor_ids)
     for item_id in item_ids:
         item = items.get(item_id)
         if not _eligible_item(item):
@@ -261,6 +266,7 @@ def _simulate_batch(
                 settings,
                 now,
                 item,
+                qualities=qualities,
             )
             would_confirm = decision is not None
             counts.submissions_rewritten += len(changed)

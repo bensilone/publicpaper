@@ -517,8 +517,29 @@ def ensure_hidden_tests(session: Session, storage: Storage, settings: Settings |
         elif bank_live and is_burned_public_item(item.text) and item.retired_at is None:
             # Serving stops as soon as a private bank is live. History stays.
             item.retired_at = now
+    if bank_live:
+        retire_burned_public_hidden_tests(session, now)
     session.flush()
     return paper
+
+
+def retire_burned_public_hidden_tests(session: Session, now: datetime | None = None) -> int:
+    """Retire the four burned public hidden items. Safe to call more than once.
+
+    The rolled-back image ignores ``retired_at`` when it assigns hidden tests,
+    and its ``ensure_hidden_tests`` returns as soon as the calibration paper
+    exists, so it does not clear ``retired_at``. New boot and the consensus
+    job still re-retire these rows in case a later write reopened them.
+    """
+    moment = now or utcnow()
+    retired = 0
+    for item in session.scalars(select(Item).where(Item.is_hidden_test.is_(True))):
+        if is_burned_public_item(item.text) and item.retired_at is None:
+            item.retired_at = moment
+            retired += 1
+    if retired:
+        session.flush()
+    return retired
 
 
 def _sign_in_hint(settings: Settings) -> str:
@@ -2858,7 +2879,14 @@ def recompute_item(
             select(Contributor).where(Contributor.id.in_({row.contributor_id for row in submissions} or {""}))
         )
     }
-    decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now, item)
+    qualities = {}
+    if settings.agreement_weighting:
+        from publicpapers.quality import qualities_for
+
+        qualities = qualities_for(session, contributors)
+    decision = _decision_for_submissions(
+        submissions, contributors, zeroed, settings, now, item, qualities=qualities
+    )
     _store_decision(item, decision, now)
     from publicpapers.ledger import credit_confirmed_item
 
@@ -2956,9 +2984,10 @@ def demote_confirmed_below_threshold(
         except Exception as exc:
             if is_lock_timeout(exc):
                 session.rollback()
-                logger.warning("demote_confirmed_below_threshold skipped: lock timeout")
+                logger.warning("demote_confirmed_below_threshold skipped batch: lock timeout")
                 finished = False
-                break
+                last_id = paper_ids[-1]
+                continue
             raise
         last_id = paper_ids[-1]
         for item, label in prior:
@@ -3033,6 +3062,11 @@ def recompute_papers(
             for row in session.scalars(select(Contributor).where(Contributor.id.in_(contributor_ids)))
         }
     flags = list(session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id.in_(paper_ids))))
+    qualities = {}
+    if settings.agreement_weighting:
+        from publicpapers.quality import qualities_for
+
+        qualities = qualities_for(session, contributor_ids)
     items_by_paper: dict[str, list[Item]] = {}
     for item in items:
         items_by_paper.setdefault(item.paper_id, []).append(item)
@@ -3069,6 +3103,7 @@ def recompute_papers(
                 settings,
                 now,
                 item,
+                qualities=qualities,
             )
             _store_decision(item, decision, now)
             counted += 1
@@ -3098,8 +3133,10 @@ def _decision_for_submissions(
     settings: Settings,
     now: datetime,
     item: Item,
+    qualities: dict | None = None,
 ) -> Decision | None:
     touches: list[Touch] = []
+    quality_rows = qualities or {}
     for submission in submissions:
         if submission.voided_at is not None:
             continue
@@ -3114,9 +3151,9 @@ def _decision_for_submissions(
             clustered=contributor.id in zeroed,
         )
         if settings.agreement_weighting:
-            from publicpapers.quality import apply_agreement_weight, quality_for
+            from publicpapers.quality import apply_agreement_weight
 
-            weight = apply_agreement_weight(weight, quality_for(session, contributor.id), settings)
+            weight = apply_agreement_weight(weight, quality_rows.get(contributor.id), settings)
         family, _label = normalize_model_family(submission.model)
         touches.append(
             Touch(
@@ -3594,29 +3631,40 @@ def accept_submission(
     from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
 
     apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+    session.info["ledger_lock"] = "none"
     stored = session.get(Submission, submission_id)
     if stored is None:
         raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.")
-    if hidden:
-        touched = session.scalars(
-            select(Item)
-            .join(Submission, Submission.item_id == Item.id)
-            .where(
-                Submission.contributor_id == contributor_id,
-                Item.is_hidden_test.is_(False),
+    from publicpapers.db import is_lock_timeout
+
+    try:
+        if hidden:
+            touched = session.scalars(
+                select(Item)
+                .join(Submission, Submission.item_id == Item.id)
+                .where(
+                    Submission.contributor_id == contributor_id,
+                    Item.is_hidden_test.is_(False),
+                )
             )
-        )
-        seen: set[str] = set()
-        for other in touched:
-            if other.id in seen:
-                continue
-            seen.add(other.id)
-            recompute_item(session, storage, other, settings, now)
-        invalidate_public_stats()
-        return stored
-    fresh_item = session.get(Item, item_id)
-    if fresh_item is not None:
-        recompute_item(session, storage, fresh_item, settings, now)
+            seen: set[str] = set()
+            for other in touched:
+                if other.id in seen:
+                    continue
+                seen.add(other.id)
+                recompute_item(session, storage, other, settings, now)
+        else:
+            fresh_item = session.get(Item, item_id)
+            if fresh_item is not None:
+                recompute_item(session, storage, fresh_item, settings, now)
+    except Exception as exc:
+        if not is_lock_timeout(exc):
+            raise
+        session.rollback()
+        stored = session.get(Submission, submission_id)
+        if stored is None:
+            raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.") from exc
+        logger.warning("submission recompute skipped: lock timeout")
     invalidate_public_stats()
     return stored
 
@@ -6942,6 +6990,22 @@ def _layer2_consensus_paper_ids(session: Session, settings: Settings) -> list[st
     ]
 
 
+def _leaderboard_rows_uncached(
+    session: Session,
+    limit: int,
+    *,
+    since: datetime | None,
+    settings: Settings,
+    quality_view: bool,
+) -> list[dict]:
+    if quality_view:
+        from publicpapers.quality import apply_quality_leaderboard
+
+        base = _compute_leaderboard_rows(session, max(limit, 500), since=since, settings=settings)
+        return apply_quality_leaderboard(session, base, settings)[:limit]
+    return _compute_leaderboard_rows(session, limit, since=since, settings=settings)
+
+
 def leaderboard_rows(
     session: Session,
     limit: int = 100,
@@ -6965,17 +7029,17 @@ def leaderboard_rows(
     """
     resolved = _leaderboard_settings(settings)
     quality_view = (view or "").strip().lower() == "quality" or bool(resolved.leaderboard_quality_rank)
-    if quality_view:
-        from publicpapers.quality import apply_quality_leaderboard, refresh_contributor_quality
-
-        refresh_contributor_quality(session, resolved, utcnow())
-        base = _compute_leaderboard_rows(session, max(limit, 500), since=since, settings=resolved)
-        return apply_quality_leaderboard(session, base, resolved)[:limit]
     if cache_seconds <= 0:
-        return _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
+        return _leaderboard_rows_uncached(
+            session, limit, since=since, settings=resolved, quality_view=quality_view
+        )
     window_key = _leaderboard_window_key(window, since)
     if window_key is None:
-        return _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
+        return _leaderboard_rows_uncached(
+            session, limit, since=since, settings=resolved, quality_view=quality_view
+        )
+    if quality_view:
+        window_key = f"{window_key}:quality"
     key = _leaderboard_cache_key(session, limit, window_key)
     now = time.monotonic()
     with _leaderboard_cache_guard:
@@ -6992,7 +7056,9 @@ def leaderboard_rows(
             hit = _cached_leaderboard_rows(key, now)
             if hit is not None:
                 return hit
-        computed = _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
+        computed = _leaderboard_rows_uncached(
+            session, limit, since=since, settings=resolved, quality_view=quality_view
+        )
         stored = tuple(dict(row) for row in computed)
         with _leaderboard_cache_guard:
             _leaderboard_cache[key] = (time.monotonic() + cache_seconds, stored)

@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 from publicpapers.config import Settings
 from publicpapers.discovery import AGREE_TO_QUEUE
+from sqlalchemy import select
+
 from publicpapers.models import Contributor, ContributorQuality, Item, Lease, Paper, Submission
 from publicpapers.quality import apply_agreement_weight, farming_signals, refresh_contributor_quality
 from publicpapers.scoring import touch_weight
@@ -212,3 +214,97 @@ def test_quality_rank_helper_does_not_change_default_rows(client):
         assert default == again
     finally:
         session.close()
+
+
+def test_submission_succeeds_with_agreement_weighting_and_empty_quality(client, monkeypatch):
+    client.app.state.settings.agreement_weighting = True
+    add_paper(client, doi="10.9/agree-weight", field="biology", texts=[("statistic", "Mean 4.00 (N = 8).")])
+    make_user(client, "agree-weight")
+    assigned = client.post("/api/assignments", headers=auth("agree-weight"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    submitted = client.post(
+        "/api/submissions",
+        headers=auth("agree-weight"),
+        json={
+            "lease_id": body["lease_id"],
+            "model": "test-model",
+            "quote": body["item"]["text"],
+            "extraction": {"check": "grim", "mean": "4.00", "n": 8},
+            "label": "consistent",
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+    session = client.app.state.Session()
+    try:
+        assert session.scalar(select(ContributorQuality.contributor_id).limit(1)) is None
+    finally:
+        session.close()
+
+
+def test_quality_leaderboard_request_does_not_refresh(client, monkeypatch):
+    add_paper(client, doi="10.9/quality-board", field="biology", texts=[("statistic", "Mean 4.00 (N = 8).")])
+    make_user(client, "quality-board")
+    assigned = client.post("/api/assignments", headers=auth("quality-board"), json={})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    submitted = client.post(
+        "/api/submissions",
+        headers=auth("quality-board"),
+        json={
+            "lease_id": body["lease_id"],
+            "model": "test-model",
+            "quote": body["item"]["text"],
+            "extraction": {"check": "grim", "mean": "4.00", "n": 8},
+            "label": "consistent",
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+
+    def boom(*args, **kwargs):
+        raise AssertionError("request path refreshed contributor_quality")
+
+    monkeypatch.setattr("publicpapers.quality.refresh_contributor_quality", boom)
+    monkeypatch.setattr("publicpapers.service.refresh_contributor_quality", boom, raising=False)
+    quality = client.get("/api/leaderboard", params={"view": "quality"})
+    assert quality.status_code == 200, quality.text
+    assert quality.json()["view"] == "quality"
+    client.app.state.settings.leaderboard_quality_rank = True
+    flagged = client.get("/api/leaderboard")
+    assert flagged.status_code == 200, flagged.text
+    assert flagged.json()["view"] == "quality"
+
+
+def test_quality_leaderboard_uses_cache(client, monkeypatch):
+    from publicpapers.service import reset_leaderboard_cache
+
+    calls = {"n": 0}
+    original = __import__("publicpapers.quality", fromlist=["apply_quality_leaderboard"]).apply_quality_leaderboard
+
+    def counted(*args, **kwargs):
+        calls["n"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("publicpapers.quality.apply_quality_leaderboard", counted)
+    reset_leaderboard_cache()
+    session = client.app.state.Session()
+    try:
+        settings = client.app.state.settings
+        first = leaderboard_rows(
+            session,
+            cache_seconds=30,
+            settings=settings,
+            view="quality",
+            window="all",
+        )
+        second = leaderboard_rows(
+            session,
+            cache_seconds=30,
+            settings=settings,
+            view="quality",
+            window="all",
+        )
+    finally:
+        session.close()
+    assert first == second
+    assert calls["n"] == 1

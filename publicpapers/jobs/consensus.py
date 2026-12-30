@@ -42,10 +42,13 @@ MIXED_WATERMARK = "cons_mixed"
 DEMOTE_WATERMARK = "cons_demote"
 DEMOTE_SWEEP_WATERMARK = "cons_dsweep"
 _DEMOTE_SWEEP_SECONDS = 24 * 3600
-_PAPER_CHUNK = 200
+_PAPER_CHUNK = 25
 _LOG_EVERY = 1000
 _DEFAULT_BUDGET_SECONDS = 480
+_QUALITY_BATCH = 20
+_QUALITY_WATERMARK = "cons_quality"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_BATCH_LOCK_TIMEOUT = "3s"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,9 +124,25 @@ def run_consensus(
     deadline = clock + budget
     stopped = False
     mark = utcnow()
+    session.info["ledger_lock"] = "try"
     log.info("consensus phase=hidden_tests")
-    ensure_hidden_tests(session, storage, settings)
-    session.commit()
+    try:
+        from publicpapers.db import is_lock_timeout, set_lock_timeout
+        from publicpapers.service import retire_burned_public_hidden_tests
+
+        set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+        ensure_hidden_tests(session, storage, settings)
+        retire_burned_public_hidden_tests(session)
+        session.commit()
+    except Exception as exc:
+        from publicpapers.db import is_lock_timeout
+
+        session.rollback()
+        session.info["ledger_lock"] = "try"
+        if not is_lock_timeout(exc):
+            raise
+        stopped = True
+        log.warning("consensus phase=hidden_tests skipped: lock timeout")
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
 
     resume = _recompute_resume(session)
@@ -159,6 +178,10 @@ def run_consensus(
     next_log = _LOG_EVERY
     hold_mark = _hold_mark(session, WATERMARK)
     recompute_finished = True
+    skipped_after = None
+    last_ok = after_id
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+
     for offset in range(0, len(paper_ids), _PAPER_CHUNK):
         if _budget_hit(deadline):
             stopped = True
@@ -170,21 +193,48 @@ def run_consensus(
             )
             break
         chunk = paper_ids[offset : offset + _PAPER_CHUNK]
-        counted = recompute_papers(session, storage, settings, chunk, mark)
-        items += counted
-        after_id = chunk[-1]
-        finished_chunk = offset + len(chunk) >= len(paper_ids)
-        if finished_chunk:
-            _save_job(session, WATERMARK, mark, None)
-        else:
-            _save_job(
-                session,
-                WATERMARK,
-                hold_mark,
-                _dump_resume(since=since, mark=mark, after=after_id, full=ran_full),
-            )
-        session.commit()
-        session.expire_all()
+        try:
+            set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+            ready = _skip_locked_papers(session, chunk)
+            if len(ready) != len(chunk):
+                session.rollback()
+                session.info["ledger_lock"] = "try"
+                log.warning("consensus phase=recompute skipped locked papers")
+                if skipped_after is None:
+                    skipped_after = last_ok
+                recompute_finished = False
+                stopped = True
+                continue
+            chunk = ready
+            counted = recompute_papers(session, storage, settings, chunk, mark)
+            items += counted
+            after_id = chunk[-1]
+            finished_chunk = offset + len(chunk) >= len(paper_ids)
+            if skipped_after is None:
+                if finished_chunk:
+                    _save_job(session, WATERMARK, mark, None)
+                else:
+                    _save_job(
+                        session,
+                        WATERMARK,
+                        hold_mark,
+                        _dump_resume(since=since, mark=mark, after=after_id, full=ran_full),
+                    )
+            session.commit()
+            session.expire_all()
+            session.info["ledger_lock"] = "try"
+            last_ok = after_id
+        except Exception as exc:
+            session.rollback()
+            session.info["ledger_lock"] = "try"
+            if not is_lock_timeout(exc):
+                raise
+            log.warning("consensus phase=recompute skipped batch after=%s: lock timeout", last_ok or "-")
+            if skipped_after is None:
+                skipped_after = last_ok
+            recompute_finished = False
+            stopped = True
+            continue
         if items >= next_log or finished_chunk:
             log.info(
                 "consensus phase=recompute processed=%s elapsed=%.2f",
@@ -193,7 +243,16 @@ def run_consensus(
             )
             while next_log <= items:
                 next_log += _LOG_EVERY
-    if not paper_ids and recompute_finished:
+    if skipped_after is not None:
+        _save_job(
+            session,
+            WATERMARK,
+            hold_mark,
+            _dump_resume(since=since, mark=mark, after=skipped_after, full=ran_full),
+        )
+        session.commit()
+        log.info("consensus phase=recompute resume held after=%s", skipped_after or "-")
+    elif not paper_ids and recompute_finished:
         _save_job(session, WATERMARK, mark, None)
         session.commit()
 
@@ -312,16 +371,10 @@ def run_consensus(
             time.perf_counter() - clock,
         )
     try:
-        from publicpapers.quality import farming_signals, refresh_contributor_quality
-        from publicpapers.service import utcnow as quality_now
-
-        moment = quality_now()
-        refreshed = refresh_contributor_quality(session, settings, moment)
-        session.commit()
-        flagged = farming_signals(session, settings, moment)
-        log.info("consensus quality refreshed=%s farming_signals=%s", refreshed, len(flagged))
+        stopped = _run_quality(session, settings, deadline, clock) or stopped
     except Exception as exc:
         session.rollback()
+        session.info["ledger_lock"] = "try"
         log.warning("quality refresh skipped: %s", type(exc).__name__)
     elapsed = time.perf_counter() - clock
     if stopped:
@@ -392,14 +445,27 @@ def _run_fingerprints(session, storage, settings, deadline: float, clock: float)
     rewritten_papers = paper_ids_for_item_ids(session, rewritten)
     recomputed_fingerprint_items = 0
     stopped = False
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+
     for offset in range(0, len(rewritten_papers), _PAPER_CHUNK):
         if _budget_hit(deadline):
             stopped = True
             break
         chunk = rewritten_papers[offset : offset + _PAPER_CHUNK]
-        recomputed_fingerprint_items += recompute_papers(session, storage, settings, chunk, now)
-        session.commit()
-        session.expire_all()
+        try:
+            set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+            recomputed_fingerprint_items += recompute_papers(session, storage, settings, chunk, now)
+            session.commit()
+            session.expire_all()
+            session.info["ledger_lock"] = "try"
+        except Exception as exc:
+            session.rollback()
+            session.info["ledger_lock"] = "try"
+            if not is_lock_timeout(exc):
+                raise
+            log.warning("consensus phase=fingerprints skipped batch: lock timeout")
+            stopped = True
+            continue
     finished = bool(progress.get("finished")) and not stopped
     if finished:
         _save_job(session, FINGERPRINT_WATERMARK, finished_mark, None)
@@ -433,14 +499,27 @@ def _run_mixed_labels(session, storage, settings, deadline: float, clock: float)
     mixed_items = 0
     now = finished_mark
     stopped = False
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+
     for offset in range(0, len(mixed_papers), _PAPER_CHUNK):
         if _budget_hit(deadline):
             stopped = True
             break
         chunk = mixed_papers[offset : offset + _PAPER_CHUNK]
-        mixed_items += recompute_papers(session, storage, settings, chunk, now)
-        session.commit()
-        session.expire_all()
+        try:
+            set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+            mixed_items += recompute_papers(session, storage, settings, chunk, now)
+            session.commit()
+            session.expire_all()
+            session.info["ledger_lock"] = "try"
+        except Exception as exc:
+            session.rollback()
+            session.info["ledger_lock"] = "try"
+            if not is_lock_timeout(exc):
+                raise
+            log.warning("consensus phase=mixed_labels skipped batch: lock timeout")
+            stopped = True
+            continue
     finished = bool(progress.get("finished")) and not stopped
     if finished:
         _save_job(session, MIXED_WATERMARK, finished_mark, None)
@@ -537,6 +616,81 @@ def _run_demote(session, storage, settings, deadline: float, clock: float) -> bo
     )
     # Keep the historical phase name in the log so operators can compare runs.
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
+    return stopped
+
+
+def _skip_locked_papers(session: Session, paper_ids: list[str]) -> list[str]:
+    """Drop papers another transaction already holds. SQLite returns the input."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql" or not paper_ids:
+        return paper_ids
+    locked = set(
+        session.scalars(select(Paper.id).where(Paper.id.in_(paper_ids)).with_for_update(skip_locked=True))
+    )
+    return [paper_id for paper_id in paper_ids if paper_id in locked]
+
+
+def _run_quality(session, settings, deadline: float, clock: float) -> bool:
+    from publicpapers.db import is_lock_timeout, set_lock_timeout
+    from publicpapers.quality import farming_signals, refresh_contributor_quality
+    from publicpapers.service import as_utc, utcnow as quality_now
+
+    log.info("consensus phase=quality")
+    row = session.get(JobWatermark, _QUALITY_WATERMARK)
+    after_id = (row.cursor or "") if row is not None else ""
+    refreshed = 0
+    stopped = False
+    finished = False
+    moment = quality_now()
+    while not _budget_hit(deadline):
+        progress: dict = {}
+        try:
+            set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+            refreshed += refresh_contributor_quality(
+                session,
+                settings,
+                moment,
+                after_id=after_id,
+                limit=_QUALITY_BATCH,
+                progress=progress,
+            )
+            after_id = progress.get("last_id") or after_id
+            finished = bool(progress.get("finished"))
+            if finished:
+                _save_job(session, _QUALITY_WATERMARK, moment, None)
+            else:
+                hold = as_utc(row.completed_at) if row is not None else _EPOCH
+                _save_job(session, _QUALITY_WATERMARK, hold, after_id or None)
+            session.commit()
+            session.info["ledger_lock"] = "try"
+        except Exception as exc:
+            session.rollback()
+            session.info["ledger_lock"] = "try"
+            if not is_lock_timeout(exc):
+                raise
+            log.warning("consensus phase=quality skipped batch: lock timeout")
+            stopped = True
+            break
+        if finished:
+            break
+        row = session.get(JobWatermark, _QUALITY_WATERMARK)
+    if not finished:
+        stopped = True
+    flagged = []
+    if finished and not _budget_hit(deadline):
+        try:
+            flagged = farming_signals(session, settings, moment)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            log.warning("farming signals skipped: %s", type(exc).__name__)
+    log.info(
+        "consensus quality refreshed=%s farming_signals=%s finished=%s elapsed=%.2f",
+        refreshed,
+        len(flagged),
+        finished,
+        time.perf_counter() - clock,
+    )
     return stopped
 
 

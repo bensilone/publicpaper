@@ -239,6 +239,7 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_submissions_voided ON submissions (voided_at)",
     "CREATE INDEX IF NOT EXISTS ix_submissions_touched_at ON submissions (touched_at)",
+    "CREATE INDEX IF NOT EXISTS ix_submissions_touched_id ON submissions (touched_at, id)",
     # Frontier assignment walks recent live submissions and stops at LIMIT.
     """
     CREATE INDEX IF NOT EXISTS ix_submissions_live_touched_at

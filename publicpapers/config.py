@@ -145,6 +145,10 @@ class Settings(BaseSettings):
     # PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS overrides this. The hourly
     # job timeout is 600 s, so the default stays well inside that limit.
     maintenance_budget_seconds: int = 90
+    # Stop starting new consensus phases or batches after this many seconds.
+    # The Cloud Run task timeout is 600 s. PUBLICPAPERS_CONSENSUS_BUDGET_SECONDS
+    # overrides this. A budget stop still exits 0.
+    consensus_budget_seconds: int = 480
     # Layer 2 full-paper review. Separate from Layer 1 confirmation weights.
     # Account-age weight uses the same five-tier schedule as Layer 1.
     review_min_age_weight: float = 0.4

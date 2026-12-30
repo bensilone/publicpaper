@@ -3,13 +3,19 @@
 Schema setup skips corpus indexes so a corpus backfill is not locked.
 Question supply may read stored corpus abstracts and stored XML. It does not
 fetch a new URL. Open metadata suggestions are resolved here.
+
+Confirmation work runs first. Housekeeping phases keep their own watermarks
+and stop between batches when the job budget is spent. A budget stop still
+exits 0 so the next hourly run can resume.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import time
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,9 +37,15 @@ from publicpapers.suggestions import resolve_open_suggestions
 log = logging.getLogger("publicpapers.consensus")
 
 WATERMARK = "consensus"
+FINGERPRINT_WATERMARK = "cons_fp"
+MIXED_WATERMARK = "cons_mixed"
+DEMOTE_WATERMARK = "cons_demote"
+DEMOTE_SWEEP_WATERMARK = "cons_dsweep"
+_DEMOTE_SWEEP_SECONDS = 24 * 3600
 _PAPER_CHUNK = 200
 _LOG_EVERY = 1000
-_FINGERPRINT_BUDGET_SECONDS = 240
+_DEFAULT_BUDGET_SECONDS = 480
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,14 +76,26 @@ def main(argv: list[str] | None = None) -> int:
     with factory() as session:
         result = run_consensus(session, storage, settings, full=args.full, started=started)
     log.info(
-        "consensus done items=%s papers=%s suggestions=%s full=%s elapsed=%.2f",
+        "consensus done items=%s papers=%s suggestions=%s full=%s stopped=%s elapsed=%.2f",
         result["items"],
         result["papers"],
         result["suggestions"],
         result["full"],
+        result.get("stopped", False),
         result["elapsed"],
     )
     return 0
+
+
+def job_budget_seconds(settings: Settings | None = None) -> int:
+    raw = _DEFAULT_BUDGET_SECONDS
+    if settings is not None:
+        raw = int(getattr(settings, "consensus_budget_seconds", _DEFAULT_BUDGET_SECONDS) or _DEFAULT_BUDGET_SECONDS)
+    return max(0, raw)
+
+
+def _budget_hit(deadline: float) -> bool:
+    return time.perf_counter() >= deadline
 
 
 def run_consensus(
@@ -81,74 +105,48 @@ def run_consensus(
     *,
     full: bool = False,
     started: float | None = None,
+    budget_seconds: int | None = None,
 ) -> dict:
     """Recompute dirty papers, then open metadata suggestions. Commits in chunks.
 
     A missing watermark runs a full pass once and stores the clock captured
     at the start, so touches that arrive during the run are picked up next time.
+    Progress is committed per batch. A budget stop leaves a cursor so the next
+    run continues, and the process still returns success.
     """
-    from publicpapers.service import utcnow
+    from publicpapers.service import as_utc, utcnow
 
     clock = started if started is not None else time.perf_counter()
+    budget = job_budget_seconds(settings) if budget_seconds is None else max(0, int(budget_seconds))
+    deadline = clock + budget
+    stopped = False
     mark = utcnow()
     log.info("consensus phase=hidden_tests")
     ensure_hidden_tests(session, storage)
     session.commit()
-    # Confirmed rows are not in the incremental watermark. Recompute them so a
-    # higher bar returns a public pass or flag to in review without deleting it.
-    demoted = demote_confirmed_below_threshold(session, storage, settings)
-    session.commit()
-    log.info("consensus demoted clean=%s flag=%s", demoted["clean"], demoted["flag"])
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
 
-    log.info("consensus phase=fingerprints")
-    fingerprint_deadline = time.perf_counter() + _FINGERPRINT_BUDGET_SECONDS
-    rewritten = backfill_normalized_fingerprints(
-        session,
-        commit_batches=True,
-        deadline=fingerprint_deadline,
-    )
-    now = utcnow()
-    rewritten_papers = paper_ids_for_item_ids(session, rewritten)
-    recomputed_fingerprint_items = 0
-    for offset in range(0, len(rewritten_papers), _PAPER_CHUNK):
-        chunk = rewritten_papers[offset : offset + _PAPER_CHUNK]
-        recomputed_fingerprint_items += recompute_papers(session, storage, settings, chunk, now)
-        session.commit()
-        session.expire_all()
-    log.info(
-        "consensus phase=fingerprints done items=%s papers=%s recomputed=%s elapsed=%.2f",
-        len(rewritten),
-        len(rewritten_papers),
-        recomputed_fingerprint_items,
-        time.perf_counter() - clock,
-    )
-
-    log.info("consensus phase=mixed_labels")
-    mixed_papers = mixed_label_unconfirmed_paper_ids(session)
-    mixed_items = 0
-    now = utcnow()
-    for offset in range(0, len(mixed_papers), _PAPER_CHUNK):
-        chunk = mixed_papers[offset : offset + _PAPER_CHUNK]
-        mixed_items += recompute_papers(session, storage, settings, chunk, now)
-        session.commit()
-        session.expire_all()
-    log.info(
-        "consensus phase=mixed_labels done papers=%s items=%s elapsed=%.2f",
-        len(mixed_papers),
-        mixed_items,
-        time.perf_counter() - clock,
-    )
-
-    watermark = None if full else _watermark(session)
-    ran_full = full or watermark is None
-    if watermark is None and not full:
-        log.info("consensus phase=select no watermark, full recompute")
-    log.info(
-        "consensus phase=select since=%s",
-        "full" if ran_full else watermark.isoformat(),
-    )
-    paper_ids = consensus_paper_ids(session, None if ran_full else watermark)
+    resume = _recompute_resume(session)
+    if resume is not None:
+        ran_full = bool(resume["full"])
+        since = None if resume["since"] is None else as_utc(_parse_stamp(resume["since"]))
+        mark = as_utc(_parse_stamp(resume["mark"]))
+        after_id = resume.get("after") or ""
+        log.info("consensus phase=select resume after=%s since=%s", after_id or "-", "full" if since is None else since.isoformat())
+    else:
+        watermark = None if full else _watermark(session)
+        ran_full = full or watermark is None
+        since = None if ran_full else watermark
+        after_id = ""
+        if watermark is None and not full:
+            log.info("consensus phase=select no watermark, full recompute")
+        log.info(
+            "consensus phase=select since=%s",
+            "full" if ran_full else watermark.isoformat(),
+        )
+    paper_ids = consensus_paper_ids(session, None if ran_full else since)
+    if after_id:
+        paper_ids = [paper_id for paper_id in paper_ids if paper_id > after_id]
     session.commit()
     log.info(
         "consensus phase=select papers=%s elapsed=%.2f",
@@ -159,12 +157,34 @@ def run_consensus(
     log.info("consensus phase=recompute start papers=%s", len(paper_ids))
     items = 0
     next_log = _LOG_EVERY
+    hold_mark = _hold_mark(session, WATERMARK)
+    recompute_finished = True
     for offset in range(0, len(paper_ids), _PAPER_CHUNK):
+        if _budget_hit(deadline):
+            stopped = True
+            recompute_finished = False
+            log.info(
+                "consensus budget exhausted phase=recompute processed=%s elapsed=%.2f",
+                items,
+                time.perf_counter() - clock,
+            )
+            break
         chunk = paper_ids[offset : offset + _PAPER_CHUNK]
         counted = recompute_papers(session, storage, settings, chunk, mark)
-        session.commit()
         items += counted
+        after_id = chunk[-1]
         finished_chunk = offset + len(chunk) >= len(paper_ids)
+        if finished_chunk:
+            _save_job(session, WATERMARK, mark, None)
+        else:
+            _save_job(
+                session,
+                WATERMARK,
+                hold_mark,
+                _dump_resume(since=since, mark=mark, after=after_id, full=ran_full),
+            )
+        session.commit()
+        session.expire_all()
         if items >= next_log or finished_chunk:
             log.info(
                 "consensus phase=recompute processed=%s elapsed=%.2f",
@@ -173,79 +193,58 @@ def run_consensus(
             )
             while next_log <= items:
                 next_log += _LOG_EVERY
-
-    log.info("consensus phase=suggestions")
-    resolved = resolve_open_suggestions(session, settings)
-    session.commit()
-    log.info(
-        "consensus phase=suggestions done resolved=%s elapsed=%.2f",
-        resolved,
-        time.perf_counter() - clock,
-    )
-    # Confirmation commits already landed in the recompute chunks. Persist the
-    # watermark before corpus maintenance so a later timeout does not replay
-    # the same papers on the next hourly run.
-    _save_watermark(session, mark)
-    session.commit()
-    log.info("consensus phase=watermark saved elapsed=%.2f", time.perf_counter() - clock)
-
-    from publicpapers.checks.code_links import recheck_code_links
-    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool, repair_garbled_units
-
-    log.info("consensus phase=recheck_code_links")
-    recheck_code_links(session)
-    log.info(
-        "consensus phase=recheck_code_links done elapsed=%.2f",
-        time.perf_counter() - clock,
-    )
-    log.info("consensus phase=abstracts")
-    try:
-        copied = backfill_paper_abstracts(session)
+    if not paper_ids and recompute_finished:
+        _save_job(session, WATERMARK, mark, None)
         session.commit()
-    except Exception as exc:
-        session.rollback()
-        log.warning("question_pool abstract backfill skipped: %s", type(exc).__name__)
-        copied = 0
-    log.info("question_pool abstracts_copied=%s", copied)
-    log.info(
-        "consensus phase=abstracts done copied=%s elapsed=%.2f",
-        copied,
-        time.perf_counter() - clock,
-    )
-    log.info("consensus phase=garbled_units")
-    try:
-        repaired, garbled = repair_garbled_units(session)
+
+    resolved = 0
+    if recompute_finished and not _budget_hit(deadline):
+        log.info("consensus phase=suggestions")
+        resolved = resolve_open_suggestions(session, settings)
         session.commit()
-    except Exception as exc:
-        session.rollback()
-        log.warning("garbled unit repair skipped: %s", type(exc).__name__)
-        repaired, garbled = 0, 0
-    log.info("repaired_garbled_units repaired=%s retired=%s", repaired, garbled)
-    log.info(
-        "consensus phase=garbled_units done repaired=%s retired=%s elapsed=%.2f",
-        repaired,
-        garbled,
-        time.perf_counter() - clock,
-    )
-    log.info("consensus phase=question_pool")
-    try:
-        with session.begin_nested():
-            added = refill_question_pool(
-                session,
-                storage=storage,
-                settings=settings,
-                promote_per_field=settings.question_promote_per_field,
-            )
-    except Exception as exc:
-        log.warning("question_pool skipped: %s", type(exc).__name__)
-        added = 0
-    log.info("question_pool added=%s", added)
-    log.info(
-        "consensus phase=question_pool done added=%s elapsed=%.2f",
-        added,
-        time.perf_counter() - clock,
-    )
-    session.commit()
+        log.info(
+            "consensus phase=suggestions done resolved=%s elapsed=%.2f",
+            resolved,
+            time.perf_counter() - clock,
+        )
+        # Confirmation commits already landed in the recompute chunks. Persist the
+        # watermark before housekeeping so a later timeout does not replay
+        # the same papers on the next hourly run.
+        _save_job(session, WATERMARK, mark, None)
+        session.commit()
+        log.info("consensus phase=watermark saved elapsed=%.2f", time.perf_counter() - clock)
+    elif not recompute_finished:
+        log.info("consensus phase=watermark held elapsed=%.2f", time.perf_counter() - clock)
+    else:
+        stopped = True
+        log.info(
+            "consensus budget exhausted phase=suggestions elapsed=%.2f",
+            time.perf_counter() - clock,
+        )
+
+    if recompute_finished and not _budget_hit(deadline):
+        stopped = _run_fingerprints(session, storage, settings, deadline, clock) or stopped
+    elif not stopped and _budget_hit(deadline):
+        stopped = True
+
+    if recompute_finished and not _budget_hit(deadline):
+        stopped = _run_mixed_labels(session, storage, settings, deadline, clock) or stopped
+
+    if recompute_finished and not _budget_hit(deadline):
+        log.info("consensus phase=demote")
+        # Confirmed rows with no new touch are not in the incremental watermark.
+        # Recheck them so a higher bar, age step, or hidden-test accuracy change
+        # returns a public pass or flag to in review without deleting it.
+        stopped = _run_demote(session, storage, settings, deadline, clock) or stopped
+    elif not recompute_finished:
+        log.info("consensus phase=demote skipped: recompute unfinished")
+
+    if not _budget_hit(deadline):
+        stopped = _run_housekeeping(session, storage, settings, clock, deadline) or stopped
+    else:
+        stopped = True
+        log.info("consensus housekeeping skipped: budget elapsed=%.2f", time.perf_counter() - clock)
+
     log.info("consensus phase=maintenance")
     try:
         from publicpapers.jobs.maintenance import (
@@ -255,7 +254,9 @@ def run_consensus(
         )
 
         consensus_elapsed = time.perf_counter() - clock
-        if consensus_elapsed > CONSENSUS_SKIP_AFTER_SECONDS:
+        remaining = deadline - time.perf_counter()
+        if consensus_elapsed > CONSENSUS_SKIP_AFTER_SECONDS or remaining <= 0 or _budget_hit(deadline):
+            stopped = stopped or remaining <= 0
             log.info(
                 "consensus phase=maintenance skipped: consensus elapsed=%.2f limit=%s",
                 consensus_elapsed,
@@ -268,7 +269,7 @@ def run_consensus(
             maintained = run_maintenance(
                 engine,
                 factory,
-                budget_seconds=budget_seconds(settings),
+                budget_seconds=min(budget_seconds(settings), max(0, int(remaining))),
             )
             log.info(
                 "consensus phase=maintenance done skipped=%s stopped=%s credits=%s questions=%s elapsed=%.2f",
@@ -281,7 +282,7 @@ def run_consensus(
     except Exception as exc:
         log.warning("maintenance skipped: %s", type(exc).__name__)
     citation_limit = int(getattr(settings, "citation_expand_per_consensus", 0) or 0)
-    if citation_limit > 0:
+    if citation_limit > 0 and not _budget_hit(deadline):
         log.info("consensus phase=citations")
         try:
             from publicpapers.citations import expand_confirmed_seeds
@@ -311,6 +312,8 @@ def run_consensus(
             time.perf_counter() - clock,
         )
     elapsed = time.perf_counter() - clock
+    if stopped:
+        log.info("consensus stopped for budget elapsed=%.2f", elapsed)
     log.info(
         "consensus phase=maintenance done resolved=%s elapsed=%.2f",
         resolved,
@@ -322,6 +325,8 @@ def run_consensus(
         "suggestions": resolved,
         "full": ran_full,
         "elapsed": elapsed,
+        "stopped": stopped,
+        "recompute_finished": recompute_finished,
     }
 
 
@@ -339,7 +344,7 @@ def consensus_paper_ids(session: Session, since) -> list[str]:
         .distinct()
     )
     if since is None:
-        return list(session.scalars(public_items))
+        return sorted(session.scalars(public_items))
     touched = (
         select(Item.paper_id)
         .join(Paper, Paper.id == Item.paper_id)
@@ -356,7 +361,243 @@ def consensus_paper_ids(session: Session, since) -> list[str]:
         .join(MetadataVote, MetadataVote.suggestion_id == MetadataSuggestion.id)
         .where(Paper.public.is_(True), MetadataVote.created_at >= since)
     )
-    return list(session.scalars(touched.union(voted)))
+    return sorted(session.scalars(touched.union(voted)))
+
+
+def _run_fingerprints(session, storage, settings, deadline: float, clock: float) -> bool:
+    log.info("consensus phase=fingerprints")
+    mode, since, after_id, hold_mark, finished_mark = _phase_cursor(session, FINGERPRINT_WATERMARK)
+    progress: dict = {}
+    rewritten = backfill_normalized_fingerprints(
+        session,
+        commit_batches=True,
+        deadline=deadline,
+        since=since if mode == "inc" else None,
+        after_id=after_id,
+        progress=progress,
+    )
+    now = finished_mark
+    rewritten_papers = paper_ids_for_item_ids(session, rewritten)
+    recomputed_fingerprint_items = 0
+    stopped = False
+    for offset in range(0, len(rewritten_papers), _PAPER_CHUNK):
+        if _budget_hit(deadline):
+            stopped = True
+            break
+        chunk = rewritten_papers[offset : offset + _PAPER_CHUNK]
+        recomputed_fingerprint_items += recompute_papers(session, storage, settings, chunk, now)
+        session.commit()
+        session.expire_all()
+    finished = bool(progress.get("finished")) and not stopped
+    if finished:
+        _save_job(session, FINGERPRINT_WATERMARK, finished_mark, None)
+    else:
+        stopped = True
+        cursor = _format_phase_cursor(mode, progress.get("last_id") or after_id, since)
+        _save_job(session, FINGERPRINT_WATERMARK, hold_mark, cursor)
+    session.commit()
+    log.info(
+        "consensus phase=fingerprints done items=%s papers=%s recomputed=%s finished=%s elapsed=%.2f",
+        len(rewritten),
+        len(rewritten_papers),
+        recomputed_fingerprint_items,
+        finished,
+        time.perf_counter() - clock,
+    )
+    return stopped
+
+
+def _run_mixed_labels(session, storage, settings, deadline: float, clock: float) -> bool:
+    log.info("consensus phase=mixed_labels")
+    mode, since, after_id, hold_mark, finished_mark = _phase_cursor(session, MIXED_WATERMARK)
+    progress: dict = {}
+    mixed_papers = mixed_label_unconfirmed_paper_ids(
+        session,
+        since=since if mode == "inc" else None,
+        after_id=after_id,
+        deadline=deadline,
+        progress=progress,
+    )
+    mixed_items = 0
+    now = finished_mark
+    stopped = False
+    for offset in range(0, len(mixed_papers), _PAPER_CHUNK):
+        if _budget_hit(deadline):
+            stopped = True
+            break
+        chunk = mixed_papers[offset : offset + _PAPER_CHUNK]
+        mixed_items += recompute_papers(session, storage, settings, chunk, now)
+        session.commit()
+        session.expire_all()
+    finished = bool(progress.get("finished")) and not stopped
+    if finished:
+        _save_job(session, MIXED_WATERMARK, finished_mark, None)
+    else:
+        stopped = True
+        cursor = _format_phase_cursor(mode, progress.get("last_id") or after_id, since)
+        _save_job(session, MIXED_WATERMARK, hold_mark, cursor)
+    session.commit()
+    log.info(
+        "consensus phase=mixed_labels done papers=%s items=%s finished=%s elapsed=%.2f",
+        len(mixed_papers),
+        mixed_items,
+        finished,
+        time.perf_counter() - clock,
+    )
+    return stopped
+
+
+def _run_demote(session, storage, settings, deadline: float, clock: float) -> bool:
+    from publicpapers.service import as_utc, utcnow
+
+    finished_mark = utcnow()
+    row = session.get(JobWatermark, DEMOTE_WATERMARK)
+    sweep = session.get(JobWatermark, DEMOTE_SWEEP_WATERMARK)
+    clean = 0
+    flag = 0
+    stopped = False
+
+    if row is not None and not (sweep is not None and sweep.cursor):
+        progress: dict = {}
+        demoted = demote_confirmed_below_threshold(
+            session,
+            storage,
+            settings,
+            deadline=deadline,
+            progress=progress,
+            since=as_utc(row.completed_at),
+        )
+        clean += demoted["clean"]
+        flag += demoted["flag"]
+        if progress.get("finished"):
+            _save_job(session, DEMOTE_WATERMARK, finished_mark, None)
+        else:
+            stopped = True
+            _save_job(session, DEMOTE_WATERMARK, as_utc(row.completed_at), None)
+        session.commit()
+
+    sweep_due = (
+        sweep is None
+        or bool(sweep.cursor)
+        or (finished_mark - as_utc(sweep.completed_at)).total_seconds() >= _DEMOTE_SWEEP_SECONDS
+    )
+    sweep_finished = True
+    if sweep_due and not stopped and not _budget_hit(deadline):
+        after_id = ""
+        hold_mark = _EPOCH
+        if sweep is not None:
+            after_id = sweep.cursor or ""
+            hold_mark = as_utc(sweep.completed_at)
+        progress = {}
+        demoted = demote_confirmed_below_threshold(
+            session,
+            storage,
+            settings,
+            after_id=after_id or None,
+            deadline=deadline,
+            progress=progress,
+        )
+        clean += demoted["clean"]
+        flag += demoted["flag"]
+        sweep_finished = bool(progress.get("finished"))
+        if sweep_finished:
+            _save_job(session, DEMOTE_SWEEP_WATERMARK, finished_mark, None)
+            if row is None:
+                _save_job(session, DEMOTE_WATERMARK, finished_mark, None)
+        else:
+            stopped = True
+            _save_job(
+                session,
+                DEMOTE_SWEEP_WATERMARK,
+                hold_mark,
+                progress.get("last_id") or after_id or None,
+            )
+        session.commit()
+    elif sweep_due and (_budget_hit(deadline) or stopped):
+        stopped = True
+        sweep_finished = False
+
+    log.info("consensus demoted clean=%s flag=%s", clean, flag)
+    log.info(
+        "consensus phase=demote done finished=%s elapsed=%.2f",
+        (not stopped) and sweep_finished,
+        time.perf_counter() - clock,
+    )
+    # Keep the historical phase name in the log so operators can compare runs.
+    log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
+    return stopped
+
+
+def _run_housekeeping(session, storage, settings, clock: float, deadline: float) -> bool:
+    from publicpapers.checks.code_links import recheck_code_links
+    from publicpapers.discovery import backfill_paper_abstracts, refill_question_pool, repair_garbled_units
+
+    if _budget_hit(deadline):
+        return True
+    log.info("consensus phase=recheck_code_links")
+    recheck_code_links(session)
+    log.info(
+        "consensus phase=recheck_code_links done elapsed=%.2f",
+        time.perf_counter() - clock,
+    )
+    if _budget_hit(deadline):
+        log.info("consensus housekeeping paused after recheck_code_links")
+        return True
+    log.info("consensus phase=abstracts")
+    try:
+        copied = backfill_paper_abstracts(session)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        log.warning("question_pool abstract backfill skipped: %s", type(exc).__name__)
+        copied = 0
+    log.info("question_pool abstracts_copied=%s", copied)
+    log.info(
+        "consensus phase=abstracts done copied=%s elapsed=%.2f",
+        copied,
+        time.perf_counter() - clock,
+    )
+    if _budget_hit(deadline):
+        log.info("consensus housekeeping paused after abstracts")
+        return True
+    log.info("consensus phase=garbled_units")
+    try:
+        repaired, garbled = repair_garbled_units(session)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        log.warning("garbled unit repair skipped: %s", type(exc).__name__)
+        repaired, garbled = 0, 0
+    log.info("repaired_garbled_units repaired=%s retired=%s", repaired, garbled)
+    log.info(
+        "consensus phase=garbled_units done repaired=%s retired=%s elapsed=%.2f",
+        repaired,
+        garbled,
+        time.perf_counter() - clock,
+    )
+    if _budget_hit(deadline):
+        log.info("consensus housekeeping paused after garbled_units")
+        return True
+    log.info("consensus phase=question_pool")
+    try:
+        with session.begin_nested():
+            added = refill_question_pool(
+                session,
+                storage=storage,
+                settings=settings,
+                promote_per_field=settings.question_promote_per_field,
+            )
+    except Exception as exc:
+        log.warning("question_pool skipped: %s", type(exc).__name__)
+        added = 0
+    log.info("question_pool added=%s", added)
+    log.info(
+        "consensus phase=question_pool done added=%s elapsed=%.2f",
+        added,
+        time.perf_counter() - clock,
+    )
+    session.commit()
+    return _budget_hit(deadline)
 
 
 def _watermark(session: Session):
@@ -365,15 +606,107 @@ def _watermark(session: Session):
     row = session.get(JobWatermark, WATERMARK)
     if row is None:
         return None
+    if row.cursor:
+        return None
     return as_utc(row.completed_at)
 
 
 def _save_watermark(session: Session, mark) -> None:
-    row = session.get(JobWatermark, WATERMARK)
+    _save_job(session, WATERMARK, mark, None)
+
+
+def _save_job(session: Session, name: str, mark, cursor: str | None) -> None:
+    row = session.get(JobWatermark, name)
     if row is None:
-        session.add(JobWatermark(name=WATERMARK, completed_at=mark))
+        session.add(JobWatermark(name=name, completed_at=mark, cursor=cursor))
     else:
         row.completed_at = mark
+        row.cursor = cursor
+
+
+def _hold_mark(session: Session, name: str):
+    row = session.get(JobWatermark, name)
+    if row is None:
+        return _EPOCH
+    from publicpapers.service import as_utc
+
+    return as_utc(row.completed_at)
+
+
+def _recompute_resume(session: Session) -> dict | None:
+    row = session.get(JobWatermark, WATERMARK)
+    if row is None or not row.cursor:
+        return None
+    try:
+        payload = json.loads(row.cursor)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or "mark" not in payload:
+        return None
+    return payload
+
+
+def _dump_resume(*, since, mark, after: str, full: bool) -> str:
+    return json.dumps(
+        {
+            "since": None if since is None else since.isoformat(),
+            "mark": mark.isoformat(),
+            "after": after,
+            "full": full,
+        },
+        separators=(",", ":"),
+    )
+
+
+def _parse_stamp(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def as_utc_or_epoch(value):
+    from publicpapers.service import as_utc
+
+    if value is None:
+        return _EPOCH
+    return as_utc(value)
+
+
+def _phase_cursor(session: Session, name: str):
+    from publicpapers.service import as_utc, utcnow
+
+    row = session.get(JobWatermark, name)
+    finished_mark = utcnow()
+    if row is None:
+        return "full", None, "", _EPOCH, finished_mark
+    hold_mark = as_utc(row.completed_at)
+    mode, after_id, since = _parse_phase_cursor(row.cursor)
+    if mode is None:
+        return "inc", as_utc(row.completed_at), "", hold_mark, finished_mark
+    return mode, since, after_id, hold_mark, finished_mark
+
+
+def _parse_phase_cursor(raw: str | None) -> tuple[str | None, str, object]:
+    if not raw:
+        return None, "", None
+    parts = raw.split("|", 2)
+    mode = parts[0] or "full"
+    if mode == "inc":
+        since = _parse_stamp(parts[1]) if len(parts) > 1 and parts[1] else None
+        after_id = parts[2] if len(parts) > 2 else ""
+        return "inc", after_id, since
+    after_id = parts[1] if len(parts) > 1 else raw
+    return "full", after_id, None
+
+
+def _format_phase_cursor(mode: str, after_id: str, since) -> str | None:
+    if not after_id:
+        return f"{mode}|"
+    if mode == "inc":
+        stamp = since.isoformat() if since is not None else ""
+        return f"inc|{stamp}|{after_id}"
+    return f"full|{after_id}"
 
 
 if __name__ == "__main__":

@@ -244,11 +244,42 @@ def _insert_credit(session: Session, **kwargs) -> bool:
 
 def credit_confirmed_item(session: Session, item: Item) -> int:
     """Write confirmed-check credits for one item. Safe to call more than once."""
-    if item is None or item.confirmed_at is None or item.is_hidden_test or not item.confirmed_label:
+    return credit_confirmed_items(session, [item] if item is not None else [])
+
+
+def credit_confirmed_items(session: Session, items: list[Item]) -> int:
+    """Write confirmed-check credits for many items with one existence lookup.
+
+    Recompute used to call ``_already`` once per confirming account on every
+    confirmed item. A full demotion pass then issued tens of thousands of
+    point queries. Existing credits are loaded for the batch, and only
+    missing rows are inserted.
+    """
+    pending: list[tuple[str, Item]] = []
+    item_ids: list[str] = []
+    for item in items:
+        if item is None or item.confirmed_at is None or item.is_hidden_test or not item.confirmed_label:
+            continue
+        item_ids.append(item.id)
+        for contributor_id in item.confirmed_contributor_ids or []:
+            if isinstance(contributor_id, str):
+                pending.append((contributor_id, item))
+    if not pending:
         return 0
+    existing = {
+        (row.contributor_id, row.target_id)
+        for row in session.scalars(
+            select(Contribution).where(
+                Contribution.role == "confirmed_check",
+                Contribution.target_type == "check",
+                Contribution.target_id.in_(item_ids),
+                Contribution.corrects_id.is_(None),
+            )
+        )
+    }
     added = 0
-    for contributor_id in item.confirmed_contributor_ids or []:
-        if not isinstance(contributor_id, str):
+    for contributor_id, item in pending:
+        if (contributor_id, item.id) in existing:
             continue
         if _insert_credit(
             session,
@@ -259,6 +290,7 @@ def credit_confirmed_item(session: Session, item: Item) -> int:
             summary=f"Confirmed check {item.kind}",
         ):
             added += 1
+            existing.add((contributor_id, item.id))
     return added
 
 

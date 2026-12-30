@@ -717,23 +717,31 @@ def _question_lock_ready(session: Session) -> bool:
         raise
 
 
-def retire_reference_question_items(session: Session) -> int:
+def retire_reference_question_items(
+    session: Session,
+    *,
+    limit: int | None = None,
+    after_id: str | None = None,
+) -> int:
     """Retire open question units whose passage is a reference entry. A second run changes nothing.
 
-    On Postgres a second concurrent boot does not wait and does not write.
+    On Postgres a second concurrent caller does not wait and does not write.
     A lock timeout skips the rest of the step. Writes commit every 50 rows,
     so one blocked item does not hold the rows already finished.
+    ``limit`` and ``after_id`` bound a maintenance batch.
     """
     from publicpapers.db import is_lock_timeout
 
     if not _question_lock_ready(session):
         return 0
     try:
-        rows = list(
-            session.scalars(
-                select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))
-            )
-        )
+        query = select(Item).where(Item.kind == "question_extraction", Item.retired_at.is_(None))
+        if after_id:
+            query = query.where(Item.id > after_id)
+        query = query.order_by(Item.id)
+        if limit is not None:
+            query = query.limit(limit)
+        rows = list(session.scalars(query))
     except Exception as exc:
         from publicpapers.db import is_lock_timeout as _timeout
 

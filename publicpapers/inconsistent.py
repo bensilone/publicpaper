@@ -15,7 +15,12 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.fields import FIELD_LABELS
-from publicpapers.finding_cards import decorate_card, finding_permalink, has_concrete_values
+from publicpapers.finding_cards import (
+    decorate_card,
+    finding_permalink,
+    has_concrete_values,
+    has_structured_display_values,
+)
 from publicpapers.impact import discrepancy_size, impact_score
 from publicpapers.labels import FLAG_LABELS, finding_tier, label_text
 from publicpapers.models import CorpusPaper, Item, Paper
@@ -397,14 +402,19 @@ def findings_href(
 
 def _item_has_concrete_values(item: Item) -> bool:
     evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
-    return has_concrete_values(evidence, item.confirmed_label, item.confirmed_quote)
+    return has_concrete_values(evidence, item.confirmed_label)
+
+
+def _item_has_structured_display(item: Item) -> bool:
+    evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
+    return has_structured_display_values(evidence, item.confirmed_label)
 
 
 def _featured_candidates(session: Session, *, since: datetime | None = None, limit: int = 250) -> list[tuple[Item, Paper]]:
     clauses = list(_eligible_clauses())
     if since is not None:
         clauses.append(Item.confirmed_at >= since)
-    return list(
+    rows = list(
         session.execute(
             select(Item, Paper)
             .join(Paper, Paper.id == Item.paper_id)
@@ -413,6 +423,7 @@ def _featured_candidates(session: Session, *, since: datetime | None = None, lim
             .limit(limit)
         ).all()
     )
+    return [pair for pair in rows if _item_has_structured_display(pair[0])]
 
 
 def _unique_paper_rows(rows: list[tuple[Item, Paper]]) -> list[tuple[Item, Paper]]:

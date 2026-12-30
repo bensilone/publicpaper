@@ -446,15 +446,15 @@ def test_homepage_snapshot_includes_featured_findings(client):
         session.close()
 
 
-def test_grim_cards_show_reported_mean_and_n_from_evidence_or_quote():
+def test_grim_cards_show_reported_mean_and_n_from_structured_evidence():
     from publicpapers.finding_cards import decorate_card, fill_reported_values
 
     line = before_after_line({"check": "grim", "mean": "4.51", "n": 10}, "statistically_impossible")
     assert "mean = 4.51" in line
     assert "n = 10" in line
     filled = fill_reported_values({"check": "grim"}, "Mean score was 4.51 with n = 10.")
-    assert filled["mean"] == "4.51"
-    assert filled["n"] == 10
+    assert filled.get("mean") is None
+    assert filled.get("n") is None
     card = decorate_card(
         {
             "item_id": "grim-quote",
@@ -462,12 +462,104 @@ def test_grim_cards_show_reported_mean_and_n_from_evidence_or_quote():
             "label": "statistically_impossible",
             "check": "grim",
             "quote": "Mean score was 4.51 with n = 10.",
-            "evidence": {"check": "grim", "consistent": False},
+            "evidence": {"check": "grim", "consistent": False, "mean": "4.51", "n": 10},
         }
     )
     assert "4.51" in card["before_after"]
     assert "n = 10" in card["before_after"]
     assert "Reported mean →" not in card["before_after"]
+
+
+def test_featured_selection_skips_grim_without_structured_mean(client):
+    from publicpapers.inconsistent import featured_findings
+    from tests.test_findings import _paper
+    from tests.test_findings_views import _confirm_item
+
+    quote = (
+        "Table A3 Descriptive Summary According to M694V Homozygous Status. "
+        "M694V Homozygous (−), n = 33 GAD-7 score 10.02 Annual attack number 4.41"
+    )
+    session = client.app.state.Session()
+    try:
+        paper = _paper(
+            session,
+            doi="10.9/anxiety-feature",
+            title="Anxiety symptoms in a fever cohort",
+            confirmed=True,
+        )
+        paper.cited_by_count = 9
+        item = _confirm_item(
+            session,
+            paper,
+            text=quote,
+            label="statistically_impossible",
+            quote=quote,
+            evidence={"check": "grim", "consistent": False},
+            when=utcnow(),
+        )
+        item.impact_score = 0.99
+        session.commit()
+        featured = featured_findings(session)
+        cards = []
+        if featured["finding_of_the_week"]:
+            cards.append(featured["finding_of_the_week"])
+        cards.extend(featured["featured_findings"])
+        assert all(card["item_id"] != item.id for card in cards)
+        page = client.get(f"/findings/{item.id}")
+        assert page.status_code == 200
+        assert "Reported mean = 694" not in page.text
+        assert "Reported mean → this mean cannot occur" in page.text
+        image = client.get(f"/findings/{item.id}/share.png")
+        assert image.status_code == 200
+    finally:
+        session.close()
+
+
+def test_grim_cards_do_not_parse_m694v_label_as_a_mean():
+    from publicpapers.finding_cards import decorate_card, has_structured_display_values
+    from publicpapers.share_image import render_share_png
+
+    quote = (
+        "Table A3 Descriptive Summary According to M694V Homozygous Status. "
+        "Variable | M694V Homozygous (−), n = 33 | M694V Homozygous (+), n = 5 "
+        "GAD-7 score | 10.02 ± 6.11 | 13.60 ± 6.87 "
+        "Annual attack number | 4.41 ± 5.33 | 8.60 ± 7.43"
+    )
+    guessed = decorate_card(
+        {
+            "item_id": "m694v-guess",
+            "title": "Attack-related anticipatory anxiety",
+            "label": "statistically_impossible",
+            "check": "grim",
+            "quote": quote,
+            "evidence": {"check": "grim", "consistent": False},
+        }
+    )
+    assert "694" not in guessed["before_after"]
+    assert "n = 33" not in guessed["before_after"]
+    assert guessed["before_after"] == (
+        "Reported mean → this mean cannot occur for integer scores of this sample size"
+    )
+    assert has_structured_display_values(guessed["evidence"], "statistically_impossible") is False
+
+    structured = decorate_card(
+        {
+            "item_id": "m694v-structured",
+            "title": "Attack-related anticipatory anxiety",
+            "label": "statistically_impossible",
+            "check": "grim",
+            "quote": quote,
+            "evidence": {"check": "grim", "consistent": False, "mean": "10.02", "n": 33},
+        }
+    )
+    assert "mean = 10.02" in structured["before_after"]
+    assert "n = 33" in structured["before_after"]
+    assert "694" not in structured["before_after"]
+    assert has_structured_display_values(structured["evidence"], "statistically_impossible") is True
+    png = render_share_png(structured)
+    assert png.startswith(b"\x89PNG")
+    blank = render_share_png(guessed)
+    assert blank.startswith(b"\x89PNG")
 
 
 def test_findings_request_does_not_score_missing_impact_rows(client):
@@ -511,8 +603,8 @@ def test_share_image_uses_a_real_font_and_a_versioned_cache_key():
 
     from publicpapers.share_image import CACHE_PREFIX, _font, cache_key, render_share_png
 
-    assert CACHE_PREFIX == "share/v3"
-    assert cache_key("item-1") == "share/v3/item-1.png"
+    assert CACHE_PREFIX == "share/v4"
+    assert cache_key("item-1") == "share/v4/item-1.png"
     font = _font(30, bold=True)
     assert getattr(font, "path", None)
     png = render_share_png(

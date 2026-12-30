@@ -141,6 +141,10 @@ class Settings(BaseSettings):
     citation_assignment_rate: float = 0.20
     # Confirmed inconsistent seeds expanded during one consensus run.
     citation_expand_per_consensus: int = 2
+    # Wall-clock cap for the maintenance pass at the end of consensus.
+    # PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS overrides this. The hourly
+    # job timeout is 600 s, so the default stays well inside that limit.
+    maintenance_budget_seconds: int = 90
     # Layer 2 full-paper review. Separate from Layer 1 confirmation weights.
     # Account-age weight uses the same five-tier schedule as Layer 1.
     review_min_age_weight: float = 0.4

@@ -69,40 +69,18 @@ def make_session_factory(engine) -> sessionmaker[Session]:
 
 
 def init_db(engine, *, corpus_indexes: bool = True) -> None:
+    """Create missing tables and apply cheap schema upgrades.
+
+    Credit backfill, open-question cleanup, and code-link cleanup are data
+    repair. They run from ``python -m publicpapers maintenance run``, not here.
+    """
+    started = time.perf_counter()
     Base.metadata.create_all(engine)
     upgrade_schema(engine, corpus_indexes=corpus_indexes)
     from publicpapers.corpus.fieldcounts import register_corpus_field_counts
 
     register_corpus_field_counts()
-    session = make_session_factory(engine)()
-    try:
-        from publicpapers.ledger import backfill_confirmed_checks
-
-        written = _run_startup_step(session, "confirmed_check backfill", lambda: backfill_confirmed_checks(session), 0)
-        session.commit()
-        from publicpapers.discovery import retire_reference_question_items
-
-        retired = _run_startup_step(
-            session,
-            "retire_reference_question_items",
-            lambda: retire_reference_question_items(session),
-            0,
-        )
-        from publicpapers.checks.code_links import retire_unusable_code_units
-
-        bad_claims, data_only = _run_startup_step(
-            session,
-            "retire_unusable_code_units",
-            lambda: retire_unusable_code_units(session),
-            (0, 0),
-        )
-        session.commit()
-        logger.info("confirmed_check backfill rows=%s", written)
-        logger.info("retired_reference_question_items count=%s", retired)
-        logger.info("retired_bad_code_units count=%s", bad_claims)
-        logger.info("retired_data_only_code_units count=%s", data_only)
-    finally:
-        session.close()
+    logger.info("init_db elapsed=%.2f", time.perf_counter() - started)
 
 
 def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
@@ -622,6 +600,10 @@ def _backfill_sample_keys(engine) -> None:
     present = {info["name"] for info in inspect(engine).get_columns("items")}
     if "sample_key" not in present:
         return
+    with engine.connect() as conn:
+        missing = conn.execute(text("SELECT 1 FROM items WHERE sample_key IS NULL LIMIT 1")).first()
+    if missing is None:
+        return
     if engine.dialect.name == "postgresql":
         statement = (
             "UPDATE items SET sample_key = floor(random() * 2147483646)::int + 1 "
@@ -694,6 +676,10 @@ def _backfill_submission_touches(engine) -> None:
     present = {info["name"] for info in inspect(engine).get_columns("submissions")}
     if "touched_at" not in present:
         return
+    with engine.connect() as conn:
+        missing = conn.execute(text("SELECT 1 FROM submissions WHERE touched_at IS NULL LIMIT 1")).first()
+    if missing is None:
+        return
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -764,13 +750,17 @@ def _build_open_question_index(engine) -> bool:
 def ensure_open_question_index(engine) -> None:
     """One open question unit per paper. A failed build is logged and boot continues.
 
-    Dedupe and the unique index share one transaction and, on Postgres, one
-    advisory lock. If a duplicate lands before the index, dedupe runs again
-    and the index is tried once more. A second failure does not stop startup.
+    A normal boot finds the index and returns. Dedupe and the unique index
+    share one transaction and, on Postgres, one advisory lock. If a duplicate
+    lands before the index, dedupe runs again and the index is tried once more.
+    A second failure does not stop startup.
     """
     try:
         if "items" not in set(inspect(engine).get_table_names()):
             return
+        with engine.connect() as conn:
+            if _index_exists(conn, "uq_open_question_extraction", engine.dialect.name):
+                return
         if _build_open_question_index(engine):
             return
         _build_open_question_index(engine)

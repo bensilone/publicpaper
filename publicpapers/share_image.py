@@ -1,6 +1,6 @@
 """1200x630 share cards for confirmed inconsistent findings.
 
-The PNG is generated on first request and stored under ``share/v3/{item_id}.png``.
+The PNG is generated on first request and stored under ``share/v4/{item_id}.png``.
 Only public, confirmed, inconsistent findings are rendered. Text is drawn
 with a local font; nothing is fetched from another origin.
 """
@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 1200
 HEIGHT = 630
-CACHE_PREFIX = "share/v3"
+CACHE_PREFIX = "share/v4"
 
 _BG = (18, 22, 28)
 _INK = (244, 246, 248)

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper
 
 GENESIS = "0" * 64
-# Session-scoped until the boot transaction commits. A second boot skips.
+# Transaction-scoped. A second concurrent repair skips.
 BACKFILL_LOCK = 7432100143
 # Transaction-scoped. Serializes Contribution.seq allocation on Postgres.
 SEQ_LOCK = 7432100144
@@ -242,24 +242,73 @@ def _insert_credit(session: Session, **kwargs) -> bool:
     return True
 
 
-def backfill_confirmed_checks(session: Session) -> int:
+def credit_confirmed_item(session: Session, item: Item) -> int:
+    """Write confirmed-check credits for one item. Safe to call more than once."""
+    if item is None or item.confirmed_at is None or item.is_hidden_test or not item.confirmed_label:
+        return 0
+    added = 0
+    for contributor_id in item.confirmed_contributor_ids or []:
+        if not isinstance(contributor_id, str):
+            continue
+        if _insert_credit(
+            session,
+            contributor_id=contributor_id,
+            role="confirmed_check",
+            target_type="check",
+            target_id=item.id,
+            summary=f"Confirmed check {item.kind}",
+        ):
+            added += 1
+    return added
+
+
+def backfill_confirmed_checks(
+    session: Session,
+    *,
+    since=None,
+    limit: int | None = None,
+    after_id: str | None = None,
+) -> int:
     """Credit contributors on checks that already reached consensus. A second run adds nothing.
 
-    On Postgres a second concurrent boot does not wait and does not write.
+    On Postgres a second concurrent caller does not wait and does not write.
+    ``since``, ``limit``, and ``after_id`` bound a maintenance batch.
     """
     if not _backfill_lock(session):
         return 0
-    items = session.scalars(
-        select(Item).where(
-            Item.confirmed_at.is_not(None),
-            Item.is_hidden_test.is_(False),
-            Item.confirmed_label.is_not(None),
-        )
+    query = select(Item).where(
+        Item.confirmed_at.is_not(None),
+        Item.is_hidden_test.is_(False),
+        Item.confirmed_label.is_not(None),
     )
+    if since is not None:
+        query = query.where(Item.confirmed_at >= since)
+    if after_id:
+        query = query.where(Item.id > after_id)
+    query = query.order_by(Item.id)
+    if limit is not None:
+        query = query.limit(limit)
+    items = list(session.scalars(query))
+    if not items:
+        return 0
+    item_ids = [item.id for item in items]
+    existing = {
+        (row.contributor_id, row.target_id)
+        for row in session.scalars(
+            select(Contribution).where(
+                Contribution.role == "confirmed_check",
+                Contribution.target_type == "check",
+                Contribution.target_id.in_(item_ids),
+                Contribution.corrects_id.is_(None),
+            )
+        )
+    }
     added = 0
     for item in items:
         for contributor_id in item.confirmed_contributor_ids or []:
             if not isinstance(contributor_id, str):
+                continue
+            if (contributor_id, item.id) in existing:
                 continue
             if _insert_credit(
                 session,
@@ -270,6 +319,7 @@ def backfill_confirmed_checks(session: Session) -> int:
                 summary=f"Confirmed check {item.kind}",
             ):
                 added += 1
+                existing.add((contributor_id, item.id))
     return added
 
 

@@ -12,11 +12,12 @@ bucket. Dev auth is set to off. The public origin is `https://publicpaper.org`.
 
 ## Existing databases
 
-Booting this revision runs an idempotent upgrade. Take a database backup
-before the first boot of a revision that adds columns or indexes. No manual
-SQL is required when the new Cloud Run revision starts. This revision also
-creates `corpus_papers` and `corpus_checkpoints` if they are missing, and
-adds `ix_corpus_sample_field`, `ix_corpus_sample_any`, and
+Booting this revision runs an idempotent schema upgrade and then listens.
+Take a database backup before the first boot of a revision that adds
+columns or indexes. No manual SQL is required when the new Cloud Run
+revision starts. Schema steps skip work that is already applied. This
+revision also creates `corpus_papers` and `corpus_checkpoints` if they are
+missing, and adds `ix_corpus_sample_field`, `ix_corpus_sample_any`, and
 `ix_corpus_source_status`. The upgrade
 rewrites Postgres `json` columns to `jsonb`, and adds any of these columns
 that are missing: `leases.released_at`, `leases.release_reason`,
@@ -25,10 +26,14 @@ that are missing: `leases.released_at`, `leases.release_reason`,
 `CREATE INDEX IF NOT EXISTS` for `ix_items_kind_paper`,
 `ix_items_retired_kind`, `ix_items_confirmed_at`,
 `ix_submissions_item_id_touch`, `ix_leases_item_open`, and
-`ix_submissions_voided`. Boot does not retire title-less references and
-does not re-ground stored submissions. Those scans run with
-`python -m publicpapers submissions recheck`. Voided rows are kept and no
-longer count toward consensus. There is no
+`ix_submissions_voided`. Boot does not retire title-less references,
+does not re-ground stored submissions, and does not run credit backfill,
+open-question cleanup, or code-link cleanup. Those scans run with
+`python -m publicpapers submissions recheck` and
+`python -m publicpapers maintenance run`. The existing
+`publicpapers-consensus` job already calls maintenance at the end of
+`consensus`, so its Cloud Run args stay `-m,publicpapers,consensus`.
+Voided rows are kept and no longer count toward consensus. There is no
 new required environment variable and no paper reload. Do not drop the
 database. SQLite development databases created by this revision already
 have the columns and indexes.
@@ -379,6 +384,27 @@ same database. The web service does not run this pass on startup:
 ```bash
 python -m publicpapers submissions recheck
 ```
+
+Credit repair, open-question cleanup, and code-unit cleanup also stay off
+the web boot path. Run them from a job or a one-off container:
+
+```bash
+python -m publicpapers maintenance run
+```
+
+The command takes a Postgres advisory lock, walks bounded batches with
+statement timeouts, and stores watermarks in `job_watermarks`
+(`maint_credits`, `maint_questions`, `maint_code`). The hourly consensus
+job already runs this pass, capped at 90 seconds
+(`PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS`). If consensus itself has
+already used more than 420 seconds, maintenance is skipped so the 600
+second job timeout is not at risk. Each batch commits its watermark, so
+the next hourly run resumes. A maintenance error is logged and consensus
+still exits with its own status. Leave the consensus job args as
+`-m,publicpapers,consensus`. Changing those args or the job timeout is
+not required. To run maintenance on its own schedule, create a separate
+Cloud Run job with args `-m,publicpapers,maintenance,run`.
+Do not add that work back to the web service command.
 
 The same command retires title-less references that have never been
 submitted, repairs stored item encoding, and restores automatic voids

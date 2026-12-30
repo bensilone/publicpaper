@@ -3265,8 +3265,54 @@ def _zeroed_for_paper(
     return sticky
 
 
-def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> bool:
+def _bound_omitted(value: object) -> bool:
+    return value is None or value == ""
+
+
+def _fill_omitted_grimmer_bounds(extraction: dict, answer_key: dict) -> dict:
+    """Copy omitted GRIMMER scale bounds from the planted key.
+
+    Bounds that the submission actually sent stay as submitted, so a wrong
+    low or high still fails the fingerprint match.
+    """
+    try:
+        submitted_kind = infer_check(extraction)
+        key_kind = infer_check(answer_key)
+    except ExtractionError:
+        return extraction
+    if submitted_kind != "grimmer" or key_kind != "grimmer":
+        return extraction
+    filled = dict(extraction)
+    if _bound_omitted(filled.get("low")) and answer_key.get("low") is not None:
+        filled["low"] = answer_key["low"]
+    if _bound_omitted(filled.get("high")) and answer_key.get("high") is not None:
+        filled["high"] = answer_key["high"]
+    return filled
+
+
+def extraction_for_hidden_compare(extraction: dict, item: Item) -> dict:
+    """Hidden-test compare form. Ordinary consensus fingerprints stay unchanged."""
+    key = item.answer_key if isinstance(item.answer_key, dict) else None
+    if key is None or not isinstance(extraction, dict):
+        return extraction
+    packed = _packed_rows(extraction)
+    if packed is None:
+        return _fill_omitted_grimmer_bounds(extraction, key)
+    key_rows = _packed_rows(key) or [key]
+    filled_rows = []
+    for index, row in enumerate(packed):
+        key_row = key_rows[index] if index < len(key_rows) and isinstance(key_rows[index], dict) else key
+        filled_rows.append(_fill_omitted_grimmer_bounds(row, key_row))
+    filled = dict(extraction)
+    filled["rows"] = filled_rows
+    return filled
+
+
+def hidden_extraction_matches(item: Item, extraction: dict) -> bool:
+    """True when a hidden-test extraction matches the planted answer key."""
     if not item.answer_key:
+        return False
+    if not isinstance(extraction, dict):
         return False
     if item.kind == "reference":
         try:
@@ -3275,7 +3321,98 @@ def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> boo
             )
         except (ExtractionError, TypeError, ValueError):
             return False
-    return fingerprint(extraction, item.kind) == fingerprint(item.answer_key, item.kind)
+    try:
+        submitted = extraction_for_hidden_compare(extraction, item)
+        return fingerprint(submitted, item.kind) == fingerprint(item.answer_key, item.kind)
+    except (ExtractionError, TypeError, ValueError):
+        return False
+
+
+def _score_hidden(contributor: Contributor, item: Item, extraction: dict) -> bool:
+    return hidden_extraction_matches(item, extraction)
+
+
+def _contributor_admin_name(contributor: Contributor) -> str:
+    return contributor.github_login or contributor.x_username or contributor.id
+
+
+def _touch_ordinary_submissions(session: Session, contributor_id: str, now: datetime) -> int:
+    """Mark this account's ordinary submissions so the hourly consensus job sees them."""
+    rows = list(
+        session.scalars(
+            select(Submission)
+            .join(Item, Item.id == Submission.item_id)
+            .where(
+                Submission.contributor_id == contributor_id,
+                Item.is_hidden_test.is_(False),
+                Submission.voided_at.is_(None),
+            )
+        )
+    )
+    for submission in rows:
+        submission.touched_at = now
+    return len(rows)
+
+
+def rescore_hidden_tests(session: Session, *, dry_run: bool = False, now: datetime | None = None) -> list[dict]:
+    """Recompute test_correct/test_total from stored hidden-test submissions.
+
+    Uses the current hidden-test grader. A second run writes nothing. Confirmed
+    labels are left alone; ordinary submissions of a changed account are
+    touched so the consensus job recomputes those items.
+    """
+    now = now or utcnow()
+    summaries: list[dict] = []
+    contributors = list(
+        session.scalars(
+            select(Contributor)
+            .where(Contributor.merged_into_id.is_(None))
+            .order_by(Contributor.id)
+        )
+    )
+    for contributor in contributors:
+        pairs = list(
+            session.execute(
+                select(Submission, Item)
+                .join(Item, Item.id == Submission.item_id)
+                .where(
+                    Submission.contributor_id == contributor.id,
+                    Item.is_hidden_test.is_(True),
+                )
+                .order_by(Submission.created_at, Submission.id)
+            )
+        )
+        before_correct = int(contributor.test_correct or 0)
+        before_total = int(contributor.test_total or 0)
+        if not pairs and before_correct == 0 and before_total == 0:
+            continue
+        correct = 0
+        for submission, item in pairs:
+            extraction = submission.extraction if isinstance(submission.extraction, dict) else {}
+            if hidden_extraction_matches(item, extraction):
+                correct += 1
+        total = len(pairs)
+        changed = (before_correct, before_total) != (correct, total)
+        queued = 0
+        if changed and not dry_run:
+            contributor.test_correct = correct
+            contributor.test_total = total
+            queued = _touch_ordinary_submissions(session, contributor.id, now)
+        summaries.append(
+            {
+                "id": contributor.id,
+                "login": _contributor_admin_name(contributor),
+                "before_correct": before_correct,
+                "before_total": before_total,
+                "after_correct": correct,
+                "after_total": total,
+                "changed": changed,
+                "queued": queued,
+            }
+        )
+    if not dry_run:
+        session.flush()
+    return summaries
 
 
 def _bundle_label(labels: list[str]) -> str:

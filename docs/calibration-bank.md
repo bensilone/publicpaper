@@ -51,6 +51,19 @@ bindings, or Cloud Run job config.
    python -m publicpapers calibration status
    ```
 
+   After a hidden-test grading fix, recompute stored scores with:
+
+   ```
+   python -m publicpapers calibration rescore --dry-run
+   python -m publicpapers calibration rescore
+   ```
+
+   The command prints each contributor's before and after
+   `test_correct` / `test_total`. It does not print item texts or answer
+   keys. A second run changes nothing. When a score changes, that
+   account's ordinary submissions are touched so the hourly consensus
+   job recomputes those items. The command does not set confirmed labels.
+
 4. Retire the burned public items after the private bank is live:
 
    ```

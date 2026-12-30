@@ -13,7 +13,7 @@ from publicpapers.calibration_generate import generate_bank, write_bank
 from publicpapers.config import get_settings
 from publicpapers.db import init_db, make_engine, make_session_factory
 from publicpapers.models import CalibrationBankItem, Item
-from publicpapers.service import ensure_hidden_tests, new_id, utcnow
+from publicpapers.service import ensure_hidden_tests, new_id, rescore_hidden_tests, utcnow
 from publicpapers.storage import build_storage
 from sqlalchemy import select
 
@@ -37,6 +37,16 @@ def main(argv: list[str] | None = None) -> int:
     burned = sub.add_parser("retire-burned", help="Retire the old public hidden items")
 
     status = sub.add_parser("status", help="Print bank counts without texts or keys")
+
+    rescore = sub.add_parser(
+        "rescore",
+        help="Recompute hidden-test scores from stored submissions",
+    )
+    rescore.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the before and after scores and write nothing",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
@@ -93,6 +103,26 @@ def main(argv: list[str] | None = None) -> int:
             live_hidden = sum(1 for item in hidden if item.retired_at is None)
             print(
                 f"bank_rows={len(rows)} bank_active={active} hidden_items={len(hidden)} hidden_live={live_hidden}",
+                flush=True,
+            )
+            return 0
+        if args.cmd == "rescore":
+            summaries = rescore_hidden_tests(session, dry_run=args.dry_run, now=now)
+            changed = 0
+            for row in summaries:
+                print(
+                    "contributor id={id} login={login} {before_correct}/{before_total} -> {after_correct}/{after_total}".format(
+                        **row
+                    ),
+                    flush=True,
+                )
+                if row["changed"]:
+                    changed += 1
+            if not args.dry_run:
+                session.commit()
+            mode = "dry-run" if args.dry_run else "wrote"
+            print(
+                f"rescore {mode} contributors={len(summaries)} changed={changed}",
                 flush=True,
             )
             return 0

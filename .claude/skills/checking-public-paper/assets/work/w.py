@@ -130,7 +130,7 @@ if a[0]=="lease":
     if s in (200,201) and d.get("lease_id") and (d.get("item") or {}).get("text"):
         t_=d["item"]["text"]; done,released=speed.known(D,t_)
         layout=(" , " in t_ and not t_.lstrip().startswith(",")) or re.match(r"\s*\d+\.\s*[.,]",t_)
-        if not done and not re.search(r"\(\s*[^()]{1,60},\s*[A-Z]\.\s*(?:19|20)\d\d",t_) and released and not layout:
+        if not done and not re.search(r"\(\s*[^()]{1,60},\s*[A-Z]\.\s*(?:19|20)\d\d",t_) and released and speed.times_released(D,t_)>=2:
             save(d["lease_id"]+".lease",d)
             s2,_=retry("POST",f"/api/assignments/{d['lease_id']}/release",{"reason":"cannot_process"},a[1])
             if s2 in (200,201,204):
@@ -169,7 +169,7 @@ elif a[0]=="submit":
         if odd or mid:
             print("NOT SENT: write each person as \"Surname, Given\" (with the comma) and split names correctly (problem: %s). If a name is printed AFTER 'et al.' (final author), list it before 'et al.' and never send \"...\". Then resubmit with \"names_verified\": true."%(odd[:3])); add("guard.jsonl",{"ts":now(),"slot":slot,"lease_id":b["lease_id"],"why":"names"}); sys.exit()
     for x in (b.get("extractions") or [b.get("extraction") or {}]):
-        if x.get("check")=="regression_row" and x.get("p") and not x.get("df") and not re.search(r"(?i)wald|z[- ](test|value|statistic|score|ratio)|Pr\s*\(\s*>\s*\|\s*z\s*\||large-sample|asymptotic",b.get("quote","")):
+        if x.get("check")=="regression_row" and x.get("p") and not x.get("df") and not re.search(r"(?i)wald|z[- ](test|value|statistic|score|ratio)|\bPr?\s*\(?\s*>\s*\|?\s*z\b|large-sample|asymptotic",b.get("quote","")):
             print("NOT SENT: regression_row with p and no df, but the quote does not say Wald/z/large-sample. Remove p, then resubmit."); add("guard.jsonl",{"ts":now(),"slot":slot,"lease_id":b.get("lease_id"),"why":"z_default"}); sys.exit()
     xs=b.get("extractions") or [b.get("extraction") or {}]
     if any(x.get("check") in ("effect_ci","ratio_ci") for x in xs):

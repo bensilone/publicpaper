@@ -5,8 +5,8 @@
   "maintainers": [],
   "intended_users": "repo owner running parallel Claude Code agents",
   "technical_level": "technical",
-  "version": "0.2.0",
-  "released_at": "2026-12-29",
+  "version": "0.3.0",
+  "released_at": "2026-12-30",
   "lifecycle": "experimental",
   "risk_level": "L4",
   "domains": [

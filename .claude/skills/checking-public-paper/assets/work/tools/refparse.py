@@ -15,7 +15,7 @@ ENTRY={
 }
 SEP=re.compile(r"\s*(?:[,;]\s*(?:&\s*|and\s+)?|&\s*|and\s+)?")
 ETAL=re.compile(r"(et\.? al\.?)")
-DOI=re.compile(r"\b10\.\d{4,9}/[^\s\"<>]+")
+DOI=re.compile(r"\b10\.\d{4,9}/[^\s\"<>]+(?:<[\d:][^\s\"<>]*>[^\s\"<>]+)?")      # with the <0225:AFSEOA> part of old Wiley, AMS and AFS DOIs
 YEAR=r"(?<![\d/.\-–:])(?:19|20)\d\d"
 ABBR={"vs","v","e.g","i.e","al","st","dr","no","vol","fig","approx","spp","sp","var","subsp","cf","jr","sr","inc","ltd","co","mt","ft","u.s","u.k","ed","eds"}
 
@@ -47,6 +47,7 @@ def parse(text):
     authors=[f"{s}, {g.strip()}" for s,g in au]
     # a two-word surname with no particle is often a missed separator, a suffix or a full given name: leave it to the model
     if any(" " in x and not re.match(PART,x) for x,_ in au): return None,"two-word surname"
+    if any(re.fullmatch(r"(?i)i{2,3}|iv|jr|sr",x) for x,_ in au): return None,"suffix read as a surname"     # "Alpha D. F. Iii C. O. R."
     pos=SEP.match(t,end).end()
     m=ETAL.match(t,pos)
     if m:
@@ -85,6 +86,10 @@ def parse(text):
     if re.search(rf"\b10\.\d{{4}}|https?:|\bdoi\b|\bpp?\.\s*\d|\d+\s*[:;]\s*\d+\s*[-–]|\(\s*(?:19|20)\d\d\s*\)|\bet al\b|\bIn:|\bvol\.|\d{{4}};",title,re.I): return None,"title has citation parts"
     if re.search(rf"(?:^|[,;] )(?:{SUR}) (?:{BARE}|{DOT})(?:[,;]|$)",title) or re.match(rf"(?:{W}|{DOT})[,.]? (?:{BARE}|{DOT})",title): return None,"title has names"
     if re.search(rf"\b(?:J|Int|Proc|Rev|Ann|Am|Eur|Sci|Res|Med|Clin)\.?(?:\s+[{U}][{L}]*\.?){{0,4}}$",title): return None,"title ends like a journal"
+    # "... megacity (Delhi, India) Environ" + "Monit. Assess.": first word of an abbreviated journal left in the title
+    if re.search(rf"(?:[{L}]{{2,}}|\)|[A-Z]{{2,}}) [{U}][{L}]+$",title) and re.match(rf"[{U}][{L}]+\. ",after+" ") and sum(w[0].isupper() for w in words[1:-1] if len(w)>3)*2<=sum(len(w)>3 for w in words[1:-1]): return None,"title may end in a journal word"
+    if re.search(r"\b(?:OA|PLo?S(?: One| ONE)?|BMC|BMJ|JAMA)$",title): return None,"title may end in a journal word"
+    if re.search(r"\b(?:in|of|the|and|for|from|with|an?|to|on|by|rural|urban)$",title): return None,"title may be cut"
     if not after or re.match(rf"[{L}]",after): return None,"nothing like a journal follows"
     if re.search(r"(?<!vs)(?<!e\.g)(?<!spp)\. |\bJr\b|Study Group|Consortium|Collaborat|Committee|Initiative| , |^(?:19|20)\d\d\b",title) or title.count("(")!=title.count(")"): return None,"title may be cut or include names"
     if re.search(rf"(?:^|\s){W} (?:{BARE}) {W}",title[:80]): return None,"title starts with a name"
@@ -99,5 +104,7 @@ def parse(text):
         first=re.split(r"\b(?:PMID|PMC\d|PubMed)",tail)[0]
         ys=set(re.findall(rf"\(\s*({YEAR})[a-z]?\s*\)",first)) or set(re.findall(rf"({YEAR})(?![\d\-–])",first))
         if len(ys)!=1: return None,"year unclear"
+        # "2020 ; 287 ( 1936 ): 2020": the bracket after a volume can be an issue number
+        if re.search(rf"\d\s*\(\s*{next(iter(ys))}\s*\)",first) and set(re.findall(rf"({YEAR})(?=\s*;)",first))-ys: return None,"year unclear"
         year=ys.pop()
     return {"title":title,"authors":authors,"year":year,"doi":doi},None

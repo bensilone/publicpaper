@@ -11,14 +11,17 @@ In a script in work/<slot>/ (first line: import sys; sys.path.insert(0,"<workdir
                                     count and percent in separate columns: {(3,4):"120"}
   ci(t,"ratio_ci",[(est,lo,hi)],ratio="OR",skip=..) / ci(t,"effect_ci",[col],...)   3 columns, or 1 or 2 columns holding them
   arms(lid,[(["40","60"],"100"),..])   pvals(lid,[dict(test=,statistic=,df=,p=,tails=),..],label=)   rows(lid,check,[dict,..])
-  ref(lid,title,authors,year,doi)   heed its CHECK line: it lists names you may have missed      na(lid,reason,considered=[..])
+  ref(lid,title,authors,year,doi)   heed its CHECK line: it lists names you may have missed (no author printed at all: [], no_author=True, note=;
+                                    a printed DOI that is only the containing book's: leave doi out, book_doi=True, note=)
+  na(lid,reason,considered=[..])
 Every builder takes quote=, note=, benign=. An override flag is never set for you: pass verified=["authors_verified"] only after
-w.py printed NOT SENT for that lease and you checked what it asked."""
+w.py printed NOT SENT for that lease and you checked what it asked (also names_, group_, ci_, pvalue_ and method_verified)."""
 import json,math,os,re,subprocess,sys
 from decimal import Decimal as D, ROUND_HALF_UP, InvalidOperation
 PP=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FLAGS={"names_verified":"names","authors_verified":None,"group_verified":"group","ci_verified":"ci"}
+FLAGS={"names_verified":"names","authors_verified":None,"group_verified":"group","ci_verified":"ci","pvalue_verified":"pvalue","method_verified":"method"}
 NUM=r"(?:[-−–‐‑]\s?)?(?:\d[\d,]*(?:[.·]\d+)?|[.·]\d+)"
+SNUM=rf"(?:\+\d[\d,]*(?:[.·]\d+)?|\+[.·]\d+|{NUM})"      # a printed plus sign, kept as printed
 def dash(s): return re.sub("[−–‐‑]","-",s)
 class Refused(Exception): pass
 def no(msg): raise Refused("REFUSED (nothing written or sent): "+msg)
@@ -30,7 +33,8 @@ def _stale(lid):
     if os.path.exists(p) and not os.path.exists(f"{PP}/items/{lid}.submit.json"): os.replace(p,p[:-5]+".old")
 def text(lid): return json.load(open(f"{PP}/items/{_lid(lid)}.lease.json"))["item"]["text"]
 def val(s):
-    s=re.sub(r"^-\s+","-",dash(str(s).strip())).replace("·",".")
+    s=re.sub(r"^\+(?=[\d.])","",re.sub(r"^-\s+","-",dash(str(s).strip())).replace("·","."))     # +0.84
+    if re.fullmatch(r"-?0\d*,\d{3}",s): no("%r is a three-decimal comma number. By its rules the server reads a comma before three digits as a thousands group (0,339 would be 339) and does not find 0.339 in the quote, so it cannot be sent in either form. Leave those rows out and name them; if nothing else is left, na() with this reason (not a release)"%s)
     if re.fullmatch(r"-?\d{1,3}(?:\s\d{3})+",s): s=re.sub(r"\s","",s)     # 316 270
     if re.fullmatch(r"-?\d+,\d{1,2}",s): s=s.replace(",",".")           # printed comma decimal
     elif "," in s:
@@ -112,7 +116,7 @@ def pct(t,totals,groups=(),skip=None,location=None,**kw):
 def ci(t,check,cols,ratio=None,skip=None,location=None,**kw):
     if check not in ("ratio_ci","effect_ci"): no("ci() is for ratio_ci or effect_ci")
     if check=="ratio_ci" and ratio not in ("OR","RR","HR"): no("ratio must be OR, RR or HR")
-    skip=_skip(t,skip); ex=[]; bad=[]; loc=location or _loc(t.text); sep=r"(?:\s*(?:to|–|-|−|—|~|‐|‑)\s*|[,;]\s+)"; ref_=[]
+    skip=_skip(t,skip); ex=[]; bad=[]; loc=location or _loc(t.text); sep=r"(?:\s*(?:to|–|-|−|—|~|∼|～|〜|‐|‑)\s*|[,;]\s+)"; ref_=[]
     for i,r in t.data.items():
         if i in skip: continue
         for c in cols:
@@ -120,9 +124,9 @@ def ci(t,check,cols,ratio=None,skip=None,location=None,**kw):
             if any(not 0<k<t.width for k in c): no(f"column set {c} does not exist (0-{t.width-1})")
             cells=[r[k] for k in c]; s=" ".join(cells)
             if not re.search(r"\d",s) or (len(c)>1 and not re.search(r"\d",r[c[-1]])) or re.fullmatch(r"1(?:\.0+)?(?:\s*\(?[A-Za-z. ]+\)?)?",s.strip()): ref_.append(f"{i} {t.name(i)!r} {s.strip()!r}"); continue
-            if len(c)==3: v=cells if all(re.fullmatch(NUM,x) for x in cells) else None
+            if len(c)==3: v=cells if all(re.fullmatch(SNUM,x) for x in cells) else None
             else:
-                m=re.fullmatch(rf"({NUM})\s*%?\s*[*†‡§]*\s*[(\[]?\s*({NUM})\s*%?{sep}({NUM})\s*%?\s*[)\]]?\s*[*†‡§]*",s); v=m and m.groups()
+                m=re.fullmatch(rf"({SNUM})\s*%?\s*[*†‡§]*\s*[(\[]?\s*({SNUM})\s*%?{sep}({SNUM})\s*%?\s*[)\]]?\s*[*†‡§]*",s); v=m and m.groups()
             if not v: bad.append((i,c,s)); continue
             e={"check":check,"location":loc,"estimate":v[0],"ci_low":v[1],"ci_high":v[2]}
             if ratio and check=="ratio_ci": e["ratio"]=ratio
@@ -235,6 +239,22 @@ def _stars(e):
         if i is None: return None,[(D(0),None,f"sig_stars: marker {m} is not in the legend")]
         ok=lo<th[i][0] and hi>=(th[i-1][0] if i else 0.0)
     return ok,[(D(0) if ok else D(1),ok,f"marker {m} with p between {lo:.3g} and {hi:.3g}")]
+CONST="fits with 1.959964 but the server uses 1.96"
+def _regci(e):
+    """beta, SE and interval without a statistic, by the server's rule: 1.96 unless a t row prints its df."""
+    t=e.get("test") or "z"; s=f"{e['beta']} se {e['se']}, printed CI {e['ci_low']} to {e['ci_high']}"
+    if e.get("method") in ("bootstrap","percentile") or (t=="t" and not e.get("df") and e.get("method") not in ("z","wald")): return None,[(D(0),None,s+": the server does not compare this interval (t without df, or bootstrap)")]
+    B,q,L,H=[bin_(e[k]) for k in ("beta","se","ci_low","ci_high")]
+    if not (B[0]-L[1]<H[1]-B[0] and H[0]-B[1]<B[1]-L[0]): return None,[(D(0),None,s+": interval not symmetric around beta, the server gives not_applicable")]
+    fit=lambda k: B[0]-k*q[1]<L[1] and B[1]-k*q[0]>=L[0] and B[0]+k*q[0]<H[1] and B[1]+k*q[1]>=H[0]
+    if t=="t" and e.get("df"):
+        from scipy import stats as S
+        k=D(str(float(S.t.ppf(.975,float(val(e["df"]))))))
+    else: k=D("1.96")
+    ok=fit(k); b,se=val(e["beta"]),val(e["se"]); gap=max(abs(b-k*se-val(e["ci_low"])),abs(b+k*se-val(e["ci_high"])))
+    why="" if ok or k!=D("1.96") or not fit(D("1.959964")) else "; "+CONST
+    if e.get("p"): print("p of this row not checked (no printed statistic)")
+    return ok,[(gap,ok,f"{s} (from beta and SE {b-k*se:.5g} to {b+k*se:.5g}{why})")]
 def recompute(e):
     c=e["check"]
     if c=="pct_count":
@@ -272,11 +292,12 @@ def recompute(e):
             if e.get("p"): l,x=pcheck(e); f=l=="consistent"; ok&=f; out.append((D(0) if f else D(1),f,x))
             if e.get("ci_low") and e.get("ci_high"):
                 from scipy import stats as S
-                k=D(str(1.959964 if e.get("test")=="z" else float(S.t.ppf(.975,float(val(e["df"])))))); B=bin_(e["beta"]); L,H=bin_(e["ci_low"]),bin_(e["ci_high"])
+                k=D("1.96") if e.get("test")=="z" else D(str(float(S.t.ppf(.975,float(val(e["df"])))))); B=bin_(e["beta"]); L,H=bin_(e["ci_low"]),bin_(e["ci_high"])
                 f=B[0]-k*q[1]<=L[1] and B[1]-k*q[0]>=L[0] and B[0]+k*q[0]<=H[1] and B[1]+k*q[1]>=H[0]; ok&=f
                 out.append((D(0) if f else D(1),f,f"{e['beta']} se {e['se']} gives CI {val(e['beta'])-k*val(e['se']):.4g} to {val(e['beta'])+k*val(e['se']):.4g}, printed {e['ci_low']} to {e['ci_high']}"))
         elif e.get("p") or e.get("ci_low"): print("p and CI of this row not checked (no df, not z)")
         return ok,out
+    if c=="regression_row" and e.get("se") and e.get("ci_low") and e.get("ci_high"): return _regci(e)
     if c=="flow_count":
         out=[]; ok=True
         for r in e.get("relations") or []:
@@ -306,16 +327,23 @@ def _numbers(o,skip=("check","location","test","ratio","label","sd_kind","compar
     return [str(o)]
 def _printed(x,q):
     q=re.sub("[\u2009\u202f\u00a0]"," ",q); x=re.sub("[\u2009\u202f\u00a0]"," ",x)
+    MD=r"(?<=\d)\u00b7(?=\d)(?!10(?!\d))"; q=re.sub(MD,".",q); x=re.sub(MD,".",x)   # journals that print 3\u00b75 for 3.5; 3\u00b710 stays a times sign, as on the server
     x=re.sub(r"^-\s+","-",re.sub(r"^[pP]?\s*[<>=≤≥]\s*=?\s*","",dash(x.strip())).rstrip("%")); q=dash(q)
     f=lambda y: re.search(r"(?<![\d.·])%s(?!\d|[.·]\d|,\d{3})"%re.escape(y.lstrip("-")),q)
     if f(x): return True
+    if x.isdigit() and len(x)<4 and re.search(r"\bF\s*[\(\[]\s*%s,\d+(\.\d+)?\s*[\)\]]"%x,q): return True   # F(1,816): first df, not a thousands group
     if re.fullmatch(r"-?\d{4,}(\.\d+)?",x): a,_,b=x.lstrip("-").partition("."); return bool(f(f"{int(a):,}"+("."+b if b else "")) or f(f"{int(a):,}".replace(","," ")))
     return False
 def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_ok=False):
     _stale(lid); t=text(lid); q=t if quote is None else quote
     if q not in t: no("quote is not one contiguous span of the item text")
     if not ex: no("no rows")
+    star=lambda v: re.sub("[\u2217\u204e\uff0a\u22c6]","*",str(v))     # the server turns a printed \u2217 into * in the marker but not in the legend, then finds no match
+    ex=[{**e,**({"stars":star(e["stars"])} if e.get("stars") else {}),"legend":{star(k):v for k,v in e["legend"].items()}} if e.get("check")=="sig_stars" and e.get("legend") else e for e in ex]
     if len({e["check"] for e in ex})>1: no("one check type per submission")
+    if re.search("[\u2217\u204e\uff0a\u22c6]",q):
+        lost=sorted({m for e in ex if e["check"]=="sig_stars" for m in [e.get("stars"),*(e.get("legend") or {})] if m and "*" in m and m not in q})
+        if lost: no(f"the markers {lost} are printed only with the sign \u2217 or \u204e, not with a plain *. The server answers 422 to a plain * and flags the row falsely if the printed sign is sent. Use another check if the table supports one; otherwise na() with this reason, naming every marker that does not fit")
     size=lambda e: len(e["rows"]) if e["check"]=="pct_count" else 1
     res=[(e,)+recompute(e) for e in ex]; total=sum(map(size,ex))
     if total>40:
@@ -330,6 +358,18 @@ def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_o
         if "location" in e and e["location"] not in q: no("the quote does not contain the location label "+e["location"])
         miss=[x for x in _numbers(e) if x and not _printed(x,q)] if e["check"] not in ("rng_match","reference","not_applicable") else []
         if miss: no(f"numbers not printed in the quote: {miss[:8]}")
+    if ex[0]["check"]=="grimmer":
+        big=[e for e in ex if val(e["n"])>=200]     # not_diagnostic_at_this_sample_size
+        if len(big)==len(ex): no("every row has n of 200 or more, where the server compares nothing for GRIMMER and answers not_applicable. Use another check the table supports (effect_ci if it prints means with confidence intervals); otherwise na() with this reason. If an SD or mean is impossible all the same, open the note with it")
+        if big: print(f"CHECK: {len(big)} rows have n of 200 or more: the server gives them not_applicable. If one of them does not fit, say so in the note; never let it alone decide the label")
+    if ex[0]["check"]=="regression_row":
+        c96=[x[2] for r in res for x in r[2] if CONST in x[2]]
+        if c96: no("rows that are right in the paper but that the server would flag, because it takes 1.96 for 1.959964. Leave them out and name them in the note, or send the table as effect_ci: "+"; ".join(c96[:12]))
+    if ex[0]["check"]=="sig_stars" and any(e.get("legend") and not {float(val(v)) for v in e["legend"].values()}<={float(x.replace("·",".")) for x in re.findall(r"\d*[.·]\d+|\d+",q)} for e in ex):
+        print("CHECK: the legend thresholds are not printed as decimals (10%, 5%, 1%?). The server then compares nothing and gives not_applicable for every row. Use another check if the table supports one; otherwise na() with this reason, and name any marker that does not fit in its note. Never send 10, 5 and 1 as thresholds.")
+    if ex[0]["check"]=="arm_sum":
+        one=[x[2] for r in res if r[1] is False and all(dp(v)==0 for v in r[0]["parts"]+[r[0]["total"]]) for x in r[2] if x[0]<=D(len(r[0]["parts"])+1)/2]
+        if one: print("CHECK: small gaps in whole numbers. If the paper says these are weighted, modelled, measured or otherwise estimated amounts, the gap is rounding: leave those rows out and name them in the note. If they are real counts, send them: "+"; ".join(one[:8]))
     mis=[]
     for e,ok,parts in res:
         for gap,f,s in parts:
@@ -387,7 +427,7 @@ def arms(lid,sums,**kw): return rows(lid,"arm_sum",[{"parts":list(p),"total":n} 
 def pvals(lid,items,**kw): return rows(lid,"pvalue",items,**kw)
 
 # ---------- references ----------
-def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=None,benign=None,verified=(),etal_label=False):
+def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=None,benign=None,verified=(),etal_label=False,no_author=False,book_doi=False):
     _stale(lid); t=text(lid); q=t if quote is None else quote; sp=lambda s: re.sub(r"\s+"," ",s).replace("‐","-").replace("‑","-")
     if q not in t: no("quote is not one contiguous span of the item text")
     if label not in ("consistent","reference_unresolved"):
@@ -396,12 +436,17 @@ def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=
     if year and not re.search(r"(?<!\d)%s(?!\d)"%re.escape(str(year)),q): no(f"year {year} is not printed")
     if doi and doi not in q: no("doi is not in the quote exactly as printed")
     printed=re.search(r"\b10\.\d{4,9}/\S+",q)
-    if printed and not doi: no("a DOI is printed: "+printed[0])
+    if book_doi:     # the only DOI is that of the containing book
+        if doi or not printed or not note: no("book_doi=True means: a DOI is printed, it is that of the containing book, you leave it out (doi=None) and the note= says so")
+        printed=None
+    if printed and not doi: no("a DOI is printed: "+printed[0]+". If the text itself shows that it belongs to the book that contains the cited chapter, pass book_doi=True and a note=")
     if label=="reference_unresolved" and (printed or re.search(r"(?i)arxiv",q)): no("reference_unresolved is only for a reference with no printed DOI or arXiv ID")
-    if not authors: no("no authors")
+    if no_author and (authors or not note): no("no_author=True goes with an empty author list and a note= saying that no author is printed and which organisation, if any, is printed only as publisher")
+    if not authors and not no_author: no("no authors. If the reference really prints no person or group as author, pass [] with no_author=True and a note=")
     if any(x.strip(" .…")=="" for x in authors): no("never send an ellipsis as an author")
     et=[x for x in authors if re.fullmatch(r"(?i)et\.? al\.?,?",x.strip())]; pr=re.search(r"(?:\b|(?<=[A-Z]))et\.? al\b",sp(q))
     if bool(pr)!=bool(et) and not (pr and etal_label): no("'et al.' is printed but not in the list (etal_label=True only if it is just a leading label, 'Ji et al. (2024) Ji HY ...', or the end of a second copy)" if pr else "'et al.' is in the list but not printed")
+    if et and sp(et[0].strip()) not in sp(q): no(f"'et al' is not printed exactly as {et[0]!r}: copy the printed punctuation ('et al' or 'et al.')")
     if et and authors[-1] not in et: no("'et al.' goes last")
     left=sp(q).replace(sp(title)," ¦ ",1); flat=left; pos=[]
     for a in authors:
@@ -415,7 +460,7 @@ def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=
             if m: flat=flat[:m.start()]+" "*len(g)+flat[m.end():]
             elif not (g.isupper() and all(c in left for c in g)): no(f"given name {g!r} of {a!r} is not printed")
     if pos!=sorted(pos): print("CHECK: the names are not in printed order (fine if some come after the title)")
-    cut=max(pos)+1; head=flat[:cut]
+    cut=max(pos,default=-1)+1; head=flat[:cut]
     miss=[w for w in re.findall(r"[^\W\d_][\w'’-]+",head.replace("¦"," ")) if w[0].isupper() and re.search(r"[a-zß-ÿ]",w) and w.lower() not in ("and","eds","the","author","authors")]
     tail=re.split(r"¦",flat[cut:])[0] if "¦" in flat[cut:] else ""
     miss+=[w for w in re.findall(r"[^\W\d_][\w'’-]+",tail) if w[0].isupper() and re.search(r"[a-zß-ÿ]",w)]
@@ -431,21 +476,21 @@ def hints(t):
     h={}
     n=[m[0].strip() for m in re.finditer(r"\d[\d,]*\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)",t)]
     if n: h["pct"]=n
-    if re.search(r"\bC\.?I\.?\b|(?i:confidence interval|credible interval)",t): h["ci"]=re.findall(rf"{NUM}\s*[(\[]?\s*{NUM}\s*(?:to|–|-|,)\s*{NUM}",t)[:3] or ["interval named"]
+    if re.search(r"\bC\.?I\.?\b|(?i:confidence interval|credible interval)",t): h["ci"]=re.findall(rf"{NUM}\s*[(\[]?\s*{NUM}\s*(?:to|–|-|,|~|∼|～|〜)\s*{NUM}",t)[:3] or ["interval named"]
     m=re.findall(rf"(?:\b[tFz]\s*(?:\([^)]*\))?|χ2|χ²)\s*=\s*{NUM}",t)
     if m or re.search(r"(?i)\bt[- ]value|\bF[- ]value|chi-square|χ2|χ²",t): h["test"]=m[:3] or ["test column"]
     if re.search(r"(?im)^\s*(?:total|overall|sum)\b.*\d",t): h["total"]=["a Total row"]
     if re.search(r"(?i)\bF1\b",t) and re.search(r"(?i)recall|sensitiv",t): h["f1"]=["F1 with recall"]
     if re.search(r"(?i)\bSE\b|standard error",t) and re.search(r"(?i)\bβ|\bbeta|coef|estimate",t): h["se"]=["coefficient and SE"]
     return h
-def na(lid,reason,considered=(),quote=None,note=None):
+def na(lid,reason,considered=(),quote=None,note=None,benign=None,verified=()):
     """considered: name each candidate the item seems to offer (pct, ci, test, total, f1, se) after ruling it out; say why in reason."""
     _stale(lid); t=text(lid); q=t if quote is None else quote
     if q not in t: no("quote is not one contiguous span of the item text")
     if len(reason)<20: no("give a specific reason: what the table prints and why nothing recomputes")
     h=hints(t); rest=[k for k in h if k not in considered]
     if rest: no("this item may be checkable: "+"; ".join(f"{k}: {h[k][:3]}" for k in rest)+". Look again; if it really cannot be used, add the word to considered and say why in reason")
-    return _write({"lease_id":lid,"quote":q,"extraction":{"check":"not_applicable","reason":reason},"label":"not_applicable"},note,None,())
+    return _write({"lease_id":lid,"quote":q,"extraction":{"check":"not_applicable","reason":reason},"label":"not_applicable"},note,benign,verified)
 
 # ---------- command line ----------
 def _w(*a):
@@ -461,7 +506,9 @@ def send(slot,model,lids,lease=False):
         if not os.path.exists(f"{PP}/items/{_lid(l)}.body.json"): no("no body for "+l)
         if json.load(open(f"{PP}/items/{l}.body.json")).get("lease_id")!=l: no("body belongs to another lease: "+l)
     for l in lids: print("--",l); _w("submit",slot,model,f"items/{l}.body.json")
-    unsent=[l for l in lids if not os.path.exists(f"{PP}/items/{l}.submit.json")]
+    try: logged={r["lease_id"] for r in map(json.loads,open(PP+"/log.jsonl")) if r.get("lease_id") in lids and r.get("type")=="layer1"}     # 409 already_submitted after a timeout: it counted
+    except FileNotFoundError: logged=set()
+    unsent=[l for l in lids if l not in logged and not os.path.exists(f"{PP}/items/{l}.submit.json")]
     if unsent: print("NOT leasing: fix and resend first, you still hold: "+" ".join(unsent)); return
     if lease:
         for _ in range(4):

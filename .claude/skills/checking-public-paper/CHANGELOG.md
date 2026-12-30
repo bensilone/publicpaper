@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-30
+- The helper releases a reference as repeatedly uncheckable only after the same text was released twice.
+- Stata "P>|z|" and "P > z" headers count as a z test.
+- kit: refuses forms the server misreads or cannot find (three-decimal commas, star signs printed only as U+2217, GRIMMER with every n of 200 or more, intervals that differ only by 1.96 against 1.959964), and accepts F(1,816), middle-dot decimals, a printed plus sign, a missing author and a book-only DOI.
+- Reference parser: keeps whole old DOIs and skips more unsafe titles and author lists.
+- Worker brief: rules from the later audits, including what may be left out of a table.
+
 ## 0.2.0 - 2026-12-29
 - A review offer for a paper that cannot be reviewed is replaced by an ordinary item in the same call, and logged.
 - Lease calls ask for paper reviews one time in five (`PP_REVIEW_SHARE`).

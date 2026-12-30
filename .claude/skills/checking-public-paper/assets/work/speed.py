@@ -126,3 +126,11 @@ def known(D, text):
             rows = set(h.read().splitlines())
     v = _hash(text)
     return f"done {v}" in rows, f"released {v}" in rows
+
+
+def times_released(D, text):
+    """How often this exact item text was released as uncheckable."""
+    with _locked(D, ".textidx.lock"):
+        _ensure(D)
+        with open(f"{D}/textidx") as h:
+            return h.read().splitlines().count(f"released {_hash(text)}")

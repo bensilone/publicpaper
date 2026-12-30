@@ -212,6 +212,18 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_items_kind_paper ON items (kind, paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_items_retired_kind ON items (retired_at, kind)",
     "CREATE INDEX IF NOT EXISTS ix_items_confirmed_at ON items (confirmed_at)",
+    # Maintenance credit repair walks confirmed checks in id order and stops at LIMIT.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_confirmed_credit
+    ON items (id)
+    WHERE confirmed_at IS NOT NULL AND is_hidden_test IS FALSE AND confirmed_label IS NOT NULL
+    """,
+    # Open-question and code-unit cleanup walk one kind in id order.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_open_kind_id
+    ON items (kind, id)
+    WHERE retired_at IS NULL
+    """,
     # Public inconsistent-finding pages sort on the stored impact score.
     """
     CREATE INDEX IF NOT EXISTS ix_items_impact_score

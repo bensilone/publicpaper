@@ -11,14 +11,17 @@ import logging
 import statistics
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
-from publicpapers.models import Contributor, ContributorQuality, Item, Lease, Paper, Submission
+from publicpapers.models import Contributor, ContributorQuality, Item, JobWatermark, Lease, Paper, Submission
 from publicpapers.scoring import decide, touch_weight
 
 logger = logging.getLogger("publicpapers")
+
+QUALITY_VIEW_WATERMARK = "quality_view"
+_STREAM = 50
 
 AGREEMENT_MIN_ITEMS = 5
 FAST_CADENCE_SECONDS = 8.0
@@ -66,6 +69,100 @@ def qualities_for(session: Session, contributor_ids) -> dict[str, ContributorQua
     }
 
 
+def quality_refresh_needed(session: Session, settings: Settings) -> bool:
+    """True when stored quality is used for weights, ranking, or a requested view."""
+    if settings.agreement_weighting or settings.leaderboard_quality_rank:
+        return True
+    return session.get(JobWatermark, QUALITY_VIEW_WATERMARK) is not None
+
+
+def note_quality_view_requested(session: Session) -> None:
+    """Remember that a quality ranking was requested. Consensus refreshes after this."""
+    from publicpapers.service import utcnow
+
+    row = session.get(JobWatermark, QUALITY_VIEW_WATERMARK)
+    now = utcnow()
+    if row is None:
+        session.add(JobWatermark(name=QUALITY_VIEW_WATERMARK, completed_at=now, cursor=None))
+        return
+    row.completed_at = now
+
+
+def _dirty_contributor_ids(since: datetime, now: datetime):
+    """Contributors with a new touch, confirmation, lease close, or no stored row."""
+    submitted = select(Submission.contributor_id).where(
+        or_(Submission.touched_at >= since, Submission.created_at >= since)
+    )
+    confirmed = (
+        select(Submission.contributor_id)
+        .join(Item, Item.id == Submission.item_id)
+        .where(Item.confirmed_at.is_not(None), Item.confirmed_at >= since)
+    )
+    leased = select(Lease.contributor_id).where(
+        or_(
+            Lease.submitted_at >= since,
+            Lease.released_at >= since,
+            and_(Lease.expires_at >= since, Lease.expires_at <= now),
+        )
+    )
+    missing = select(Contributor.id).where(
+        Contributor.merged_into_id.is_(None),
+        ~exists(
+            select(ContributorQuality.contributor_id).where(
+                ContributorQuality.contributor_id == Contributor.id
+            )
+        ),
+    )
+    return submitted.union(confirmed, leased, missing)
+
+
+def _lease_counts(session: Session, contributor_id: str, now: datetime) -> tuple[int, int]:
+    closed = int(
+        session.scalar(
+            select(func.count()).where(
+                Lease.contributor_id == contributor_id,
+                or_(
+                    Lease.submitted_at.is_not(None),
+                    Lease.released_at.is_not(None),
+                    and_(Lease.expires_at.is_not(None), Lease.expires_at <= now),
+                ),
+            )
+        )
+        or 0
+    )
+    skipped = int(
+        session.scalar(
+            select(func.count()).where(
+                Lease.contributor_id == contributor_id,
+                Lease.submitted_at.is_(None),
+                or_(
+                    Lease.released_at.is_not(None),
+                    and_(Lease.expires_at.is_not(None), Lease.expires_at <= now),
+                ),
+            )
+        )
+        or 0
+    )
+    return skipped, closed
+
+
+def _latest_submission_ids(session: Session, contributor_id: str) -> dict[str, str]:
+    """Latest live submission id per item. Streams rows; does not load the table."""
+    latest: dict[str, str] = {}
+    rows = session.execute(
+        select(Submission.item_id, Submission.id, Submission.created_at)
+        .where(
+            Submission.contributor_id == contributor_id,
+            Submission.voided_at.is_(None),
+        )
+        .order_by(Submission.item_id, Submission.created_at, Submission.id)
+        .execution_options(yield_per=_STREAM)
+    )
+    for item_id, submission_id, _created in rows:
+        latest[item_id] = submission_id
+    return latest
+
+
 def _was_deciding_vote(
     session: Session,
     item: Item,
@@ -83,15 +180,17 @@ def _was_deciding_vote(
         consensus_label,
     )
 
-    submissions = list(
-        session.scalars(
-            select(Submission).where(
-                Submission.item_id == item.id,
-                Submission.voided_at.is_(None),
-            )
+    others = []
+    for row in session.scalars(
+        select(Submission)
+        .where(
+            Submission.item_id == item.id,
+            Submission.voided_at.is_(None),
         )
-    )
-    others = [row for row in submissions if row.contributor_id != contributor_id]
+        .execution_options(yield_per=_STREAM)
+    ):
+        if row.contributor_id != contributor_id:
+            others.append(row)
     if not others:
         return True
     ids = {row.contributor_id for row in others}
@@ -139,6 +238,59 @@ def _was_deciding_vote(
     return decision.fingerprint != item.confirmed_fingerprint or decision.label != item.confirmed_label
 
 
+def _refresh_one_contributor(
+    session: Session,
+    settings: Settings,
+    now: datetime,
+    contributor_id: str,
+) -> None:
+    from publicpapers.service import consensus_fingerprint, consensus_label
+
+    skip_count, closed = _lease_counts(session, contributor_id, now)
+    latest_ids = _latest_submission_ids(session, contributor_id)
+    agreed = 0
+    counted = 0
+    na_count = 0
+    public_submissions = 0
+    for item_id, submission_id in latest_ids.items():
+        submission = session.get(Submission, submission_id)
+        item = session.get(Item, item_id)
+        if submission is None or item is None or item.is_hidden_test:
+            continue
+        paper = session.get(Paper, item.paper_id)
+        if paper is None or paper.source == "calibration":
+            continue
+        public_submissions += 1
+        if consensus_label(submission, item) == "not_applicable":
+            na_count += 1
+        if item.confirmed_at is None:
+            continue
+        if _was_deciding_vote(session, item, contributor_id, settings, now):
+            continue
+        counted += 1
+        same_print = consensus_fingerprint(submission) == item.confirmed_fingerprint
+        same_label = consensus_label(submission, item) == item.confirmed_label
+        if same_print and same_label:
+            agreed += 1
+    rate = (agreed / counted) if counted else None
+    skip_rate = (skip_count / closed) if closed else None
+    row = session.get(ContributorQuality, contributor_id)
+    if row is None:
+        row = ContributorQuality(contributor_id=contributor_id, updated_at=now)
+        session.add(row)
+    row.consensus_items = counted
+    row.consensus_agreed = agreed
+    row.consensus_agreement_rate = rate
+    row.skip_count = skip_count
+    row.lease_count = closed
+    row.skip_rate = skip_rate
+    row.not_applicable_count = na_count
+    row.submission_count = public_submissions
+    row.updated_at = now
+    session.flush()
+    session.expire_all()
+
+
 def refresh_contributor_quality(
     session: Session,
     settings: Settings,
@@ -147,101 +299,32 @@ def refresh_contributor_quality(
     after_id: str = "",
     limit: int | None = None,
     progress: dict | None = None,
+    since: datetime | None = None,
 ) -> int:
     """Recompute stored agreement and skip rates.
 
     ``after_id`` and ``limit`` make the walk incremental so the consensus job
-    can commit small batches. Request handlers must not call this.
+    can commit small batches. ``since`` limits the walk to contributors with a
+    new touch, confirmation, or lease close. Rows stream with ``yield_per``;
+    this never loads every submission or item into Python. Request handlers
+    must not call this.
     """
-    from publicpapers.service import consensus_fingerprint, consensus_label
-
     statement = (
-        select(Contributor)
+        select(Contributor.id)
         .where(Contributor.merged_into_id.is_(None), Contributor.id > (after_id or ""))
         .order_by(Contributor.id)
     )
+    if since is not None:
+        statement = statement.where(Contributor.id.in_(_dirty_contributor_ids(since, now)))
     if limit is not None:
         statement = statement.limit(max(0, int(limit)))
-    contributors = list(session.scalars(statement))
     written = 0
-    for person in contributors:
-        submissions = list(
-            session.scalars(
-                select(Submission).where(
-                    Submission.contributor_id == person.id,
-                    Submission.voided_at.is_(None),
-                )
-            )
-        )
-        leases = list(session.scalars(select(Lease).where(Lease.contributor_id == person.id)))
-        skip_count = 0
-        closed = 0
-        for lease in leases:
-            if lease.submitted_at is not None:
-                closed += 1
-                continue
-            if lease.released_at is not None or (lease.expires_at is not None and lease.expires_at <= now):
-                closed += 1
-                skip_count += 1
-        item_ids = {row.item_id for row in submissions}
-        items = {
-            row.id: row
-            for row in session.scalars(select(Item).where(Item.id.in_(item_ids)))
-        } if item_ids else {}
-        papers = {}
-        paper_ids = {item.paper_id for item in items.values()}
-        if paper_ids:
-            papers = {
-                row.id: row
-                for row in session.scalars(select(Paper).where(Paper.id.in_(paper_ids)))
-            }
-        agreed = 0
-        counted = 0
-        na_count = 0
-        public_submissions = 0
-        latest: dict[str, Submission] = {}
-        for submission in submissions:
-            previous = latest.get(submission.item_id)
-            if previous is None or submission.created_at >= previous.created_at:
-                latest[submission.item_id] = submission
-        for item_id, submission in latest.items():
-            item = items.get(item_id)
-            if item is None or item.is_hidden_test:
-                continue
-            paper = papers.get(item.paper_id)
-            if paper is None or paper.source == "calibration":
-                continue
-            public_submissions += 1
-            if consensus_label(submission, item) == "not_applicable":
-                na_count += 1
-            if item.confirmed_at is None:
-                continue
-            if _was_deciding_vote(session, item, person.id, settings, now):
-                continue
-            counted += 1
-            same_print = consensus_fingerprint(submission) == item.confirmed_fingerprint
-            same_label = consensus_label(submission, item) == item.confirmed_label
-            if same_print and same_label:
-                agreed += 1
-        rate = (agreed / counted) if counted else None
-        skip_rate = (skip_count / closed) if closed else None
-        row = session.get(ContributorQuality, person.id)
-        if row is None:
-            row = ContributorQuality(contributor_id=person.id, updated_at=now)
-            session.add(row)
-        row.consensus_items = counted
-        row.consensus_agreed = agreed
-        row.consensus_agreement_rate = rate
-        row.skip_count = skip_count
-        row.lease_count = closed
-        row.skip_rate = skip_rate
-        row.not_applicable_count = na_count
-        row.submission_count = public_submissions
-        row.updated_at = now
+    last_id = after_id or ""
+    for contributor_id in session.scalars(statement.execution_options(yield_per=_STREAM)):
+        _refresh_one_contributor(session, settings, now, contributor_id)
+        last_id = contributor_id
         written += 1
-    session.flush()
-    last_id = contributors[-1].id if contributors else (after_id or "")
-    finished = limit is None or len(contributors) < int(limit)
+    finished = limit is None or written < int(limit)
     if progress is not None:
         progress["last_id"] = last_id
         progress["finished"] = finished
@@ -267,29 +350,31 @@ def farming_signals(session: Session, settings: Settings, now: datetime) -> list
     """
     del settings
     qualities = _quality_map(session)
-    people = {
-        row.id: row
-        for row in session.scalars(select(Contributor).where(Contributor.merged_into_id.is_(None)))
-    }
     flagged: list[dict] = []
-    for contributor_id, person in people.items():
+    people = session.scalars(
+        select(Contributor)
+        .where(Contributor.merged_into_id.is_(None))
+        .order_by(Contributor.id)
+        .execution_options(yield_per=_STREAM)
+    )
+    for person in people:
+        contributor_id = person.id
         quality = qualities.get(contributor_id)
-        submissions = list(
-            session.scalars(
-                select(Submission)
-                .where(
-                    Submission.contributor_id == contributor_id,
-                    Submission.voided_at.is_(None),
-                )
-                .order_by(Submission.created_at)
-            )
-        )
         public_times = []
-        for submission in submissions:
-            item = session.get(Item, submission.item_id)
-            if item is None or item.is_hidden_test:
+        rows = session.execute(
+            select(Submission.created_at, Item.is_hidden_test)
+            .join(Item, Item.id == Submission.item_id)
+            .where(
+                Submission.contributor_id == contributor_id,
+                Submission.voided_at.is_(None),
+            )
+            .order_by(Submission.created_at)
+            .execution_options(yield_per=_STREAM)
+        )
+        for created_at, hidden in rows:
+            if hidden:
                 continue
-            public_times.append(submission.created_at)
+            public_times.append(created_at)
         signals: list[str] = []
         median_gap = _median_gap_seconds(public_times)
         if (
@@ -312,6 +397,7 @@ def farming_signals(session: Session, settings: Settings, now: datetime) -> list
         if test_total >= CALIBRATION_MIN_SCORED and (test_correct / test_total) < CALIBRATION_FAIL_RATE:
             signals.append("calibration_failure")
         if not signals:
+            session.expire(person)
             continue
         login = person.github_login or person.x_username or person.id
         row = {
@@ -332,6 +418,7 @@ def farming_signals(session: Session, settings: Settings, now: datetime) -> list
             login,
             ",".join(signals),
         )
+        session.expire(person)
     flagged.sort(key=lambda row: (-len(row["signals"]), row["login"] or ""))
     return flagged
 

@@ -55,7 +55,12 @@ def run_source(
     def known(*, doi=None, pmcid=None, pmid=None) -> bool:
         return find_existing(session, doi=doi, pmcid=pmcid, pmid=pmid) is not None
 
+    # Close the checkpoint read so ingest does not sit idle across the next fetch.
+    session.commit()
     for next_cursor, drafts in source.batches(cursor, known):
+        # known() lookups during the fetch start a read transaction. End it
+        # before writes so consensus is not waiting on a long corpus snapshot.
+        session.commit()
         if enrich is not None and drafts:
             enrich(drafts)
         for draft in drafts:
@@ -71,6 +76,9 @@ def run_source(
                 stored_run += 1
                 stored_total += 1
             draft.xml = None
+            # One indexed row per commit. A long batch must not sit on locks
+            # while consensus and assignment write the same database.
+            session.commit()
         drafts.clear()
         cursor = next_cursor
         save_checkpoint(

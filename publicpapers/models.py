@@ -826,3 +826,17 @@ class UptimeSuggestion(Base):
     ip_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ReferenceCheckCache(Base):
+    """Cached OpenAlex /references/check payload, keyed by normalized text hash.
+
+    Re-runs read this row instead of billing the same reference again. The
+    payload is the checker result, not the API key.
+    """
+
+    __tablename__ = "reference_check_cache"
+
+    text_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONValue)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

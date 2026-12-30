@@ -39,8 +39,8 @@ def _contributor_id(client, login: str) -> str:
 
 
 def _stub_resolver(client, monkeypatch, on_resolve=None):
-    def resolve(extraction):
-        del extraction
+    def resolve(extraction, citation=None):
+        del extraction, citation
         if on_resolve is not None:
             on_resolve()
         return ResolvedWork(found=False)

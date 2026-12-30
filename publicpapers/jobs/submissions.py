@@ -4,6 +4,8 @@
 run more than once. A second run changes nothing when the code is unchanged.
 `python -m publicpapers submissions recheck` re-grounds stored submissions
 and runs the related maintenance scans. Web startup does not run that pass.
+`python -m publicpapers submissions recheck-references --dry-run` counts
+stored reference titles cut at 60 characters. `--apply` re-checks them.
 """
 
 from __future__ import annotations
@@ -34,6 +36,25 @@ def main(argv: list[str] | None = None) -> int:
         "recheck",
         help="Re-ground stored submissions and run related maintenance. Safe to repeat.",
     )
+    references = sub.add_parser(
+        "recheck-references",
+        help=(
+            "Re-check stored references with the OpenAlex reference checker. "
+            "Default is --dry-run, which writes nothing. Do not run the apply "
+            "path until an operator asks for it."
+        ),
+    )
+    references.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Print counts, including titles cut at 60 characters, and write nothing.",
+    )
+    references.add_argument(
+        "--apply",
+        action="store_true",
+        help="Re-check stored reference submissions and rewrite outcomes.",
+    )
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
@@ -57,6 +78,42 @@ def main(argv: list[str] | None = None) -> int:
             changed = reevaluate_submissions(session, storage, settings, check=args.check)
             session.commit()
             print(f"changed {changed} outcomes", flush=True)
+            return 0
+        if args.cmd == "recheck-references":
+            from publicpapers.reference_check import SessionReferenceCheckCache
+            from publicpapers.reference_recheck import recheck_references
+            from publicpapers.resolver import CrossrefResolver, load_retraction_dois
+
+            dry_run = not bool(args.apply)
+            resolver = CrossrefResolver(
+                settings.contact_email,
+                load_retraction_dois(settings.retraction_watch_csv),
+            )
+            resolver.check_cache = SessionReferenceCheckCache(make_session_factory(engine))
+            result = recheck_references(
+                session,
+                storage,
+                settings,
+                resolver,
+                dry_run=dry_run,
+            )
+            if not dry_run:
+                session.commit()
+            mode = "dry-run" if dry_run else "wrote"
+            print(
+                f"recheck-references {mode} "
+                f"reference_items={result['reference_items']} "
+                f"reference_submissions={result['reference_submissions']} "
+                f"titles_cut_at_60={result['titles_cut_at_60']} "
+                f"items_with_title_cut_at_60={result['items_with_title_cut_at_60']} "
+                f"checked={result['checked']} changed={result['changed']}",
+                flush=True,
+            )
+            if dry_run:
+                print(
+                    "Apply later with: python -m publicpapers submissions recheck-references --apply",
+                    flush=True,
+                )
             return 0
         if args.cmd == "recheck":
             result = recheck_stored_submissions(session, storage, settings)

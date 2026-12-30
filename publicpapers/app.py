@@ -391,6 +391,9 @@ def create_app(settings: Settings) -> FastAPI:
             load_retraction_dois(settings.retraction_watch_csv),
             client=app.state.http,
         )
+        from publicpapers.reference_check import SessionReferenceCheckCache
+
+        app.state.resolver.check_cache = SessionReferenceCheckCache(app.state.Session)
         with app.state.Session() as session:
             try:
                 apply_request_timeouts(

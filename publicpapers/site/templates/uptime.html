@@ -6,7 +6,7 @@
 {% block twitter_title %}Research site uptime · Public Paper{% endblock %}
 {% block twitter_description %}Hourly checks of journal, preprint, index, university, observatory, and data-repository sites from one cloud region.{% endblock %}
 {% block body %}
-<article class="uptime-page">
+<article class="uptime-page" data-range="7d">
   <header class="uptime-hero">
     <p class="eyebrow">Public Paper</p>
     <h1>Research site uptime</h1>
@@ -24,29 +24,46 @@
         <dd>{{ summary.counts.degraded }}</dd>
       </div>
       <div>
-        <dt>Blocked</dt>
-        <dd>{{ summary.counts.blocked }}</dd>
+        <dt>Reachable</dt>
+        <dd>{{ summary.counts.reachable or 0 }}</dd>
       </div>
       <div>
         <dt>Up</dt>
         <dd>{{ summary.counts.up }}</dd>
       </div>
     </dl>
-    <p class="uptime-checked">
-      {% if summary.last_checked_et %}
-      Last checked {{ summary.last_checked_et }}.
-      {% else %}
-      No checks have been recorded yet.
-      {% endif %}
-    </p>
+    <div class="uptime-toolbar">
+      <p class="uptime-checked">
+        {% if summary.last_checked_et %}
+        Last checked {{ summary.last_checked_et }}.
+        {% else %}
+        No checks have been recorded yet.
+        {% endif %}
+      </p>
+      <div class="uptime-range" role="group" aria-label="Uptime range">
+        <button type="button" class="uptime-range-btn is-active" data-range="7d">7-day</button>
+        <button type="button" class="uptime-range-btn" data-range="30d">30-day</button>
+      </div>
+    </div>
     <p class="uptime-note">{{ summary.note }}</p>
   </header>
 
-  {% if summary.attention %}
-  <section class="uptime-section" aria-labelledby="uptime-attention">
-    <h2 id="uptime-attention">Down or degraded</h2>
+  {% if summary.down %}
+  <section class="uptime-section" aria-labelledby="uptime-down">
+    <h2 id="uptime-down">Down</h2>
     <ul class="uptime-list">
-      {% for site in summary.attention %}
+      {% for site in summary.down %}
+      {% include "uptime_site.html" %}
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if summary.degraded %}
+  <section class="uptime-section" aria-labelledby="uptime-degraded">
+    <h2 id="uptime-degraded">Degraded</h2>
+    <ul class="uptime-list">
+      {% for site in summary.degraded %}
       {% include "uptime_site.html" %}
       {% endfor %}
     </ul>
@@ -63,6 +80,17 @@
     </ul>
   </section>
   {% endfor %}
+
+  {% if summary.quiet %}
+  <section class="uptime-section" aria-labelledby="uptime-quiet">
+    <h2 id="uptime-quiet">Reachable or unknown</h2>
+    <ul class="uptime-list">
+      {% for site in summary.quiet %}
+      {% include "uptime_site.html" %}
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 
   <section class="uptime-section uptime-suggest" aria-labelledby="uptime-suggest">
     <h2 id="uptime-suggest">Suggest a site to monitor</h2>
@@ -95,4 +123,5 @@
     {% endif %}
   </section>
 </article>
+<script src="/static/uptime.js" defer></script>
 {% endblock %}

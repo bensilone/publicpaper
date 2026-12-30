@@ -17,6 +17,7 @@ class Site:
     group: str
     homepage: str
     article: str
+    health: str | None = None
 
 
 # Display order of publisher groups on the public page.
@@ -50,8 +51,8 @@ SITES: tuple[Site, ...] = (
         "Springer Nature",
         "Springer Nature",
         "Springer Nature",
-        "https://www.springernature.com/",
-        "https://www.springernature.com/gp/researchers",
+        "https://link.springer.com/",
+        "https://link.springer.com/journals",
     ),
     Site(
         "springer-link",
@@ -91,7 +92,7 @@ SITES: tuple[Site, ...] = (
         "Springer Nature",
         "Springer Nature",
         "https://www.scientificamerican.com/",
-        "https://www.scientificamerican.com/article/how-covid-19-is-changing-the-world/",
+        "https://www.scientificamerican.com/article/introducing-21-ways-covid-changed-the-world/",
     ),
     Site(
         "research-square",
@@ -322,8 +323,8 @@ SITES: tuple[Site, ...] = (
         "De Gruyter",
         "De Gruyter",
         "Journals and societies",
-        "https://www.degruyter.com/",
-        "https://www.degruyter.com/journal/key/pac/html",
+        "https://www.degruyterbrill.com/",
+        "https://www.degruyterbrill.com/journal/key/pac/html",
     ),
     Site(
         "karger",
@@ -420,6 +421,7 @@ SITES: tuple[Site, ...] = (
         "Preprints and indexes",
         "https://europepmc.org/",
         "https://europepmc.org/article/MED/32284615",
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=COVID&format=json&pageSize=1",
     ),
     Site(
         "ncbi",
@@ -484,6 +486,7 @@ SITES: tuple[Site, ...] = (
         "Preprints and indexes",
         "https://orcid.org/",
         "https://orcid.org/0000-0002-1825-0097",
+        "https://pub.orcid.org/v3.0/0000-0002-1825-0097",
     ),
     Site(
         "jstor",
@@ -508,6 +511,7 @@ SITES: tuple[Site, ...] = (
         "Preprints and indexes",
         "https://doaj.org/",
         "https://doaj.org/toc/1932-6203",
+        "https://doaj.org/api/search/journals/plos",
     ),
     Site(
         "core",
@@ -539,7 +543,8 @@ SITES: tuple[Site, ...] = (
         "CCSD",
         "Preprints and indexes",
         "https://hal.science/",
-        "https://hal.science/browse",
+        "https://hal.science/hal-02990241",
+        "https://api.archives-ouvertes.fr/search/?q=halId_s:hal-02990241&wt=json",
     ),
     Site(
         "scielo",
@@ -780,6 +785,7 @@ SITES: tuple[Site, ...] = (
         "Data repositories",
         "https://figshare.com/",
         "https://figshare.com/articles/dataset/COVID-19_Open_Research_Dataset_CORD-19_/11993424",
+        "https://api.figshare.com/v2/articles?page_size=1",
     ),
     Site(
         "dryad",

@@ -1414,14 +1414,28 @@ def _retire_units_for_url(session: Session, url: str) -> int:
     return retired
 
 
-def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
+def _code_unit_query(session: Session, *, limit: int | None, after_id: str | None):
+    query = select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None))
+    if after_id:
+        query = query.where(Item.id > after_id)
+    query = query.order_by(Item.id)
+    if limit is not None:
+        query = query.limit(limit)
+    return list(session.scalars(query))
+
+
+def _retire_unusable_code_units(
+    session: Session,
+    *,
+    limit: int | None = None,
+    after_id: str | None = None,
+) -> tuple[int, int]:
     if not _maintenance_lock(session):
         return 0, 0
     now = datetime.now(timezone.utc)
     cleaned = 0
-    for item in list(
-        session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
-    ):
+    units = _code_unit_query(session, limit=limit, after_id=after_id)
+    for item in units:
         plain = plain_unit_text(item.text or "")
         if plain == (item.text or ""):
             continue
@@ -1435,9 +1449,8 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
         cleaned += 1
     logger.info("cleaned_code_claim_markup count=%s", cleaned)
     bad = 0
-    for item in list(
-        session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
-    ):
+    units = _code_unit_query(session, limit=limit, after_id=after_id)
+    for item in units:
         from publicpapers.textrepair import repair_text, still_garbled
 
         original = item.text or ""
@@ -1466,9 +1479,8 @@ def _retire_unusable_code_units(session: Session) -> tuple[int, int]:
     for url in session.scalars(select(CodeLink.url).where(CodeLink.status == "data_only")):
         data += _retire_units_for_url(session, url)
     dependency = 0
-    for item in list(
-        session.scalars(select(Item).where(Item.kind == "code_consistency", Item.retired_at.is_(None)))
-    ):
+    units = _code_unit_query(session, limit=limit, after_id=after_id)
+    for item in units:
         link = normalize_code_url(_field(item.text, "Repository"))
         if link is None or not _stored_unit_is_dependency(session, item, link):
             continue
@@ -1525,16 +1537,22 @@ def _is_hard_dependency(link: DetectedLink) -> bool:
     return owner in _DEPENDENCY_NAMES
 
 
-def retire_unusable_code_units(session: Session) -> tuple[int, int]:
+def retire_unusable_code_units(
+    session: Session,
+    *,
+    limit: int | None = None,
+    after_id: str | None = None,
+) -> tuple[int, int]:
     """Retire markup claims and units on data-only links. A second run changes nothing.
 
-    Each item is its own savepoint. A failure is logged and boot continues.
-    On Postgres a second concurrent boot does not wait and does not write.
+    Each item is its own savepoint. A failure is logged and the caller continues.
+    On Postgres a second concurrent caller does not wait and does not write.
     Stored status is used as it is. This does not fetch a file listing.
+    ``limit`` and ``after_id`` bound a maintenance batch.
     """
     try:
         with session.begin_nested():
-            return _retire_unusable_code_units(session)
+            return _retire_unusable_code_units(session, limit=limit, after_id=after_id)
     except Exception as exc:
         logger.warning("retired_unusable_code_units skipped: %s", type(exc).__name__)
         return 0, 0

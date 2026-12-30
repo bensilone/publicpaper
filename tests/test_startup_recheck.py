@@ -228,12 +228,16 @@ def test_recheck_cli_voids_an_invalid_stored_submission(tmp_path, monkeypatch, c
         finally:
             session.close()
 
+    from publicpapers.config import get_settings
+
     monkeypatch.setenv("PUBLICPAPERS_DATABASE_URL", database_url)
     monkeypatch.setenv("PUBLICPAPERS_STORAGE_BACKEND", "local")
     monkeypatch.setenv("PUBLICPAPERS_STORAGE_DIR", str(storage_dir))
     monkeypatch.setenv("PUBLICPAPERS_DEV_AUTH", "1")
     monkeypatch.setenv("PUBLICPAPERS_PUBLIC_BASE_URL", "http://localhost:8000")
+    get_settings.cache_clear()
     assert submissions_main(["recheck"]) == 0
+    get_settings.cache_clear()
     printed = capsys.readouterr().out
     assert "rechecked voided=1" in printed
 

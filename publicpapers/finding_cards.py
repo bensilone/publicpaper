@@ -8,17 +8,9 @@ never the authors.
 from __future__ import annotations
 
 import math
-import re
 
 from publicpapers.impact import changes_conclusion, discrepancy_size
 from publicpapers.labels import LABEL_DETAIL, label_text as _label_text
-
-_QUOTE_MEAN = re.compile(
-    r"(?:mean|average|m)\s*(?:score|value)?\s*(?:was|of|=|:)?\s*([0-9]+(?:\.[0-9]+)?)",
-    re.IGNORECASE,
-)
-_QUOTE_N = re.compile(r"\bn\s*=\s*([0-9]+)", re.IGNORECASE)
-_QUOTE_SD = re.compile(r"\b(?:sd|s\.d\.)\s*=\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 
 # One plain-English line per check kind that exists on public findings.
 CHECK_EXPLANATIONS = {
@@ -105,7 +97,12 @@ def _present(value: object) -> str | None:
 
 
 def fill_reported_values(evidence: dict | None, quote: str | None = None) -> dict:
-    """Copy evidence and fill mean, n, and sd from aliases or the printed quote."""
+    """Copy evidence and fill mean, n, and sd from structured aliases only.
+
+    Quote text is ignored. A label such as M694V is not a printed mean.
+    ``quote`` is accepted so older callers keep working.
+    """
+    del quote
     filled = dict(evidence) if isinstance(evidence, dict) else {}
     if filled.get("mean") is None:
         for key in ("reported_mean", "printed_mean", "mean_reported"):
@@ -122,28 +119,62 @@ def fill_reported_values(evidence: dict | None, quote: str | None = None) -> dic
             if filled.get(key) is not None:
                 filled["sd"] = filled[key]
                 break
-    text = " ".join((quote or "").split())
-    if text:
-        if filled.get("mean") is None:
-            match = _QUOTE_MEAN.search(text)
-            if match:
-                filled["mean"] = match.group(1)
-        if filled.get("n") is None:
-            match = _QUOTE_N.search(text)
-            if match:
-                filled["n"] = int(match.group(1))
-        if filled.get("sd") is None:
-            match = _QUOTE_SD.search(text)
-            if match:
-                filled["sd"] = match.group(1)
     return filled
 
 
 def has_concrete_values(evidence: dict | None, label: str | None = None, quote: str | None = None) -> bool:
-    """True when the reported side of the card shows an actual printed number."""
-    line = before_after_line(fill_reported_values(evidence, quote), label)
+    """True when the reported side of the card shows a structured printed number."""
+    del quote
+    line = before_after_line(fill_reported_values(evidence), label)
     reported = line.split("→", 1)[0]
     return any(ch.isdigit() for ch in reported)
+
+
+def has_structured_display_values(evidence: dict | None, label: str | None = None) -> bool:
+    """True when featured cards can show this finding from stored check fields.
+
+    GRIM and GRIMMER need the mean, n, and sd the check used. Other kinds
+    may use a generic before/after line when they do not print a guessed number.
+    """
+    filled = fill_reported_values(evidence)
+    check = str(filled.get("check") or "")
+    if check == "grim":
+        return _present(filled.get("mean")) is not None and _present(filled.get("n")) is not None
+    if check == "grimmer":
+        return (
+            _present(filled.get("mean")) is not None
+            and _present(filled.get("sd")) is not None
+            and _present(filled.get("n")) is not None
+        )
+    if check == "pvalue" or filled.get("p_reported") is not None:
+        return filled.get("p_reported") is not None
+    if check == "arm_sum":
+        parts = filled.get("parts") if isinstance(filled.get("parts"), list) else []
+        return bool(parts) and filled.get("total") is not None
+    if check == "effect_ci":
+        return filled.get("estimate") is not None and filled.get("ci_low") is not None and filled.get("ci_high") is not None
+    if check == "ratio_ci":
+        ratio = filled.get("ratio") or filled.get("estimate")
+        return ratio is not None and filled.get("ci_low") is not None and filled.get("ci_high") is not None
+    if check == "f1":
+        return filled.get("f1") is not None and filled.get("precision") is not None and filled.get("recall") is not None
+    if check == "segmentation":
+        return filled.get("iou") is not None and filled.get("dice") is not None
+    if check == "trial_registry":
+        printed = filled.get("enrollment") or filled.get("arm_count") or filled.get("primary_outcome_count")
+        registry = filled.get("registry_enrollment") or filled.get("registry_arms") or filled.get("registry_outcomes")
+        return printed is not None and registry is not None
+    if check == "pooled_effect":
+        subgroups = filled.get("subgroups") if isinstance(filled.get("subgroups"), list) else []
+        return filled.get("pooled") is not None and bool(subgroups)
+    if check == "regression_row":
+        return filled.get("beta") is not None and filled.get("se") is not None
+    # Kinds whose card does not invent a number from the quote may still feature.
+    line = before_after_line(filled, label)
+    reported = line.split("→", 1)[0]
+    if any(ch.isdigit() for ch in reported):
+        return True
+    return check not in {"grim", "grimmer", "pvalue"}
 
 
 def before_after_line(evidence: dict | None, label: str | None = None) -> str:
@@ -643,7 +674,6 @@ def decorate_card(row: dict, *, paper=None) -> dict:
     """Attach card fields to a public finding dict."""
     evidence = fill_reported_values(
         row.get("evidence") if isinstance(row.get("evidence"), dict) else {},
-        str(row.get("quote") or ""),
     )
     row["evidence"] = evidence
     check = str(row.get("check") or evidence.get("check") or "")

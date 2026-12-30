@@ -181,6 +181,20 @@ Recompute consensus from stored submissions:
 docker compose run --rm api consensus
 ```
 
+The web process starts after schema checks only. Credit backfill,
+open-question cleanup, and code-link cleanup run from:
+
+```bash
+docker compose run --rm api maintenance run
+```
+
+The hourly consensus job already runs that pass at the end of
+`python -m publicpapers consensus`. Existing Cloud Run job args stay
+`-m,publicpapers,consensus`. No job-args change is required. A Postgres
+advisory lock lets only one maintenance run write at a time. Credits for
+newly confirmed items are written in the same transaction as confirmation;
+the backfill repairs older rows.
+
 Re-ground stored submissions and run the related maintenance scans. The
 web process does not do this on startup:
 

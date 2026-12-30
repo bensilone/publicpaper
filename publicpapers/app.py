@@ -399,10 +399,12 @@ def create_app(settings: Settings) -> FastAPI:
                     logger.warning("ensure_hidden_tests skipped: %s", type(exc).__name__)
                 else:
                     raise
-        # Full-table submission re-grounding and the related maintenance scans
-        # run from `python -m publicpapers submissions recheck`. Confirmation
-        # demotion runs in the consensus job, in batches, so a lock on items
-        # or papers cannot hold this process before /health.
+        # Full-table submission re-grounding runs from
+        # `python -m publicpapers submissions recheck`. Credit backfill,
+        # open-question cleanup, and code-link cleanup run from
+        # `python -m publicpapers maintenance run`. Confirmation demotion
+        # runs in the consensus job, in batches, so a lock on items or
+        # papers cannot hold this process before /health.
         warm_homepage_snapshot(app.state.Session, settings.homepage_snapshot_seconds)
         yield
         wait_for_homepage_refresh(timeout=10)

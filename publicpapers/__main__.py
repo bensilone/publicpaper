@@ -1,6 +1,7 @@
 """Process entrypoint. `serve` runs the API; `intake` and `consensus` are jobs.
 
 `submissions recheck` re-grounds stored submissions. Web startup does not.
+`maintenance run` repairs credits, open questions, and code units.
 """
 
 from __future__ import annotations
@@ -72,6 +73,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.tokens import main as tokens_main
 
         raise SystemExit(tokens_main(args[1:]))
+    if command == "maintenance":
+        from publicpapers.jobs.maintenance import main as maintenance_main
+
+        raise SystemExit(maintenance_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

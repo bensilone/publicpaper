@@ -2754,6 +2754,9 @@ def recompute_item(
     }
     decision = _decision_for_submissions(submissions, contributors, zeroed, settings, now, item)
     _store_decision(item, decision, now)
+    from publicpapers.ledger import credit_confirmed_item
+
+    credit_confirmed_item(session, item)
     private_log(
         session,
         storage,
@@ -2920,6 +2923,9 @@ def recompute_papers(
                 item,
             )
             _store_decision(item, decision, now)
+            from publicpapers.ledger import credit_confirmed_item
+
+            credit_confirmed_item(session, item)
             counted += 1
         visible = [
             item

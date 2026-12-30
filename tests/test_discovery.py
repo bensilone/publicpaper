@@ -526,7 +526,8 @@ def test_backfill_is_idempotent_and_logged(client, caplog):
     caplog.set_level(logging.INFO, logger="publicpapers")
     engine = make_engine("sqlite+pysqlite:///:memory:")
     init_db(engine)
-    assert "confirmed_check backfill rows=0" in caplog.text
+    assert "confirmed_check backfill" not in caplog.text
+    assert "init_db elapsed=" in caplog.text
 
 
 def test_question_list_must_be_explicit_and_an_empty_list_needs_not_applicable(client):
@@ -956,6 +957,8 @@ def test_a_retired_item_rejects_a_submission(client):
 def test_question_index_failure_does_not_stop_boot(client, monkeypatch, caplog):
     import logging
 
+    from sqlalchemy import text
+
     from publicpapers import db
     from publicpapers.db import init_db
 
@@ -970,7 +973,10 @@ def test_question_index_failure_does_not_stop_boot(client, monkeypatch, caplog):
 
     monkeypatch.setattr(db, "_create_open_question_index", slip_once)
     caplog.set_level(logging.WARNING, logger="publicpapers")
-    init_db(client.app.state.engine)
+    engine = client.app.state.engine
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS uq_open_question_extraction"))
+    init_db(engine)
     assert calls["n"] == 2
     assert "uq_open_question_extraction deferred: RuntimeError" in caplog.text
 

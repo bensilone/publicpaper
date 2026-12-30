@@ -246,6 +246,23 @@ def run_consensus(
         time.perf_counter() - clock,
     )
     session.commit()
+    log.info("consensus phase=maintenance")
+    try:
+        from publicpapers.jobs.maintenance import run_maintenance
+
+        bind = session.get_bind()
+        engine = bind.engine if hasattr(bind, "engine") else bind
+        factory = make_session_factory(engine)
+        maintained = run_maintenance(engine, factory)
+        log.info(
+            "consensus phase=maintenance done skipped=%s credits=%s questions=%s elapsed=%.2f",
+            maintained["skipped"],
+            maintained["credits"],
+            maintained["questions"],
+            time.perf_counter() - clock,
+        )
+    except Exception as exc:
+        log.warning("maintenance skipped: %s", type(exc).__name__)
     citation_limit = int(getattr(settings, "citation_expand_per_consensus", 0) or 0)
     if citation_limit > 0:
         log.info("consensus phase=citations")

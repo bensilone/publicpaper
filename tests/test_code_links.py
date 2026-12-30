@@ -391,8 +391,15 @@ def test_a_retire_failure_does_not_stop_later_startup(client, monkeypatch, caplo
     monkeypatch.setattr("publicpapers.checks.code_links._retire_item", boom)
     caplog.set_level(logging.INFO, logger="publicpapers")
     init_db(client.app.state.engine)
-    assert "retired_bad_code_units count=" in caplog.text
-    assert "retired_data_only_code_units count=" in caplog.text
+    assert "retired_bad_code_units count=" not in caplog.text
+    from publicpapers.checks.code_links import retire_unusable_code_units
+
+    session = client.app.state.Session()
+    try:
+        retire_unusable_code_units(session)
+        session.commit()
+    finally:
+        session.close()
     follow = client.app.state.Session()
     try:
         follow.execute(select(Item.id).limit(1))

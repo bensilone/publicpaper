@@ -391,7 +391,7 @@ def create_app(settings: Settings) -> FastAPI:
                     statement="15s",
                     idle=WEB_IDLE_IN_TRANSACTION,
                 )
-                ensure_hidden_tests(session, app.state.storage)
+                ensure_hidden_tests(session, app.state.storage, settings)
                 session.commit()
             except Exception as exc:
                 session.rollback()
@@ -1022,14 +1022,16 @@ def create_app(settings: Settings) -> FastAPI:
     def leaderboard_page(
         request: Request,
         window: str = "all",
+        view: str = "",
         session: Session = Depends(db_session),
     ):
         try:
             name, since = parse_leaderboard_window(window)
         except ApiError:
             name, since = "all", None
+        rank_view = "quality" if (view or "").strip().lower() == "quality" or settings.leaderboard_quality_rank else "default"
         snapshot_seconds = settings.homepage_snapshot_seconds
-        if snapshot_seconds > 0:
+        if rank_view == "default" and snapshot_seconds > 0:
             rows = snapshot_leaderboard(
                 session,
                 name,
@@ -1041,8 +1043,9 @@ def create_app(settings: Settings) -> FastAPI:
                 session,
                 since=since,
                 window=name,
-                cache_seconds=settings.stats_cache_seconds,
+                cache_seconds=0 if rank_view == "quality" else settings.stats_cache_seconds,
                 settings=settings,
+                view=rank_view,
             )
         response = templates.TemplateResponse(
             request,
@@ -1050,6 +1053,7 @@ def create_app(settings: Settings) -> FastAPI:
             {
                 "rows": rows,
                 "window": name,
+                "rank_view": rank_view,
             },
         )
         _set_homepage_cache_headers(response, snapshot_seconds)
@@ -1886,6 +1890,31 @@ def create_app(settings: Settings) -> FastAPI:
 
         return set_report_status(session, report_id, body.status)
 
+    @app.get("/api/admin/quality")
+    def api_admin_quality(
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.quality import quality_report_rows, refresh_contributor_quality
+        from publicpapers.service import utcnow
+
+        refresh_contributor_quality(session, settings, utcnow())
+        session.commit()
+        return {"contributors": quality_report_rows(session)}
+
+    @app.get("/api/admin/farming")
+    def api_admin_farming(
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.quality import farming_signals, refresh_contributor_quality
+        from publicpapers.service import utcnow
+
+        now = utcnow()
+        refresh_contributor_quality(session, settings, now)
+        session.commit()
+        return {"accounts": farming_signals(session, settings, now), "monitoring_only": True}
+
     def _session_contributor(request: Request, session: Session):
         """The signed-in contributor, or None when the browser has no valid key."""
         header = request.headers.get("authorization", "")
@@ -2546,10 +2575,11 @@ def create_app(settings: Settings) -> FastAPI:
         return public_paper(session, doi)
 
     @app.get("/api/leaderboard")
-    def api_leaderboard(window: str = "all", session: Session = Depends(db_session)):
+    def api_leaderboard(window: str = "all", view: str = "", session: Session = Depends(db_session)):
         name, since = parse_leaderboard_window(window)
+        rank_view = "quality" if (view or "").strip().lower() == "quality" or settings.leaderboard_quality_rank else "default"
         snapshot_seconds = settings.homepage_snapshot_seconds
-        if snapshot_seconds > 0:
+        if rank_view == "default" and snapshot_seconds > 0:
             contributors = snapshot_leaderboard(
                 session,
                 name,
@@ -2561,11 +2591,15 @@ def create_app(settings: Settings) -> FastAPI:
                 session,
                 since=since,
                 window=name,
-                cache_seconds=settings.stats_cache_seconds,
+                cache_seconds=0 if rank_view == "quality" else settings.stats_cache_seconds,
                 settings=settings,
+                view=rank_view,
             )
+        payload = {"window": name, "contributors": contributors}
+        if rank_view == "quality":
+            payload["view"] = "quality"
         return JSONResponse(
-            {"window": name, "contributors": contributors},
+            payload,
             headers=_public_json_cache_headers(snapshot_seconds, settings.stats_cache_seconds),
         )
 

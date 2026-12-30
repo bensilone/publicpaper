@@ -52,6 +52,9 @@ def test_launch_defaults_need_three_clean_touches_and_four_for_a_flag(monkeypatc
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 4
     assert settings.min_model_families == 2
+    assert settings.test_item_rate == 0.1
+    assert settings.agreement_weighting is False
+    assert settings.leaderboard_quality_rank is False
     assert FLAG_WEIGHT_MIN == 4
     assert FLAG_WEIGHT_MAX == 7
     assert FLAG_WEIGHT_MIN <= settings.flag_weight <= FLAG_WEIGHT_MAX

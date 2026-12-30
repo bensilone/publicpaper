@@ -122,7 +122,7 @@ def run_consensus(
     stopped = False
     mark = utcnow()
     log.info("consensus phase=hidden_tests")
-    ensure_hidden_tests(session, storage)
+    ensure_hidden_tests(session, storage, settings)
     session.commit()
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
 
@@ -311,6 +311,18 @@ def run_consensus(
             "consensus phase=citations done elapsed=%.2f",
             time.perf_counter() - clock,
         )
+    try:
+        from publicpapers.quality import farming_signals, refresh_contributor_quality
+        from publicpapers.service import utcnow as quality_now
+
+        moment = quality_now()
+        refreshed = refresh_contributor_quality(session, settings, moment)
+        session.commit()
+        flagged = farming_signals(session, settings, moment)
+        log.info("consensus quality refreshed=%s farming_signals=%s", refreshed, len(flagged))
+    except Exception as exc:
+        session.rollback()
+        log.warning("quality refresh skipped: %s", type(exc).__name__)
     elapsed = time.perf_counter() - clock
     if stopped:
         log.info("consensus stopped for budget elapsed=%.2f", elapsed)

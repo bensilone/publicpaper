@@ -97,6 +97,18 @@ class Settings(BaseSettings):
     new_account_days: int = 30
     calibration_tests: int = 3
     test_item_rate: float = 0.1
+    # Private calibration bank. Empty means load from the database table only.
+    # PUBLICPAPERS_CALIBRATION_BANK_PATH is a local JSON file used to seed or
+    # fall back when the table is empty. PUBLICPAPERS_CALIBRATION_BANK_GCS_KEY
+    # is an object key in the existing GCS bucket. Neither is required to boot.
+    calibration_bank_path: str = ""
+    calibration_bank_gcs_key: str = ""
+    # Off: touch weights stay the current age × hidden-test accuracy product.
+    # On: multiply by 0.25 + 0.75 * consensus agreement after 5 scored items.
+    agreement_weighting: bool = False
+    # Off: public leaderboard keeps the current score, including 1 point per
+    # recorded submission. On: default ranking uses the quality score.
+    leaderboard_quality_rank: bool = False
     recency_cutoff_year: int = 2015
     stats_cache_seconds: int = 30
     # Shared public snapshot cadence. GET /, /api/stats, /leaderboard, and

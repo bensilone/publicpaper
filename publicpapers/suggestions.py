@@ -541,6 +541,10 @@ def metadata_vote_weight(session: Session, settings: Settings, contributor: Cont
         test_total=contributor.test_total,
         clustered=False,
     )
+    if settings.agreement_weighting:
+        from publicpapers.quality import apply_agreement_weight, quality_for
+
+        base = apply_agreement_weight(base, quality_for(session, contributor.id), settings)
     accepted, rejected = suggestion_counts(session, contributor.id)
     resolved = accepted + rejected
     if resolved < settings.metadata_history_min:

@@ -77,6 +77,14 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.maintenance import main as maintenance_main
 
         raise SystemExit(maintenance_main(args[1:]))
+    if command == "calibration":
+        from publicpapers.jobs.calibration import main as calibration_main
+
+        raise SystemExit(calibration_main(args[1:]))
+    if command == "quality":
+        from publicpapers.jobs.quality import main as quality_main
+
+        raise SystemExit(quality_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

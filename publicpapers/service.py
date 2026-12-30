@@ -24,7 +24,13 @@ from sqlalchemy import String, and_, case, cast, delete, exists, false, func, li
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, load_only
 
-from publicpapers.calibration import calibration_specs
+from publicpapers.calibration import (
+    active_bank_specs,
+    import_bank_specs,
+    is_burned_public_item,
+    load_bank_bytes,
+    load_bank_file,
+)
 from publicpapers.checks.coerce import normalize_extraction
 from publicpapers.checks.errors import ExtractionError, IncompleteSearch
 from publicpapers.checks.runner import infer_check, run_check
@@ -378,15 +384,55 @@ def sanitize_evidence(evidence: dict | None) -> dict:
     return public
 
 
-def ensure_hidden_tests(session: Session, storage: Storage) -> Paper:
+def _runtime_settings(settings: Settings | None) -> Settings:
+    if settings is not None:
+        return settings
+    from publicpapers.config import get_settings
+
+    return get_settings()
+
+
+def _load_private_bank_specs(session: Session, storage: Storage, settings: Settings) -> list[dict]:
+    """Active private-bank specs. Empty is allowed; callers fall back safely."""
+    now = utcnow()
+    specs = active_bank_specs(session, now)
+    if specs:
+        return specs
+    path = (settings.calibration_bank_path or "").strip()
+    if path:
+        try:
+            _rotation, loaded = load_bank_file(path)
+            import_bank_specs(session, loaded, now=now, new_id=new_id)
+            specs = active_bank_specs(session, now)
+            if specs:
+                logger.info("calibration bank imported from configured path count=%s", len(specs))
+                return specs
+        except Exception as exc:
+            logger.warning("calibration bank path unreadable: %s", type(exc).__name__)
+    key = (settings.calibration_bank_gcs_key or "").strip()
+    if key:
+        try:
+            blob = storage.get_bytes(key)
+            _rotation, loaded = load_bank_bytes(blob)
+            import_bank_specs(session, loaded, now=now, new_id=new_id)
+            specs = active_bank_specs(session, now)
+            if specs:
+                logger.info("calibration bank imported from configured object count=%s", len(specs))
+                return specs
+        except Exception as exc:
+            logger.warning("calibration bank object unreadable: %s", type(exc).__name__)
+    return []
+
+
+def _calibration_paper(session: Session, storage: Storage, specs: list[dict]) -> Paper:
     existing = session.scalar(select(Paper).where(Paper.source == "calibration"))
+    blob = json.dumps(
+        [{"slug": spec.get("slug"), "kind": spec["kind"], "text": spec["text"]} for spec in specs],
+        sort_keys=True,
+    ).encode()
+    digest = "sha256:" + hashlib.sha256(blob).hexdigest()
     if existing is not None:
         return existing
-    specs = calibration_specs()
-    for spec in specs:
-        assert_grounded(spec["answer_key"], spec["text"], spec["text"], spec["kind"])
-    blob = json.dumps(specs, sort_keys=True).encode()
-    digest = "sha256:" + hashlib.sha256(blob).hexdigest()
     paper = Paper(
         id=new_id(),
         pmcid=None,
@@ -410,18 +456,67 @@ def ensure_hidden_tests(session: Session, storage: Storage) -> Paper:
         blob,
         "application/json",
     )
+    session.flush()
+    return paper
+
+
+def ensure_hidden_tests(session: Session, storage: Storage, settings: Settings | None = None) -> Paper:
+    """Plant active private-bank items. An empty bank logs a warning and keeps serving.
+
+    Public answer keys are not loaded from this repository. If the private bank
+    is empty, existing hidden items stay in place so a deploy still assigns.
+    """
+    resolved = _runtime_settings(settings)
+    specs = _load_private_bank_specs(session, storage, resolved)
+    paper = session.scalar(select(Paper).where(Paper.source == "calibration"))
+    if not specs:
+        logger.warning("calibration bank empty; hidden tests fall back to already planted items")
+        if paper is not None:
+            return paper
+        return _calibration_paper(session, storage, [])
+    for spec in specs:
+        assert_grounded(spec["answer_key"], spec["text"], spec["text"], spec["kind"])
+    paper = _calibration_paper(session, storage, specs)
+    existing_items = list(
+        session.scalars(select(Item).where(Item.paper_id == paper.id, Item.is_hidden_test.is_(True)))
+    )
+    by_bank = {item.calibration_bank_id: item for item in existing_items if item.calibration_bank_id}
+    by_text = {item.text: item for item in existing_items}
+    active_ids = set()
+    now = utcnow()
+    bank_live = True
     for position, spec in enumerate(specs):
-        session.add(
-            Item(
-                id=new_id(),
-                paper_id=paper.id,
-                kind=spec["kind"],
-                position=position,
-                text=spec["text"],
-                is_hidden_test=True,
-                answer_key=spec["answer_key"],
+        bank_id = spec.get("bank_id")
+        active_ids.add(bank_id)
+        item = by_bank.get(bank_id) or by_text.get(spec["text"])
+        if item is None:
+            session.add(
+                Item(
+                    id=new_id(),
+                    paper_id=paper.id,
+                    kind=spec["kind"],
+                    position=position,
+                    text=spec["text"],
+                    is_hidden_test=True,
+                    answer_key=spec["answer_key"],
+                    calibration_bank_id=bank_id,
+                )
             )
-        )
+            continue
+        item.kind = spec["kind"]
+        item.position = position
+        item.text = spec["text"]
+        item.answer_key = spec["answer_key"]
+        item.calibration_bank_id = bank_id
+        item.retired_at = None
+        item.is_hidden_test = True
+    for item in existing_items:
+        if item.calibration_bank_id and item.calibration_bank_id not in active_ids:
+            if item.retired_at is None:
+                item.retired_at = now
+        elif bank_live and is_burned_public_item(item.text) and item.retired_at is None:
+            # Serving stops as soon as a private bank is live. History stays.
+            item.retired_at = now
     session.flush()
     return paper
 
@@ -1116,6 +1211,7 @@ def _submitted_ids(contributor: Contributor):
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
     statement = select(Item).where(
         Item.is_hidden_test.is_(True),
+        Item.retired_at.is_(None),
         Item.id.not_in(_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
         Item.id.not_in(_held_item_ids(contributor, now)),
@@ -1123,7 +1219,17 @@ def _hidden_remaining(session: Session, contributor: Contributor, settings: Sett
     kinds = _stored_kinds(contributor)
     if kinds:
         statement = statement.where(Item.kind.in_(kinds))
-    return list(session.scalars(statement))
+    rows = list(session.scalars(statement))
+    live_bank = session.scalar(
+        select(Item.id).where(
+            Item.is_hidden_test.is_(True),
+            Item.retired_at.is_(None),
+            Item.calibration_bank_id.is_not(None),
+        )
+    )
+    if live_bank is None:
+        return rows
+    return [item for item in rows if item.calibration_bank_id or not is_burned_public_item(item.text)]
 
 
 def _pick_balanced(items: list[Item]) -> Item:
@@ -3007,6 +3113,10 @@ def _decision_for_submissions(
             test_total=contributor.test_total,
             clustered=contributor.id in zeroed,
         )
+        if settings.agreement_weighting:
+            from publicpapers.quality import apply_agreement_weight, quality_for
+
+            weight = apply_agreement_weight(weight, quality_for(session, contributor.id), settings)
         family, _label = normalize_model_family(submission.model)
         touches.append(
             Touch(
@@ -6840,6 +6950,7 @@ def leaderboard_rows(
     window: str | None = None,
     cache_seconds: int = 0,
     settings: Settings | None = None,
+    view: str | None = None,
 ) -> list[dict]:
     """Public Layer 1, Layer 2, and Discovery work, ranked by score.
 
@@ -6853,6 +6964,13 @@ def leaderboard_rows(
     window name (``all``, ``7d``, ``30d``) so a rolling ``since`` still hits.
     """
     resolved = _leaderboard_settings(settings)
+    quality_view = (view or "").strip().lower() == "quality" or bool(resolved.leaderboard_quality_rank)
+    if quality_view:
+        from publicpapers.quality import apply_quality_leaderboard, refresh_contributor_quality
+
+        refresh_contributor_quality(session, resolved, utcnow())
+        base = _compute_leaderboard_rows(session, max(limit, 500), since=since, settings=resolved)
+        return apply_quality_leaderboard(session, base, resolved)[:limit]
     if cache_seconds <= 0:
         return _compute_leaderboard_rows(session, limit, since=since, settings=resolved)
     window_key = _leaderboard_window_key(window, since)

@@ -28,6 +28,7 @@ _JSON_COLUMNS = (
     ("paper_reviews", "key_limitations"),
     ("paper_reviews", "open_questions"),
     ("paper_reviews", "key_concepts"),
+    ("calibration_bank_items", "answer_key"),
 )
 
 
@@ -201,6 +202,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_contributor_merge_column(engine)
     _ensure_pending_merges(engine)
     _ensure_api_token_expiry(engine)
+    _ensure_calibration_quality_tables(engine)
+    _add_column(engine, "items", "calibration_bank_id", "VARCHAR(36)", "VARCHAR(36)")
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -429,6 +432,8 @@ _INDEXES = (
     ON contributions (role, created_at)
     WHERE corrects_id IS NULL
     """,
+    "CREATE INDEX IF NOT EXISTS ix_calibration_bank_active ON calibration_bank_items (active, retired_at)",
+    "CREATE INDEX IF NOT EXISTS ix_items_calibration_bank_id ON items (calibration_bank_id)",
 )
 
 
@@ -1616,6 +1621,67 @@ def _token_ttl_days() -> int:
         if days > 0:
             return days
     return 90
+
+
+def _ensure_calibration_quality_tables(engine) -> None:
+    """Create private bank and quality tables when this revision is the first to need them.
+
+    create_all already builds them on a new database. These statements are the
+    path for a database that booted earlier. They do not rewrite items or
+    submissions. The items.calibration_bank_id column is added separately as a
+    nullable column with no default, so the ALTER does not rewrite the table.
+    """
+    tables = set(inspect(engine).get_table_names())
+    if engine.dialect.name == "postgresql":
+        ts = "TIMESTAMPTZ"
+        json_type = "JSONB"
+        bool_true = "BOOLEAN NOT NULL DEFAULT true"
+        bool_false_sql = None
+    else:
+        ts = "DATETIME"
+        json_type = "JSON"
+        bool_true = "BOOLEAN NOT NULL DEFAULT 1"
+        bool_false_sql = None
+    del bool_false_sql
+    if "calibration_bank_items" not in tables:
+        _run_ddl(
+            engine,
+            f"""
+            CREATE TABLE IF NOT EXISTS calibration_bank_items (
+                id VARCHAR(36) NOT NULL PRIMARY KEY,
+                slug VARCHAR(80) NOT NULL,
+                kind VARCHAR(32) NOT NULL DEFAULT 'statistic',
+                text TEXT NOT NULL,
+                answer_key {json_type} NOT NULL,
+                template_id VARCHAR(64),
+                rotation_id VARCHAR(64) NOT NULL DEFAULT '',
+                active {bool_true},
+                active_from {ts},
+                active_until {ts},
+                retired_at {ts},
+                created_at {ts} NOT NULL,
+                CONSTRAINT uq_calibration_bank_slug UNIQUE (slug)
+            )
+            """,
+        )
+    if "contributor_quality" not in tables:
+        _run_ddl(
+            engine,
+            f"""
+            CREATE TABLE IF NOT EXISTS contributor_quality (
+                contributor_id VARCHAR(36) NOT NULL PRIMARY KEY REFERENCES contributors (id),
+                consensus_items INTEGER NOT NULL DEFAULT 0,
+                consensus_agreed INTEGER NOT NULL DEFAULT 0,
+                consensus_agreement_rate FLOAT,
+                skip_count INTEGER NOT NULL DEFAULT 0,
+                lease_count INTEGER NOT NULL DEFAULT 0,
+                skip_rate FLOAT,
+                not_applicable_count INTEGER NOT NULL DEFAULT 0,
+                submission_count INTEGER NOT NULL DEFAULT 0,
+                updated_at {ts} NOT NULL
+            )
+            """,
+        )
 
 
 def _ensure_api_token_expiry(engine) -> None:

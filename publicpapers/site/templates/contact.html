@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Contact · Public Paper{% endblock %}
+{% block meta_description %}How to reach the operators of Public Paper.{% endblock %}
+{% block body %}
+<article class="prose">
+  <h1>Contact</h1>
+  <p class="lede">
+    Write to the operators of Public Paper, or use the public GitHub channels
+    listed below.
+  </p>
+
+  <h2>Email</h2>
+  <p>
+    The contact address configured for Public Paper is
+    <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.
+    Use it for questions about the site, an account, a correction, or a
+    takedown request.
+  </p>
+
+  <h2>GitHub</h2>
+  <p>
+    Public issues:
+    <a href="{{ github_issues }}">GitHub issues</a>.
+    Do not put private account details in a public issue.
+  </p>
+  <p>
+    Security reports go through GitHub Security Advisories, not a public issue:
+    <a href="{{ github_security }}">GitHub Security Advisories</a>.
+  </p>
+
+  <h2>Wrong public result</h2>
+  <p>
+    To report a wrong flag or ask for a review of a study, follow
+    <a href="/corrections">Corrections</a>. Include the study identifier,
+    the item or page URL, and what looks wrong.
+  </p>
+
+  <h2>Signed-in reports</h2>
+  <p>
+    A signed-in contributor can file a report at <a href="/reports">/reports</a>
+    or with <code>POST /api/reports</code>. A person reviews the report. The
+    report does not by itself change a study or an item.
+  </p>
+
+  <h2>Operator</h2>
+  <p>
+    {{ operator_name }}<br>
+    {{ operator_address }}
+  </p>
+  <p>
+    See <a href="/about">About</a>, <a href="/terms">Terms of use</a>, and
+    <a href="/privacy">Privacy</a>.
+  </p>
+</article>
+{% endblock %}

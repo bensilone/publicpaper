@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Corrections · Public Paper{% endblock %}
+{% block meta_description %}How to report a wrong Public Paper result or request a review of a study.{% endblock %}
+{% block body %}
+<article class="prose">
+  <h1>Corrections and takedown requests</h1>
+  <p class="lede">
+    Public Paper results describe whether reported numbers are internally
+    consistent with the public document. They do not describe intent.
+  </p>
+
+  <h2>What a result means</h2>
+  <p>
+    An item is one piece taken from a study. After independent contributors
+    agree and the server recomputes the printed numbers, the public result is
+    consistent, inconsistent, or not applicable. An inconsistent result means
+    the printed values do not reconcile under the comparison that was run.
+    It is not a statement about why the numbers were printed that way.
+  </p>
+
+  <h2>How to report a wrong result</h2>
+  <p>Send a note that includes:</p>
+  <ul>
+    <li>The study identifier, such as a DOI or PMCID, or the Public Paper page URL</li>
+    <li>The item, quote, or finding URL if you have it</li>
+    <li>What looks wrong, and where the public document or public record shows that</li>
+    <li>A way to reply, if you are writing by email</li>
+  </ul>
+  <p>Where to send it:</p>
+  <ul>
+    <li>Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a></li>
+    <li>A public GitHub issue at <a href="{{ github_issues }}">GitHub issues</a>, if the note can be public</li>
+    <li>If you are signed in, <a href="/reports">/reports</a> or <code>POST /api/reports</code></li>
+  </ul>
+  <p>
+    A signed-in report is a note for a person to read. It does not by itself
+    edit a study, an item, or a field.
+  </p>
+
+  <h2>Authors and publishers</h2>
+  <p>
+    Authors, publishers, and readers may request a review of a public result
+    or ask that a page be taken down. Use the same channels and include the
+    same identifiers. Public Paper does not contact authors on its own.
+    A request from an author or publisher is reviewed in the same way as any
+    other correction request.
+  </p>
+
+  <h2>What happens next</h2>
+  <p>
+    A person reads the request. Review is by recomputation from the public
+    document and from the public records Public Paper already uses, such as
+    Crossref or OpenAlex. If the confirmed result is wrong, the operator can
+    reopen the item so it can be submitted again. The earlier submission stays
+    on file and no longer counts toward confirmation. The server recomputes
+    the item. If the confirmation bar is no longer met, the public label is
+    removed. If a later confirmation lands on a different result, the public
+    page shows that result.
+  </p>
+  <p>
+    When a metadata correction is applied, the item's metadata history records
+    the previous value, the new value, and the time. A correction of a public
+    result is noted in the same spirit: the public page should show the
+    current confirmed result, and a removed label should no longer appear as
+    a confirmed finding.
+  </p>
+  <p>
+    A request does not guarantee that a label will change. The public result
+    changes only when recomputation and the usual confirmation rules support
+    that change, or when the operator removes a result that should not have
+    been shown.
+  </p>
+
+  <h2>Response</h2>
+  <p>
+    Requests are read by a person. Public Paper does not publish a response
+    deadline. Timing depends on the request, the public documents involved,
+    and whether the item needs to be submitted again. If you need to add
+    information, reply on the same email thread or GitHub issue.
+  </p>
+
+  <h2>Takedown</h2>
+  <p>
+    If a page should not remain public, say so in the request and explain why,
+    for example because the source document is no longer openly readable or
+    because the page identifies a study incorrectly. The operator reviews
+    takedown requests with the same identifiers listed above.
+  </p>
+
+  <p>
+    Contact: <a href="/contact">Contact</a>.
+    See also <a href="/about">About</a> and <a href="/how-it-works">How it works</a>.
+  </p>
+</article>
+{% endblock %}

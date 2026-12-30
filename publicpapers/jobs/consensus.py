@@ -248,19 +248,36 @@ def run_consensus(
     session.commit()
     log.info("consensus phase=maintenance")
     try:
-        from publicpapers.jobs.maintenance import run_maintenance
-
-        bind = session.get_bind()
-        engine = bind.engine if hasattr(bind, "engine") else bind
-        factory = make_session_factory(engine)
-        maintained = run_maintenance(engine, factory)
-        log.info(
-            "consensus phase=maintenance done skipped=%s credits=%s questions=%s elapsed=%.2f",
-            maintained["skipped"],
-            maintained["credits"],
-            maintained["questions"],
-            time.perf_counter() - clock,
+        from publicpapers.jobs.maintenance import (
+            CONSENSUS_SKIP_AFTER_SECONDS,
+            budget_seconds,
+            run_maintenance,
         )
+
+        consensus_elapsed = time.perf_counter() - clock
+        if consensus_elapsed > CONSENSUS_SKIP_AFTER_SECONDS:
+            log.info(
+                "consensus phase=maintenance skipped: consensus elapsed=%.2f limit=%s",
+                consensus_elapsed,
+                CONSENSUS_SKIP_AFTER_SECONDS,
+            )
+        else:
+            bind = session.get_bind()
+            engine = bind.engine if hasattr(bind, "engine") else bind
+            factory = make_session_factory(engine)
+            maintained = run_maintenance(
+                engine,
+                factory,
+                budget_seconds=budget_seconds(settings),
+            )
+            log.info(
+                "consensus phase=maintenance done skipped=%s stopped=%s credits=%s questions=%s elapsed=%.2f",
+                maintained["skipped"],
+                maintained.get("stopped", False),
+                maintained["credits"],
+                maintained["questions"],
+                time.perf_counter() - clock,
+            )
     except Exception as exc:
         log.warning("maintenance skipped: %s", type(exc).__name__)
     citation_limit = int(getattr(settings, "citation_expand_per_consensus", 0) or 0)

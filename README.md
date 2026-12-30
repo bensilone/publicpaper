@@ -190,7 +190,12 @@ docker compose run --rm api maintenance run
 
 The hourly consensus job already runs that pass at the end of
 `python -m publicpapers consensus`. Existing Cloud Run job args stay
-`-m,publicpapers,consensus`. No job-args change is required. A Postgres
+`-m,publicpapers,consensus`. No job-args change is required. The pass is
+capped at 90 seconds of wall clock
+(`PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS`) and is skipped when consensus
+itself has already used more than 420 seconds. Watermarks are saved after
+each batch so the next hourly run resumes the backlog. A maintenance
+failure is logged and does not change the consensus exit code. A Postgres
 advisory lock lets only one maintenance run write at a time. Credits for
 newly confirmed items are written in the same transaction as confirmation;
 the backfill repairs older rows.

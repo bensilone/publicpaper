@@ -395,9 +395,15 @@ python -m publicpapers maintenance run
 The command takes a Postgres advisory lock, walks bounded batches with
 statement timeouts, and stores watermarks in `job_watermarks`
 (`maint_credits`, `maint_questions`, `maint_code`). The hourly consensus
-job already runs this pass. Leave the consensus job args as
-`-m,publicpapers,consensus`. To run maintenance on its own schedule,
-create a separate Cloud Run job with args `-m,publicpapers,maintenance,run`.
+job already runs this pass, capped at 90 seconds
+(`PUBLICPAPERS_MAINTENANCE_BUDGET_SECONDS`). If consensus itself has
+already used more than 420 seconds, maintenance is skipped so the 600
+second job timeout is not at risk. Each batch commits its watermark, so
+the next hourly run resumes. A maintenance error is logged and consensus
+still exits with its own status. Leave the consensus job args as
+`-m,publicpapers,consensus`. Changing those args or the job timeout is
+not required. To run maintenance on its own schedule, create a separate
+Cloud Run job with args `-m,publicpapers,maintenance,run`.
 Do not add that work back to the web service command.
 
 The same command retires title-less references that have never been

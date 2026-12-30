@@ -407,20 +407,6 @@ button:hover, .button:hover { text-decoration: underline; text-underline-offset:
 
 .steps h3 { margin: 0.45rem 0 0.25rem; font-size: 1.15rem; }
 
-.check-note {
-  margin-top: 1.4rem;
-  width: 100%;
-  max-width: none;
-  background: var(--bg-elev);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 1rem 1.1rem;
-}
-
-.check-note h3 { margin: 0 0 0.35rem; }
-
-.check-note p { margin: 0.4rem 0; color: var(--ink); }
-
 .steps p, .muted, .activity, .chip-note, .paper-meta { color: var(--muted); }
 
 .activity { font-variant-numeric: tabular-nums; }
@@ -1851,12 +1837,59 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   }
 }
 
-.featured-findings { margin: 1.6rem 0 2rem; }
+.featured-findings { margin: 1.2rem 0 1.4rem; }
 .featured-headline {
-  margin: 0 0 1rem;
-  font-size: 1.15rem;
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
   font-weight: 600;
 }
+.impact-row-home {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.impact-card.impact-card-compact {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0.75rem 0.85rem 0.8rem;
+}
+.impact-card.impact-card-week { border-color: var(--hue-amber); }
+.impact-week-badge {
+  margin: 0 0 0.4rem;
+  color: var(--hue-amber);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.impact-card-compact .impact-kicker { margin: 0 0 0.4rem; }
+.impact-card-compact .impact-before-after {
+  margin: 0 0 0.4rem;
+  font-size: 0.98rem;
+}
+.impact-card-compact .impact-title-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0 0 0.3rem;
+  font-size: 0.98rem;
+  line-height: 1.3;
+}
+.impact-compact-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.4rem;
+  margin: 0 0 0.45rem;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.impact-compact-link { margin: auto 0 0; }
+.impact-compact-link a { font-weight: 600; }
 .impact-card .paper-meta,
 .impact-card .impact-stats,
 .impact-card .study-links {
@@ -1872,7 +1905,6 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
   padding: 0;
   margin: 1rem 0 0;
 }
-.impact-wall-home { margin-top: 0.9rem; }
 .impact-card {
   background: var(--bg-elev);
   border: 1px solid var(--line);
@@ -2019,6 +2051,19 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 @media (max-width: 800px) {
   .impact-wall { grid-template-columns: 1fr; }
   .impact-card-hero .impact-before-after { font-size: 1.15rem; }
+  .impact-row-home {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    gap: 0.7rem;
+    padding-bottom: 0.2rem;
+    -webkit-overflow-scrolling: touch;
+  }
+  .impact-row-home > li {
+    flex: 0 0 min(86%, 18.5rem);
+    scroll-snap-align: start;
+    min-width: 0;
+  }
   .findings-filters input[type="number"] { width: 100%; }
   .findings-table-desktop { display: none; }
   .findings-stack {

@@ -8,9 +8,17 @@ never the authors.
 from __future__ import annotations
 
 import math
+import re
 
 from publicpapers.impact import changes_conclusion, discrepancy_size
 from publicpapers.labels import LABEL_DETAIL, label_text as _label_text
+
+_QUOTE_MEAN = re.compile(
+    r"(?:mean|average|m)\s*(?:score|value)?\s*(?:was|of|=|:)?\s*([0-9]+(?:\.[0-9]+)?)",
+    re.IGNORECASE,
+)
+_QUOTE_N = re.compile(r"\bn\s*=\s*([0-9]+)", re.IGNORECASE)
+_QUOTE_SD = re.compile(r"\b(?:sd|s\.d\.)\s*=\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 
 # One plain-English line per check kind that exists on public findings.
 CHECK_EXPLANATIONS = {
@@ -89,9 +97,58 @@ def explanation_for(check: str, label: str, evidence: dict | None = None) -> str
     return "The printed values do not match the values recomputed from the paper."
 
 
+def _present(value: object) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def fill_reported_values(evidence: dict | None, quote: str | None = None) -> dict:
+    """Copy evidence and fill mean, n, and sd from aliases or the printed quote."""
+    filled = dict(evidence) if isinstance(evidence, dict) else {}
+    if filled.get("mean") is None:
+        for key in ("reported_mean", "printed_mean", "mean_reported"):
+            if filled.get(key) is not None:
+                filled["mean"] = filled[key]
+                break
+    if filled.get("n") is None:
+        for key in ("sample_size", "N", "n_reported"):
+            if filled.get(key) is not None:
+                filled["n"] = filled[key]
+                break
+    if filled.get("sd") is None:
+        for key in ("reported_sd", "printed_sd"):
+            if filled.get(key) is not None:
+                filled["sd"] = filled[key]
+                break
+    text = " ".join((quote or "").split())
+    if text:
+        if filled.get("mean") is None:
+            match = _QUOTE_MEAN.search(text)
+            if match:
+                filled["mean"] = match.group(1)
+        if filled.get("n") is None:
+            match = _QUOTE_N.search(text)
+            if match:
+                filled["n"] = int(match.group(1))
+        if filled.get("sd") is None:
+            match = _QUOTE_SD.search(text)
+            if match:
+                filled["sd"] = match.group(1)
+    return filled
+
+
+def has_concrete_values(evidence: dict | None, label: str | None = None, quote: str | None = None) -> bool:
+    """True when the reported side of the card shows an actual printed number."""
+    line = before_after_line(fill_reported_values(evidence, quote), label)
+    reported = line.split("→", 1)[0]
+    return any(ch.isdigit() for ch in reported)
+
+
 def before_after_line(evidence: dict | None, label: str | None = None) -> str:
     """Two-second before/after sentence."""
-    evidence = evidence if isinstance(evidence, dict) else {}
+    evidence = fill_reported_values(evidence)
     check = str(evidence.get("check") or "")
     name = label or ""
 
@@ -118,16 +175,20 @@ def before_after_line(evidence: dict | None, label: str | None = None) -> str:
         return left
 
     if check == "grim":
-        mean = evidence.get("mean")
-        n = evidence.get("n")
+        mean = _present(evidence.get("mean"))
+        n = _present(evidence.get("n"))
         if mean is not None and n is not None:
             return f"Reported mean = {mean} with n = {n} → this mean cannot occur for integer scores"
+        if mean is not None:
+            return f"Reported mean = {mean} → this mean cannot occur for integer scores of this sample size"
+        if n is not None:
+            return f"Reported n = {n} → this mean cannot occur for integer scores of this sample size"
         return "Reported mean → this mean cannot occur for integer scores of this sample size"
 
     if check == "grimmer":
-        mean = evidence.get("mean")
-        sd = evidence.get("sd")
-        n = evidence.get("n")
+        mean = _present(evidence.get("mean"))
+        sd = _present(evidence.get("sd"))
+        n = _present(evidence.get("n"))
         bits = []
         if mean is not None:
             bits.append(f"mean = {mean}")
@@ -580,7 +641,11 @@ def share_text(*, title: str, journal: str | None, year: int | None, line: str) 
 
 def decorate_card(row: dict, *, paper=None) -> dict:
     """Attach card fields to a public finding dict."""
-    evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+    evidence = fill_reported_values(
+        row.get("evidence") if isinstance(row.get("evidence"), dict) else {},
+        str(row.get("quote") or ""),
+    )
+    row["evidence"] = evidence
     check = str(row.get("check") or evidence.get("check") or "")
     label = str(row.get("label") or "")
     item_id = str(row.get("item_id") or row.get("id") or "")

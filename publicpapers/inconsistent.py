@@ -15,7 +15,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.fields import FIELD_LABELS
-from publicpapers.finding_cards import decorate_card, finding_permalink
+from publicpapers.finding_cards import decorate_card, finding_permalink, has_concrete_values
 from publicpapers.impact import discrepancy_size, impact_score
 from publicpapers.labels import FLAG_LABELS, finding_tier, label_text
 from publicpapers.models import CorpusPaper, Item, Paper
@@ -106,45 +106,81 @@ def _scorecard_map(session: Session, paper_ids: list[str]) -> dict[str, dict]:
     return cards
 
 
+def _write_impact_score(item: Item, paper: Paper, *, now: datetime) -> tuple[float, float]:
+    evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
+    discrepancy = discrepancy_size(evidence, item.confirmed_label)
+    score = impact_score(
+        evidence=evidence,
+        label=item.confirmed_label,
+        cited_by_count=paper.cited_by_count,
+        confirmed_at=as_utc(item.confirmed_at) if item.confirmed_at is not None else None,
+        supporters=item.supporter_count,
+        now=now,
+    )
+    return score, discrepancy
+
+
 def refresh_impact_scores(session: Session, *, now: datetime | None = None, limit: int = SCORE_REFRESH_LIMIT) -> int:
-    """Recompute stored scores for eligible findings. Bounded so a refresh stays cheap."""
+    """Score unscored rows, then a bounded slice of rows whose stored score changed.
+
+    A snapshot refresh never rewrites every eligible finding. Missing scores
+    are filled first so older rows are not stranded behind the newest 5,000.
+    """
     current = now or utcnow()
-    rows = session.execute(
+    budget = max(0, int(limit))
+    updated = 0
+    missing = session.execute(
         select(Item, Paper)
         .join(Paper, Paper.id == Item.paper_id)
-        .where(*_eligible_clauses())
-        .order_by(Item.confirmed_at.desc(), Item.id)
-        .limit(limit)
+        .where(*_eligible_clauses(), Item.impact_score.is_(None))
+        .order_by(Item.confirmed_at.asc(), Item.id)
+        .limit(budget)
     ).all()
-    updated = 0
-    for item, paper in rows:
-        evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
-        item.discrepancy_rel = discrepancy_size(evidence, item.confirmed_label)
-        item.impact_score = impact_score(
-            evidence=evidence,
-            label=item.confirmed_label,
-            cited_by_count=paper.cited_by_count,
-            confirmed_at=as_utc(item.confirmed_at) if item.confirmed_at is not None else None,
-            supporters=item.supporter_count,
-            now=current,
-        )
+    for item, paper in missing:
+        score, discrepancy = _write_impact_score(item, paper, now=current)
+        item.impact_score = score
+        item.discrepancy_rel = discrepancy
         updated += 1
+    remaining = budget - updated
+    if remaining > 0:
+        scored_count = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Item)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(*_eligible_clauses(), Item.impact_score.is_not(None))
+            )
+            or 0
+        )
+        if scored_count:
+            offset = (int(current.timestamp()) // 1800 * remaining) % scored_count
+            changed = session.execute(
+                select(Item, Paper)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(*_eligible_clauses(), Item.impact_score.is_not(None))
+                .order_by(Item.id)
+                .offset(offset)
+                .limit(remaining)
+            ).all()
+            if len(changed) < remaining and offset:
+                changed.extend(
+                    session.execute(
+                        select(Item, Paper)
+                        .join(Paper, Paper.id == Item.paper_id)
+                        .where(*_eligible_clauses(), Item.impact_score.is_not(None))
+                        .order_by(Item.id)
+                        .limit(remaining - len(changed))
+                    ).all()
+                )
+            for item, paper in changed:
+                score, discrepancy = _write_impact_score(item, paper, now=current)
+                if item.impact_score != score or item.discrepancy_rel != discrepancy:
+                    item.impact_score = score
+                    item.discrepancy_rel = discrepancy
+                    updated += 1
     if updated:
         session.flush()
     return updated
-
-
-def ensure_impact_scores(session: Session) -> None:
-    """Fill missing scores without rewriting the whole set on every request."""
-    missing = session.scalar(
-        select(Item.id)
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*_eligible_clauses(), Item.impact_score.is_(None))
-        .limit(1)
-    )
-    if missing is None:
-        return
-    refresh_impact_scores(session)
 
 
 def _public_row(item: Item, paper: Paper, journal: str | None) -> dict:
@@ -259,7 +295,6 @@ def list_inconsistent_findings(
     year: str = "",
     q: str = "",
 ) -> dict:
-    ensure_impact_scores(session)
     view = view if view in VIEWS else "cards"
     sort = sort if sort in SORTS else "impact"
     kind = kind if kind in _FINDING_KIND_VALUES else ""
@@ -360,34 +395,65 @@ def findings_href(
     return "/findings?" + urlencode(params)
 
 
-def featured_findings(session: Session, *, extra: int = FEATURED_EXTRA) -> dict:
-    """Finding of the week plus the next highest-impact cards."""
-    ensure_impact_scores(session)
-    now = utcnow()
-    week_ago = now - timedelta(days=7)
-    week_row = session.execute(
-        select(Item, Paper)
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*_eligible_clauses(), Item.confirmed_at >= week_ago)
-        .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
-        .limit(1)
-    ).first()
-    if week_row is None:
-        week_row = session.execute(
+def _item_has_concrete_values(item: Item) -> bool:
+    evidence = item.confirmed_evidence if isinstance(item.confirmed_evidence, dict) else {}
+    return has_concrete_values(evidence, item.confirmed_label, item.confirmed_quote)
+
+
+def _featured_candidates(session: Session, *, since: datetime | None = None, limit: int = 250) -> list[tuple[Item, Paper]]:
+    clauses = list(_eligible_clauses())
+    if since is not None:
+        clauses.append(Item.confirmed_at >= since)
+    return list(
+        session.execute(
             select(Item, Paper)
             .join(Paper, Paper.id == Item.paper_id)
-            .where(*_eligible_clauses())
+            .where(*clauses)
             .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
-            .limit(1)
-        ).first()
-    featured_id = week_row[0].id if week_row is not None else None
-    extra_rows = session.execute(
-        select(Item, Paper)
-        .join(Paper, Paper.id == Item.paper_id)
-        .where(*_eligible_clauses(), *((Item.id != featured_id,) if featured_id else ()))
-        .order_by(Item.impact_score.desc().nullslast(), Item.confirmed_at.desc(), Item.id)
-        .limit(extra)
-    ).all()
+            .limit(limit)
+        ).all()
+    )
+
+
+def _unique_paper_rows(rows: list[tuple[Item, Paper]]) -> list[tuple[Item, Paper]]:
+    """Keep one card per paper, preferring a card that shows printed numbers."""
+    chosen: dict[str, tuple[Item, Paper]] = {}
+    order: list[str] = []
+    for item, paper in rows:
+        current = chosen.get(paper.id)
+        if current is None:
+            chosen[paper.id] = (item, paper)
+            order.append(paper.id)
+            continue
+        current_item, _current_paper = current
+        if _item_has_concrete_values(item) and not _item_has_concrete_values(current_item):
+            chosen[paper.id] = (item, paper)
+    ranked = [chosen[paper_id] for paper_id in order]
+    ranked.sort(
+        key=lambda pair: (
+            0 if _item_has_concrete_values(pair[0]) else 1,
+            -(pair[0].impact_score or 0.0),
+            -(as_utc(pair[0].confirmed_at).timestamp() if pair[0].confirmed_at is not None else 0.0),
+            pair[0].id,
+        )
+    )
+    return ranked
+
+
+def featured_findings(session: Session, *, extra: int = FEATURED_EXTRA) -> dict:
+    """Finding of the week plus the next highest-impact cards, one per paper."""
+    now = utcnow()
+    week_ago = now - timedelta(days=7)
+    week_rows = _unique_paper_rows(_featured_candidates(session, since=week_ago))
+    if not week_rows:
+        week_rows = _unique_paper_rows(_featured_candidates(session))
+    week_row = week_rows[0] if week_rows else None
+    featured_paper_id = week_row[1].id if week_row is not None else None
+    extra_rows = [
+        row
+        for row in _unique_paper_rows(_featured_candidates(session))
+        if featured_paper_id is None or row[1].id != featured_paper_id
+    ][:extra]
     paper_ids = []
     if week_row is not None:
         paper_ids.append(week_row[1].id)

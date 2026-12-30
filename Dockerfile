@@ -10,7 +10,10 @@ RUN --mount=type=bind,source=requirements.txt,target=requirements.txt \
 
 FROM python:3.12-slim AS runtime
 WORKDIR /app
-RUN addgroup --system --gid 1001 appgroup && \
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends fonts-dejavu-core && \
+    rm -rf /var/lib/apt/lists/* && \
+    addgroup --system --gid 1001 appgroup && \
     adduser --system --uid 1001 --ingroup appgroup appuser && \
     mkdir -p /data && chown 1001:1001 /data
 COPY --from=build --chown=1001:1001 /opt/venv /opt/venv

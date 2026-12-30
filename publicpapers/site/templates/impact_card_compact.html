@@ -1,0 +1,30 @@
+<article class="impact-card impact-card-compact{% if week %} impact-card-week{% endif %}">
+  {% if week %}
+  <p class="impact-week-badge">Finding of the week</p>
+  {% endif %}
+  <p class="impact-kicker">
+    <span class="chip chip-flagged">Inconsistent</span>
+    {% if card.check_label %}<span class="chip chip-open">{{ card.check_label }}</span>{% endif %}
+  </p>
+  <p class="impact-before-after">
+    {% set parts = card.before_after.split("→", 1) %}
+    <span class="impact-reported"><s>{{ parts[0] | trim }}</s></span>
+    {% if parts | length > 1 %}
+    <span class="impact-arrow" aria-hidden="true">→</span>
+    <span class="impact-recomputed">{{ parts[1] | trim }}</span>
+    {% endif %}
+  </p>
+  <h3 class="impact-title impact-title-clamp">{{ card.title }}</h3>
+  <p class="impact-compact-meta">
+    {% if card.journal %}<span>{{ card.journal }}</span>{% endif %}
+    {% if card.journal and card.year %}<span aria-hidden="true">·</span>{% endif %}
+    {% if card.year %}<span>{{ card.year }}</span>{% endif %}
+    {% if card.journal or card.year %}<span aria-hidden="true">·</span>{% endif %}
+    {% if card.cited_by_count %}
+    <span>Cited {{ "{:,}".format(card.cited_by_count) }} time{% if card.cited_by_count != 1 %}s{% endif %}</span>
+    {% else %}
+    <span>Cited 0 times</span>
+    {% endif %}
+  </p>
+  <p class="impact-compact-link"><a href="{{ card.permalink }}">View finding</a></p>
+</article>

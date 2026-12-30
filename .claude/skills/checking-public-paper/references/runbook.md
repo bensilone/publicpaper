@@ -16,6 +16,7 @@ All commands run in the working directory.
 - Update the user about every 15 minutes: `python3 stats.py` and `python3 run_stats.py`.
   `stats.py` also releases orphaned leases (they appear after lease timeouts and block slots).
 - Workers wait for a free lease slot (`open/`), so `429 lease_cap` should be rare. A steady stream of them means leases exist that the folder does not know about: run `stats.py`.
+- A lease call that times out can leave a lease no worker received. `w.py` releases such a lease when a later `lease_cap` names it, at least 75 s after first seeing it (logged in `guard.jsonl` as `orphan_release`). It cannot tell these from leases held elsewhere, so run one working directory per account at a time.
 - `PP_REVIEW_SHARE` (default 0.2) is the share of lease calls that ask for a paper review.
 - Hourly and at the end: spawn an auditor (Opus tier): `Read <workdir>/brief_audit.md and follow it for submissions from <ISO time>.` It drafts reports; it sends nothing.
 

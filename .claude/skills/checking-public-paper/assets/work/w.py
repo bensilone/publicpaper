@@ -6,6 +6,22 @@ D=pp.D; os.makedirs(D+"/items",exist_ok=True)
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 def add(f,r): open(D+"/"+f,"a").write(json.dumps(r)+"\n")
 def save(n,o): json.dump(o,open(f"{D}/items/{n}.json","w"),indent=1)
+ORPHAN_AFTER=75   # seconds: longer than the 60 s call timeout, so no call that could still deliver the lease is running
+def free_orphans(message,slot,until):
+    """lease_cap names every open lease. One that no worker of ours ever received (its lease call timed out) is released, 75 s after it was first seen."""
+    d=D+"/orphans"; os.makedirs(d,exist_ok=True); freed=0
+    for lid in re.findall(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",str(message or "")):
+        ours=lambda: os.path.exists(f"{D}/open/{lid}") or os.path.exists(f"{D}/items/{lid}.lease.json")
+        if ours(): continue
+        f=f"{d}/{lid}"
+        try: os.close(os.open(f,os.O_CREAT|os.O_EXCL)); continue      # first sighting: it may be on its way to another worker
+        except FileExistsError: pass
+        if time.time()-os.path.getmtime(f)<ORPHAN_AFTER or time.time()>until or ours(): continue
+        s,_=pp.call("POST",f"/api/assignments/{lid}/release",{"reason":"skip"})
+        add("guard.jsonl",{"ts":now(),"slot":slot,"lease_id":lid,"why":"orphan_release","status":s})
+        if s==0: break                     # server not answering: do not wait for more timeouts
+        freed+=s in (200,201,204,404,409,410)
+    return freed
 def retry(method,path,body,slot,budget=50):
     op="lease" if path.startswith("/api/assignments?") else path.rsplit("/",1)[-1]
     t0=time.time()
@@ -14,7 +30,7 @@ def retry(method,path,body,slot,budget=50):
         if s not in (0,429,503): return s,d
         add("errors.jsonl",{"ts":now(),"slot":slot,"status":s,"error":err,"message":str(d.get("message") or "")[:300],"op":op,"attempt":i+1,"secs":round(time.time()-t1,1),"retry_after":d.get("_retry_after")})
         if s==0 and op=="lease": return s,d   # may have created a lease we cannot see; stats.py releases it
-        if err=="lease_cap": w=random.uniform(3,7)
+        if err=="lease_cap": w=1 if op=="lease" and free_orphans(d.get("message"),slot,t0+budget) else random.uniform(3,7)
         elif err=="unavailable": w=min(30,8*2**i)*random.uniform(.5,1)
         else: w=min(20,2*2**i)*random.uniform(.5,1)
         try: w=max(w,min(60,float(d.get("_retry_after") or 0)))

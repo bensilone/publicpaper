@@ -14,6 +14,7 @@ In a script in work/<slot>/ (first line: import sys; sys.path.insert(0,"<workdir
   ref(lid,title,authors,year,doi)   heed its CHECK line: it lists names you may have missed (no author printed at all: [], no_author=True, note=;
                                     a printed DOI that is only the containing book's: leave doi out, book_doi=True, note=)
   na(lid,reason,considered=[..])
+  rows(lid,"grim"/"grimmer",..) refuses when one smaller n fits every row of a group (missing answers); n_ok=True only if the text rules that out
 Every builder takes quote=, note=, benign=. An override flag is never set for you: pass verified=["authors_verified"] only after
 w.py printed NOT SENT for that lease and you checked what it asked (also names_, group_, ci_, pvalue_ and method_verified)."""
 import json,math,os,re,subprocess,sys
@@ -196,6 +197,14 @@ def grimmer(e):
         close=True
     if close: return None,s+": SD is close to the largest the scale allows; recompute by hand"
     return False,s+": no integer sample gives this SD"
+def other_n(g):
+    """g: grim/grimmer rows of one printed n. -> the one smaller n that fits every row, if that can hardly be chance, else None"""
+    n=int(val(g[0]["n"])); ms=range(max(2,n//2),n)
+    if len(g)<6 or n>=200 or not ms or sum(grimmer(e)[0] is False for e in g)<2: return None
+    fit={m:sum(grimmer({**e,"n":str(m)})[0] is True for e in g) for m in ms}; full=[m for m in ms if fit[m]==len(g)]
+    if len(full)!=1: return None
+    rest=[k for m,k in fit.items() if m!=full[0]]; rate=(sum(rest)+1)/(len(rest)*len(g)+1)      # how often a row fits a wrong n
+    return full[0] if rate**len(g)*len(ms)<.01 else None
 def _rate(x):
     s=str(x).strip(); pc=s.endswith("%"); s=s.rstrip("% "); v=val(s); a,b=bin_(s); k=100 if pc or v>1 else 1
     return a/k,b/k
@@ -240,12 +249,15 @@ def _stars(e):
         ok=lo<th[i][0] and hi>=(th[i-1][0] if i else 0.0)
     return ok,[(D(0) if ok else D(1),ok,f"marker {m} with p between {lo:.3g} and {hi:.3g}")]
 CONST="fits with 1.959964 but the server uses 1.96"
+def _asym(e):
+    B,L,H=[bin_(e[k]) for k in ("beta","ci_low","ci_high")]
+    return not (B[0]-L[1]<H[1]-B[0] and H[0]-B[1]<B[1]-L[0])
 def _regci(e):
     """beta, SE and interval without a statistic, by the server's rule: 1.96 unless a t row prints its df."""
     t=e.get("test") or "z"; s=f"{e['beta']} se {e['se']}, printed CI {e['ci_low']} to {e['ci_high']}"
     if e.get("method") in ("bootstrap","percentile") or (t=="t" and not e.get("df") and e.get("method") not in ("z","wald")): return None,[(D(0),None,s+": the server does not compare this interval (t without df, or bootstrap)")]
     B,q,L,H=[bin_(e[k]) for k in ("beta","se","ci_low","ci_high")]
-    if not (B[0]-L[1]<H[1]-B[0] and H[0]-B[1]<B[1]-L[0]): return None,[(D(0),None,s+": interval not symmetric around beta, the server gives not_applicable")]
+    if _asym(e): return None,[(D(0),None,s+": interval not symmetric around beta, the server gives not_applicable")]
     fit=lambda k: B[0]-k*q[1]<L[1] and B[1]-k*q[0]>=L[0] and B[0]+k*q[0]<H[1] and B[1]+k*q[1]>=H[0]
     if t=="t" and e.get("df"):
         from scipy import stats as S
@@ -290,6 +302,11 @@ def recompute(e):
         out=[(abs(v-abs(val(e["statistic"]))),ok,f"{e['beta']}/{e['se']}={v:.3f}, printed {e['statistic']}")]
         if e.get("test")=="z" or e.get("df"):
             if e.get("p"): l,x=pcheck(e); f=l=="consistent"; ok&=f; out.append((D(0) if f else D(1),f,x))
+            m=re.fullmatch(r"\s*[pP]?\s*=?\s*(\.?\d[\d.,]*)\s*",str(e.get("p") or ""))
+            if m and q[0]>0 and e.get("comparison") in (None,"="):     # the server takes p from beta/SE, not from the printed statistic
+                d=None if e.get("test")=="z" else float(val(e["df"])); tt="z" if d is None else "t"
+                hi,mid,lo=[_p(tt,float(x),d,None,e.get("tails",2)) for x in (b[0]/q[1],v,b[1]/q[0])]; a,z=map(float,bin_(m[1])); f=hi>=a and lo<=z; ok&=f
+                if not f: out.append((D(1),f,f"{e['beta']}/{e['se']} gives p {mid:.3g}, printed {e['p']}"))
             if e.get("ci_low") and e.get("ci_high"):
                 from scipy import stats as S
                 k=D("1.96") if e.get("test")=="z" else D(str(float(S.t.ppf(.975,float(val(e["df"])))))); B=bin_(e["beta"]); L,H=bin_(e["ci_low"]),bin_(e["ci_high"])
@@ -334,7 +351,40 @@ def _printed(x,q):
     if x.isdigit() and len(x)<4 and re.search(r"\bF\s*[\(\[]\s*%s,\d+(\.\d+)?\s*[\)\]]"%x,q): return True   # F(1,816): first df, not a thousands group
     if re.fullmatch(r"-?\d{4,}(\.\d+)?",x): a,_,b=x.lstrip("-").partition("."); return bool(f(f"{int(a):,}"+("."+b if b else "")) or f(f"{int(a):,}".replace(","," ")))
     return False
-def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_ok=False):
+def _sign_lost(x,q):
+    """a printed minus that follows a number and only spaces is a range dash to the server: it answers 422 to the negative value"""
+    x=dash(str(x).strip()); q=dash(q)
+    if not re.match(r"-\s?[\d.]",x): return False
+    y=re.escape(x[1:].strip()); b=[q[:m.start()].rstrip()[-1:] for m in re.finditer(rf"-\s*{y}(?!\d|[.·]\d)",q)]
+    return bool(b) and all(c and c in "0123456789." for c in b)
+def _padded(e):
+    """ratio and both limits printed with a 0 added: misfit at two decimals, fits at one"""
+    v=[str(e[k]) for k in ("estimate","ci_low","ci_high")]
+    return all(re.fullmatch(r"\d+[.·]\d0",x) for x in v) and recompute({**e,**{k:x[:-1] for k,x in zip(("estimate","ci_low","ci_high"),v)}})[0] is True
+# checks that only test a range: the note must not say that the other rows "recompute" (averages can be off the mean of their parts but inside the range)
+WORDS={"pooled_effect":("Totals outside the range of their subgroups: ","All other totals lie inside that range; whether they equal a mean of the subgroups is not tested by this check."),
+       "effect_ci":("Estimates outside their interval, or limits reversed: ","All other estimates lie inside their interval; this check tests nothing more.")}
+def _other_total(res,t):
+    """pct_count rows that misfit the total sent but fit one other total printed as n = N (cells under subgroup headers that are percents of the whole sample) -> (N, misfits explained, misfits)"""
+    cells=[(r["count"],r["percent"],val(e["total"])) for e,ok,_ in res if e["check"]=="pct_count" for r in e["rows"] if up(val(r["count"])*100/val(e["total"]),dp(r["percent"]))!=val(r["percent"])]
+    ns={D(x.replace(",","")) for x in re.findall(r"(?i)n\s*=\s*(\d{1,3}(?:,\d{3})+|\d+)(?![\d.,]*\d)",t)}|{D(x) for x in re.findall(r"(?i)\b(\d{2,6}) (?:participants|patients|subjects|respondents|women|men|children|students)\b",t)}
+    best=max(((sum(up(val(a)*100/n,dp(b))==val(b) for a,b,m in cells if n!=m),n) for n in ns if n>0),default=(0,0))
+    return best[1],best[0],len(cells)
+def _common_k(res):
+    """regression rows with interval, no df: one multiplier above 1.96 that fits nearly every row (t with a df the table does not print) -> (low, high, [misfits it explains]) or None"""
+    g=[]
+    for e,ok,parts in res:
+        if not (e.get("se") and e.get("ci_low") and e.get("ci_high")) or e.get("df") or (e.get("test") or "z")!="z" or _asym(e): continue
+        B,q,L,H=[bin_(e[k]) for k in ("beta","se","ci_low","ci_high")]
+        if q[0]<=0 or L[0]>=H[1]: continue
+        g.append((max((B[0]-L[1])/q[1],(H[0]-B[1])/q[1],(H[0]-L[1])/2/q[1]),min((B[1]-L[0])/q[0],(H[1]-B[0])/q[0],(H[1]-L[0])/2/q[0]),ok,parts))
+    if len(g)<8: return None
+    best=max((x[0] for x in g if D("1.96")<x[0]<D("2.2")),key=lambda k:sum(a<=k<=b for a,b,_,_ in g),default=None)
+    if best is None: return None
+    inn=[x for x in g if x[0]<=best<=x[1]]; expl=[p[2] for x in inn if x[2] is False for p in x[3] if p[1] is False]
+    if len(expl)<2 or len(inn)<.9*len(g): return None
+    return max(x[0] for x in inn),min(x[1] for x in inn),expl
+def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_ok=False,n_ok=False):
     _stale(lid); t=text(lid); q=t if quote is None else quote
     if q not in t: no("quote is not one contiguous span of the item text")
     if not ex: no("no rows")
@@ -358,18 +408,44 @@ def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_o
         if "location" in e and e["location"] not in q: no("the quote does not contain the location label "+e["location"])
         miss=[x for x in _numbers(e) if x and not _printed(x,q)] if e["check"] not in ("rng_match","reference","not_applicable") else []
         if miss: no(f"numbers not printed in the quote: {miss[:8]}")
+    if ex[0]["check"] not in ("rng_match","reference","not_applicable"):
+        lost=[x for e in ex for x in _numbers(e) if _sign_lost(x,q)]
+        if lost: no(f"{lost[:12]}: here the minus sign follows another number with only a space between, and the server then reads it as a range dash and answers 422. In pvals() with a two-tailed p send the statistic without its sign and say so in the note. In any other check never drop the sign: leave out that statistic, or both limits of that interval (the whole row if it is the estimate or beta), and name what was left out, recomputed by hand")
     if ex[0]["check"]=="grimmer":
         big=[e for e in ex if val(e["n"])>=200]     # not_diagnostic_at_this_sample_size
         if len(big)==len(ex): no("every row has n of 200 or more, where the server compares nothing for GRIMMER and answers not_applicable. Use another check the table supports (effect_ci if it prints means with confidence intervals); otherwise na() with this reason. If an SD or mean is impossible all the same, open the note with it")
         if big: print(f"CHECK: {len(big)} rows have n of 200 or more: the server gives them not_applicable. If one of them does not fit, say so in the note; never let it alone decide the label")
+    if any(e.get("p_method")=="wald" for e in ex) and not re.search("(?i)wald",q): no("p_method wald needs the word Wald in the quote: the server answers 422. Leave p_method out and check p yourself")
     if ex[0]["check"]=="regression_row":
+        off=[f"{e['beta']} ({e['ci_low']}, {e['ci_high']})" for e in ex if e.get("statistic") and e.get("se") and e.get("ci_low") and e.get("ci_high") and (e.get("test")=="z" or e.get("df")) and _asym(e)]
+        if off: no("interval not symmetric around beta: the server then answers not_applicable for the whole row and never compares the statistic or p. Drop ci_low and ci_high from these rows and name the intervals in the note: "+"; ".join(off[:12]))
         c96=[x[2] for r in res for x in r[2] if CONST in x[2]]
         if c96: no("rows that are right in the paper but that the server would flag, because it takes 1.96 for 1.959964. Leave them out and name them in the note, or send the table as effect_ci: "+"; ".join(c96[:12]))
+    if ex[0]["check"]=="ratio_ci":
+        pad=[x[2] for r in res if r[1] is False and _padded(r[0]) for x in r[2]]
+        if pad: no("rows whose ratio and both limits end in 0 and that fit at one decimal: they were rounded to one decimal and padded, so the misfit is not real. Leave them out and name them in the note: "+"; ".join(pad[:12]))
+    if ex[0]["check"]=="sig_stars" and any(r[1] is False for r in res) and re.search(r"(?i)\bcluster",t):
+        print("CHECK: standard errors are clustered. The server uses the normal distribution; with few clusters (regions, provinces, firms) a t test with clusters minus 1 df gives a larger p. Leave out, and name, each misfit whose marker fits that way.")
     if ex[0]["check"]=="sig_stars" and any(e.get("legend") and not {float(val(v)) for v in e["legend"].values()}<={float(x.replace("·",".")) for x in re.findall(r"\d*[.·]\d+|\d+",q)} for e in ex):
         print("CHECK: the legend thresholds are not printed as decimals (10%, 5%, 1%?). The server then compares nothing and gives not_applicable for every row. Use another check if the table supports one; otherwise na() with this reason, and name any marker that does not fit in its note. Never send 10, 5 and 1 as thresholds.")
     if ex[0]["check"]=="arm_sum":
         one=[x[2] for r in res if r[1] is False and all(dp(v)==0 for v in r[0]["parts"]+[r[0]["total"]]) for x in r[2] if x[0]<=D(len(r[0]["parts"])+1)/2]
-        if one: print("CHECK: small gaps in whole numbers. If the paper says these are weighted, modelled, measured or otherwise estimated amounts, the gap is rounding: leave those rows out and name them in the note. If they are real counts, send them: "+"; ".join(one[:8]))
+        if one: print("CHECK: small gaps in whole numbers. If these are percents that should add to 100, whole-number rounding explains the gap: leave the row out. If the paper says these are weighted, modelled, measured or otherwise estimated amounts, the gap is rounding: leave those rows out and name them in the note. If they are real counts, send them: "+"; ".join(one[:8]))
+    if ex[0]["check"]=="f1" and re.search(r"(?i)\u00b1|fold|macro|weighted|averag|\bmean\b|\bruns?\b",t):
+        r1=lambda x: sum(_rate(x))/2
+        low=[x[2] for r in res if r[1] is False and r1(r[0]["f1"])*(r1(r[0]["precision"])+r1(r[0]["recall"]))<2*r1(r[0]["precision"])*r1(r[0]["recall"]) for x in r[2]]
+        if low: print("CHECK: these F1 values are BELOW the harmonic mean, and the item mentions means, folds or averages. An F1 averaged over runs, folds or classes is normally a little below it, so a small gap is no error, but the server flags it. If these rows are such averages, leave them out and name them in the note; an F1 ABOVE the harmonic mean is not explained this way, send it: "+"; ".join(low[:8]))
+    if ex[0]["check"]=="pooled_effect" and any(r[1] is False for r in res):
+        print("CHECK: a total outside its subgroups is an error only if the text shows that the subgroups do not overlap and together make up the total. If it does not (mixed or unclassified members possible, weighted survey), leave the row out and name it in the note.")
+    if ex[0]["check"]=="grimmer":
+        pop=[x[2] for r in res if r[1] is False and r[0].get("sd_kind")!="population" and grimmer({**r[0],"sd_kind":"population"})[0] is True for x in r[2]]
+        if pop: print("CHECK: these SDs fit with divisor n instead of n-1. If the other rows of the table fit n-1, the misfit stands. If there are no other rows to tell, the SD formula is unknown and nothing is shown to be impossible: leave the row out and name it in the note: "+"; ".join(pop[:8]))
+    if ex[0]["check"]=="pct_count":
+        n_,k_,m_=_other_total(res,t)
+        if m_>=3 and k_>=.8*m_: print(f"CHECK: {k_} of {m_} misfits fit the printed total {n_} instead of the total you sent. The percents are then taken over {n_}, whatever the column header says: build those cells with total {n_}, say so in the note, and name the cells that use another total")
+    if ex[0]["check"]=="regression_row":
+        ck=_common_k(res)
+        if ck: print(f"CHECK: no df is printed, and one multiplier between {ck[0]:.3f} and {ck[1]:.3f} instead of 1.96 fits nearly every interval in this table: a t distribution with a df the table does not give. The server uses 1.96 and flags right rows. Leave these rows out and name them in the note; misfits not listed here stay in: "+"; ".join(ck[2][:12]))
     mis=[]
     for e,ok,parts in res:
         for gap,f,s in parts:
@@ -383,6 +459,10 @@ def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_o
         label=label or want
     elif c in ("grim","grimmer"):
         want="statistically_impossible" if mis else "consistent"
+        by={}
+        for e in [r[0] for r in res]: by.setdefault(str(e["n"]),[]).append(e)
+        alt=[f"{len(g)} rows printed with n {n} all fit n = {m}" for n,g in by.items() for m in [other_n(g)] if m]
+        if alt and not n_ok: no("; ".join(alt)+". So the likely cause is missing answers, not impossible values. Leave these rows out and name both n in the note; if no row is left, na() with this reason. Pass n_ok=True only if the item or its context says that nobody's answers are missing")
         if mis and (not label or not note): no("not possible for integer data: "+"; ".join(s for _,s in mis)+". Check the scale is integer-scored, then pass label= and note=")
         label=label or want
     elif c=="rng_match": label=label or no("rng_match needs label=")
@@ -393,15 +473,21 @@ def build(lid,ex,quote=None,note=None,label=None,benign=None,verified=(),limit_o
         off=[x[2] for e in ex if min(val(e[k]) for k in ("estimate","ci_low","ci_high"))>0 for x in [recompute({**e,"check":"ratio_ci"})[1][0]] if x[1] is False]
         if off: print("CHECK: if these are OR, RR or HR, ratio_ci applies (unless the method is exact, Firth, profile or bootstrap) and these are off the log midpoint: "+"; ".join(off[:12]))
     if mis:
-        auto="Rows that do not recompute from the printed values, largest gap first: "+"; ".join(s for _,s in mis)+"."
-        if not unsure: auto+=" All other rows checked recompute."
-        note=(note.rstrip()+" " if note else "")+auto
+        head=note.rstrip()+" " if note else ""
+        room=1900-len(head)   # server limit on the note is 2000; leave space for the lines added below
+        for k in range(len(mis),0,-1):
+            auto=WORDS.get(c,("Rows that do not recompute from the printed values, largest gap first: ",))[0]+"; ".join(s for _,s in mis[:k])
+            auto+=f"; and {len(mis)-k} further rows." if k<len(mis) else "."
+            if not unsure: auto+=WORDS.get(c,("","All other rows checked recompute."))[1].join((" ",""))
+            if len(auto)<=room: break
+        note=head+auto
     if total>40: note=(note.rstrip()+" " if note else "")+f"{total-sum(map(size,ex))} further rows were left out for the 40-row limit."
     b={"lease_id":lid,"quote":q}
     b.update({"extraction":ex[0]} if len(ex)==1 else {"extractions":ex}); b["label"]=label
     if mis and not benign: print("NOTE: misfits present: pass benign=[...] with the explanations you really checked")
     return _write(b,note,benign,verified)
 def _write(b,note,benign,verified):
+    if note and len(note)>2000: no(f"the note has {len(note)} characters and the server takes 2000: shorten your own part")
     if note: b["disproval_note"]=note
     if benign: b["benign_explanations_checked"]=list(benign)
     lid=b["lease_id"]
@@ -434,6 +520,8 @@ def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=
         if label not in ("reference_metadata_mismatch","retracted_citation") or not note: no(f"label {label} needs a note= with the printed evidence")
     if not title or sp(title) not in sp(q): no("title is not in the quote exactly as printed")
     if year and not re.search(r"(?<!\d)%s(?!\d)"%re.escape(str(year)),q): no(f"year {year} is not printed")
+    if year and (m:=re.search(r"[A-Za-z.]\s*\(\s*%s\s*\)\s*((?:19|20)\d\d)\s*;"%re.escape(str(year)),q)) and m[1]!=str(year): no(f"({year}) belongs to the journal name here (Rev Assoc Med Bras (1992) 2022;68): the year is {m[1]}")
+    if year and len(re.findall(r"(?<!\d)%s(?!\d)"%re.escape(str(year)),q))==1 and re.search(r"(?<!\d)%s-\d\d-\d\d\s+(?:https?:|www\.)"%re.escape(str(year)),q): no(f"{year} is printed only in the full date just before the URL. In this style that is the day the page was visited, not the publication year: leave the year out and say so in the note")
     if doi and doi not in q: no("doi is not in the quote exactly as printed")
     printed=re.search(r"\b10\.\d{4,9}/\S+",q)
     if book_doi:     # the only DOI is that of the containing book
@@ -448,6 +536,8 @@ def ref(lid,title,authors,year=None,doi=None,quote=None,label="consistent",note=
     if bool(pr)!=bool(et) and not (pr and etal_label): no("'et al.' is printed but not in the list (etal_label=True only if it is just a leading label, 'Ji et al. (2024) Ji HY ...', or the end of a second copy)" if pr else "'et al.' is in the list but not printed")
     if et and sp(et[0].strip()) not in sp(q): no(f"'et al' is not printed exactly as {et[0]!r}: copy the printed punctuation ('et al' or 'et al.')")
     if et and authors[-1] not in et: no("'et al.' goes last")
+    for a in authors:     # the server drops the full stop from the surname it looks for, but not from the quote; the whole name as printed is found
+        if a not in et and re.search(r"[^\W\d_]{2}\.[\s-]*\w",a.partition(",")[0]) and "," in a and sp(a.strip()) not in sp(q): no(f"{a!r} has a full stop inside the surname: the server finds it only if the whole name is copied exactly as printed, with the same spaces before and after the comma ('St. Abc , D. E.'). If the paper prints no comma there, it cannot be sent: release it")
     left=sp(q).replace(sp(title)," ¦ ",1); flat=left; pos=[]
     for a in authors:
         if a in et: continue

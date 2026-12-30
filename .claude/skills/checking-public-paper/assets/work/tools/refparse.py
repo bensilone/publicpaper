@@ -106,5 +106,7 @@ def parse(text):
         if len(ys)!=1: return None,"year unclear"
         # "2020 ; 287 ( 1936 ): 2020": the bracket after a volume can be an issue number
         if re.search(rf"\d\s*\(\s*{next(iter(ys))}\s*\)",first) and set(re.findall(rf"({YEAR})(?=\s*;)",first))-ys: return None,"year unclear"
+        # "Journal (1992) 2022;68": the bracketed year belongs to the journal name
+        if re.search(rf"\(\s*{YEAR}\s*\)\s*{YEAR}[^;.]{{0,12}};",first): return None,"year unclear"
         year=ys.pop()
     return {"title":title,"authors":authors,"year":year,"doi":doi},None

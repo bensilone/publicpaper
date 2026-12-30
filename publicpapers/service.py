@@ -3518,7 +3518,7 @@ def _evaluate_rows(
         session.commit()
         work = None
         if needs_record and not item.is_hidden_test:
-            work = resolver.resolve(normalized)
+            work = resolver.resolve(normalized, citation=item.text)
         label, evidence = run_check(
             normalized,
             item_kind=item.kind,

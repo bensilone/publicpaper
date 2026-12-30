@@ -75,6 +75,8 @@ class ResolvedWork:
     alternate_titles: list[str] = field(default_factory=list)
     years: list[int] = field(default_factory=list)
     kind: str = ""
+    # Printed DOI belongs to a different work than the citation text.
+    identifier_mismatch: bool = False
 
 
 def norm_doi(value: str | None) -> str:
@@ -631,6 +633,9 @@ def reference_result(
         evidence["authors_jaccard"] = 0.0
         evidence["authors_printed_matched"] = None
         evidence["year_matches"] = False
+        if work.identifier_mismatch:
+            evidence["doi_matches"] = False
+            return REFERENCE_METADATA_MISMATCH, evidence
         return REFERENCE_UNRESOLVED, evidence
 
     title_ok, similarity = best_title_match(title, work)
@@ -644,7 +649,10 @@ def reference_result(
         printed_matched = f"{matched}/{printed}"
     else:
         author_ok, jaccard, printed_matched = True, 1.0, None
-    if doi and work.doi and norm_doi(work.doi) != doi:
+    if work.identifier_mismatch:
+        # The printed DOI belongs to a different paper than the citation text.
+        doi_ok = False
+    elif doi and work.doi and norm_doi(work.doi) != doi:
         # The resolver was asked for this DOI, so a disagreement means the
         # record we got is not that DOI.
         doi_ok = False

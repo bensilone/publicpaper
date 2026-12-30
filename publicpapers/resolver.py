@@ -81,18 +81,112 @@ def _retry_delay(response: httpx.Response, default: float) -> float:
 
 
 class WorkResolver:
-    def resolve(self, extraction: dict) -> ResolvedWork:
+    def resolve(self, extraction: dict, citation: str | None = None) -> ResolvedWork:
         raise NotImplementedError
 
 
 class CrossrefResolver(WorkResolver):
-    def __init__(self, contact: str, retraction_dois: set[str] | None = None, client: httpx.Client | None = None):
+    def __init__(
+        self,
+        contact: str,
+        retraction_dois: set[str] | None = None,
+        client: httpx.Client | None = None,
+        check_cache=None,
+    ):
         self.contact = contact
         self.retraction_dois = {norm_doi(doi) for doi in (retraction_dois or set())}
         self.client = client or httpx.Client(timeout=20.0)
         self._cache: dict[str, ResolvedWork] = {}
+        self.check_cache = check_cache
 
-    def resolve(self, extraction: dict) -> ResolvedWork:
+    def resolve(self, extraction: dict, citation: str | None = None) -> ResolvedWork:
+        if citation and citation.strip():
+            checked = self._from_reference_check(extraction, citation)
+            if checked is not None:
+                return checked
+        return self._resolve_legacy(extraction, citation)
+
+    def check_references(self, references: list[str]) -> list[dict | None]:
+        """Prefetch checker results for one paper, in lists of at most 100."""
+        from publicpapers.reference_check import ReferenceChecker
+
+        checker = ReferenceChecker(
+            self.contact,
+            self.client,
+            cache=self.check_cache,
+            retraction_dois=self.retraction_dois,
+        )
+        return checker.check_references(references)
+
+    def _from_reference_check(self, extraction: dict, citation: str | None) -> ResolvedWork | None:
+        """Use OpenAlex /references/check when a printed reference is available.
+
+        ``not_found`` falls through to the existing lookup. It is not a mismatch.
+        A DOI that belongs to a different paper, and a retracted work, are kept.
+        """
+        from publicpapers.reference_check import (
+            ReferenceChecker,
+            doi_identifier_mismatch,
+            prepare_reference_text,
+            work_from_check_result,
+        )
+
+        text = prepare_reference_text(citation, extraction)
+        if not text:
+            return None
+        checker = ReferenceChecker(
+            self.contact,
+            self.client,
+            cache=self.check_cache,
+            retraction_dois=self.retraction_dois,
+        )
+        try:
+            result = checker.check_one(text)
+        except UpstreamError:
+            logger.info("upstream_fallback reference_check_to_legacy")
+            return None
+        if not isinstance(result, dict):
+            return None
+        status = str(result.get("status") or "")
+        mismatch = doi_identifier_mismatch(result)
+        if status == "found":
+            work = work_from_check_result(result, self.retraction_dois)
+            if work is None:
+                return None
+            doi = work.doi or norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else "")
+            if doi:
+                try:
+                    full = self._by_doi(doi)
+                except UpstreamError:
+                    full = None
+                if full is not None and full.found:
+                    full.retracted = bool(full.retracted or work.retracted)
+                    full.identifier_mismatch = mismatch
+                    return full
+            work.identifier_mismatch = mismatch
+            return work
+        if mismatch:
+            work = work_from_check_result(result, self.retraction_dois) or ResolvedWork(found=False)
+            work.identifier_mismatch = True
+            if not work.found:
+                # Keep the mismatch even when the citation text itself was not found.
+                work.found = True
+                ident_work = None
+                for item in result.get("identifiers") or []:
+                    if isinstance(item, dict) and str(item.get("status") or "") == "mismatch":
+                        ident_work = item.get("work") if isinstance(item.get("work"), dict) else None
+                        break
+                if ident_work:
+                    parsed = work_from_check_result({"work": ident_work, "identifiers": []}, self.retraction_dois)
+                    if parsed is not None:
+                        parsed.identifier_mismatch = True
+                        return parsed
+            return work
+        # not_found, uncertain, and error stay unresolved here so the existing
+        # Crossref / OpenAlex / Europe PMC lookup can still find the record.
+        return None
+
+    def _resolve_legacy(self, extraction: dict, citation: str | None = None) -> ResolvedWork:
         doi = norm_doi(extraction.get("doi") if isinstance(extraction.get("doi"), str) else "")
         if doi:
             cached = self._cache.get(doi)
@@ -102,8 +196,8 @@ class CrossrefResolver(WorkResolver):
             self._cache[doi] = work
             return work
         title = extraction.get("title") if isinstance(extraction.get("title"), str) else ""
-        if title.strip():
-            return self._search_without_doi(extraction, title.strip())
+        if title.strip() or (citation and citation.strip()):
+            return self._search_without_doi(extraction, title.strip(), citation)
         return ResolvedWork(found=False)
 
     def _headers(self) -> dict[str, str]:
@@ -218,15 +312,21 @@ class CrossrefResolver(WorkResolver):
             raise UpstreamError(code)
         return payload
 
-    def _search_without_doi(self, extraction: dict, title: str) -> ResolvedWork:
+    def _search_without_doi(self, extraction: dict, title: str, citation: str | None = None) -> ResolvedWork:
         """Match a citation that has no DOI on title.
 
         The query is the title, not the title plus every author. A source that
         has no record, or that rejects the query, is a miss. A timeout or a
         5xx is an outage for that source only. The search is an outage when
-        every source fails that way.
+        every source fails that way. The query is the full title, or the full
+        printed reference when the title was cut at 60 characters, capped at
+        1000 characters.
         """
-        short = " ".join(title.split())[:240]
+        from publicpapers.reference_check import search_query_text
+
+        short = search_query_text(title, citation)
+        if not short:
+            return ResolvedWork(found=False)
         year = extraction.get("year")
         if isinstance(year, str) and year.strip().isdigit():
             year = int(year.strip())
@@ -392,8 +492,8 @@ class FixedResolver(WorkResolver):
         self.work = work or ResolvedWork(found=False)
         self.error = error
 
-    def resolve(self, extraction: dict) -> ResolvedWork:
-        del extraction
+    def resolve(self, extraction: dict, citation: str | None = None) -> ResolvedWork:
+        del extraction, citation
         if self.error is not None:
             raise self.error
         return self.work

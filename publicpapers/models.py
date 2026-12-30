@@ -772,3 +772,17 @@ class ContributorQuality(Base):
     not_applicable_count: Mapped[int] = mapped_column(Integer, default=0)
     submission_count: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReferenceCheckCache(Base):
+    """Cached OpenAlex /references/check payload, keyed by normalized text hash.
+
+    Re-runs read this row instead of billing the same reference again. The
+    payload is the checker result, not the API key.
+    """
+
+    __tablename__ = "reference_check_cache"
+
+    text_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONValue)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

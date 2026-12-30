@@ -652,7 +652,20 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/sitemap.xml")
     def sitemap():
         base = settings.public_base_url.rstrip("/")
-        paths = ["/", "/how-it-works", "/new-research", "/lookup", "/findings", "/citations", "/leaderboard"]
+        paths = [
+            "/",
+            "/how-it-works",
+            "/about",
+            "/new-research",
+            "/lookup",
+            "/findings",
+            "/citations",
+            "/leaderboard",
+            "/terms",
+            "/privacy",
+            "/contact",
+            "/corrections",
+        ]
         urls = "\n".join(f"  <url><loc>{base}{path}</loc></url>" for path in paths)
         body = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1041,6 +1054,39 @@ def create_app(settings: Settings) -> FastAPI:
         )
         _set_homepage_cache_headers(response, snapshot_seconds)
         return response
+
+    def _site_page_context() -> dict:
+        return {
+            "contact_email": settings.contact_email,
+            "effective_date": "December 30, 2026",
+            "operator_name": "TWRAI LLC",
+            "operator_address": "501 E Kennedy Blvd, Ste 650, Tampa, FL 33602",
+            "github_issues": "https://github.com/bensilone/publicpaper/issues",
+            "github_security": "https://github.com/bensilone/publicpaper/security/advisories/new",
+            "clean_pass_weight": display_number(settings.clean_pass_weight),
+            "flag_weight": display_number(settings.flag_weight),
+            "min_model_families": display_number(settings.min_model_families),
+        }
+
+    @app.get("/about", response_class=HTMLResponse)
+    def about_page(request: Request):
+        return templates.TemplateResponse(request, "about.html", _site_page_context())
+
+    @app.get("/terms", response_class=HTMLResponse)
+    def terms_page(request: Request):
+        return templates.TemplateResponse(request, "terms.html", _site_page_context())
+
+    @app.get("/privacy", response_class=HTMLResponse)
+    def privacy_page(request: Request):
+        return templates.TemplateResponse(request, "privacy.html", _site_page_context())
+
+    @app.get("/contact", response_class=HTMLResponse)
+    def contact_page(request: Request):
+        return templates.TemplateResponse(request, "contact.html", _site_page_context())
+
+    @app.get("/corrections", response_class=HTMLResponse)
+    def corrections_page(request: Request):
+        return templates.TemplateResponse(request, "corrections.html", _site_page_context())
 
     @app.get("/how-it-works", response_class=HTMLResponse)
     def how_it_works(request: Request):

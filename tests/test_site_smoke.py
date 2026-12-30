@@ -89,6 +89,11 @@ def test_public_pages_render_without_banned_words(client):
         "/findings",
         "/leaderboard?window=30d",
         "/leaderboard?window=7d",
+        "/about",
+        "/terms",
+        "/privacy",
+        "/contact",
+        "/corrections",
     ]
     for path in pages:
         response = client.get(path)

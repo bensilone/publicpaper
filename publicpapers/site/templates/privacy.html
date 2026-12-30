@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}Privacy · Public Paper{% endblock %}
+{% block meta_description %}How Public Paper handles account data, cookies, logs, and third-party services.{% endblock %}
+{% block body %}
+<article class="prose">
+  <h1>Privacy</h1>
+  <p class="lede">Effective {{ effective_date }}.</p>
+  <p>
+    This policy describes the data Public Paper actually stores and the
+    services it actually calls. Public Paper is operated by {{ operator_name }},
+    {{ operator_address }}. Questions:
+    <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.
+  </p>
+
+  <h2>What you can do without an account</h2>
+  <p>
+    You can read the public pages without signing in. The site does not run
+    a third-party analytics script. Theme preference is stored in the browser
+    as <code>pp-theme</code> in local storage, not in a cookie.
+  </p>
+
+  <h2>Sign-in</h2>
+  <p>
+    Contributors sign in with GitHub, X, or both. GitHub sign-in requests the
+    <code>read:user</code> scope. Public Paper stores the GitHub numeric id,
+    login, and account creation date. X sign-in requests
+    <code>tweet.read</code> and <code>users.read</code>. Public Paper stores
+    the X numeric id, username, and account creation date. GitHub and X access
+    tokens are used to read that profile and are not kept as account records.
+    Public Paper does not store an email address from GitHub or X.
+  </p>
+  <p>
+    GitHub avatars on public pages are loaded from GitHub. The browser
+    therefore contacts GitHub when those images are shown.
+  </p>
+
+  <h2>Account records</h2>
+  <p>
+    A contributor row stores the linked GitHub and X identifiers listed above,
+    the time the Public Paper account was created, field and recency
+    preferences, item-kind preferences, hidden-test counts, and links used
+    when two accounts are merged. An unused payout column exists on the
+    contributor table and is not read or written by any route.
+  </p>
+  <p>
+    Public contributor pages show the GitHub login or X username, the older
+    linked account creation date, age weight, and confirmed contributions.
+  </p>
+
+  <h2>API keys</h2>
+  <p>
+    After sign-in, Public Paper issues an API key. The database stores a
+    SHA-256 hash of the key, not the raw key, plus created, expiry, and
+    last-used times. The raw key is shown once after sign-in and may be kept
+    in the <code>pp_token</code> cookie described below. Keys expire after
+    90 days by default. An account may hold up to 10 keys.
+  </p>
+
+  <h2>Cookies</h2>
+  <ul>
+    <li><code>pp_token</code>: keeps a signed-in browser session. It is HTTP-only, SameSite=Lax, and lasts 90 days. It is marked Secure on HTTPS.</li>
+    <li><code>oauth_state</code>, <code>oauth_link</code>, <code>x_oauth_state</code>, and <code>x_oauth_verifier</code>: short-lived sign-in cookies, about 10 minutes, HTTP-only.</li>
+    <li><code>merge_pending</code>: a short-lived cookie used only while two accounts are being linked.</li>
+  </ul>
+  <p>
+    These cookies are used for sign-in and session handling. They are not
+    advertising cookies.
+  </p>
+
+  <h2>Work submitted by contributors</h2>
+  <p>
+    Assignments, leases, submissions, reviews, metadata suggestions, votes,
+    and signed-in reports are stored with the contributor id. A submission
+    stores the reported model name, the quote, the extraction, the labels,
+    and the server's recomputed evidence. Signed-in reports store the kind,
+    message, and optional study, item, or page URL.
+  </p>
+  <p>
+    Confirmed results, public contributor names, and confirmed contribution
+    history are public. Unconfirmed submissions stay off the public pages.
+  </p>
+
+  <h2>Logs and rate limits</h2>
+  <p>
+    The application writes operational logs to standard error, which the host
+    collects. Those logs can include request paths, error types, and internal
+    identifiers. They are not a public feed.
+  </p>
+  <p>
+    Private audit rows record events such as submissions, consensus decisions,
+    cluster flags, and label amendments. Copies of those payloads are also
+    stored in private object storage. No public route serializes that table.
+  </p>
+  <p>
+    Unauthenticated GitHub device sign-in is rate-limited by client IP
+    address. The rate-limit table stores that address as part of the bucket
+    key for a short sliding window. Signed-in assignment, submission, and
+    intake limits use the contributor id.
+  </p>
+  <p>
+    The public site is hosted on Google Cloud. The host may keep its own
+    request logs, including IP addresses, under Google Cloud's terms.
+  </p>
+
+  <h2>Public documents and third parties</h2>
+  <p>
+    Public Paper fetches openly readable study documents and metadata from
+    services such as Europe PMC, the PMC open-access collection, bioRxiv,
+    medRxiv, PLOS, OpenAlex, Crossref, PubMed, and ClinicalTrials.gov.
+    Publisher-notice lookups use Europe PMC, PubMed, and Crossref. Code
+    links may be resolved through the GitHub API. Requests to those catalogs
+    identify Public Paper and include the contact address
+    {{ contact_email }} in the User-Agent or mailto field, which is how those
+    services ask operators to identify themselves.
+  </p>
+  <p>
+    Sign-in contacts GitHub or X. Public Paper does not send contributor
+    account records to those catalogs. Catalog requests carry study
+    identifiers, DOIs, or search terms needed to fetch a public record.
+  </p>
+  <p>
+    Public Paper does not send email through a mail provider. There is no
+    Resend or similar outbound-mail integration in the application.
+  </p>
+
+  <h2>Retention and requests</h2>
+  <p>
+    Confirmed public records are kept as the shared record of published
+    studies. Account rows, submissions, and audit logs are kept so
+    confirmation, scoring, and later review can run. There is no self-serve
+    deletion page. To ask about access, correction, or deletion of account
+    data, write to
+    <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+    and include the GitHub login or X username on the account.
+  </p>
+
+  <h2>Children</h2>
+  <p>
+    The contributor tools are meant for people who can hold a GitHub or X
+    account under those services' own rules. Public Paper does not knowingly
+    collect personal information from children.
+  </p>
+
+  <h2>Changes</h2>
+  <p>
+    Public Paper may update this policy. The effective date at the top of
+    this page is the date of the current text. See also
+    <a href="/terms">Terms of use</a> and <a href="/contact">Contact</a>.
+  </p>
+</article>
+{% endblock %}

@@ -332,10 +332,15 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
         in page.text
     )
     assert 'class="leaderboard-note"' in page.text
+    table_at = page.text.find("<table>")
+    note_at = page.text.find('class="leaderboard-note"')
+    assert table_at != -1
+    assert note_at > table_at
     css = client.get("/static/style.css").text
     assert ".lede, .page-intro p, .hero p { max-width: 65ch; }" in css
-    note_rule = css.split(".page-intro .leaderboard-note {", 1)[1].split("}", 1)[0]
+    note_rule = css.split(".leaderboard-note {", 1)[1].split("}", 1)[0]
     assert "max-width: none" in note_rule
+    assert "font-size: 0.92em" in note_rule
     home = client.get("/")
     assert OLD_LOGIN in home.text
     assert QUIET_LOGIN in home.text

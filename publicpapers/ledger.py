@@ -106,14 +106,43 @@ def _is_credit_conflict(exc: IntegrityError) -> bool:
     )
 
 
+class SeqLockBusy(Exception):
+    """The consensus or maintenance path could not take the seq lock without waiting."""
+
+
+def _ledger_lock_mode(session: Session) -> str:
+    mode = str(session.info.get("ledger_lock") or "wait")
+    if mode in {"none", "try", "wait"}:
+        return mode
+    return "wait"
+
+
+def _try_lock_seq_append(session: Session) -> bool:
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": SEQ_LOCK}))
+
+
 def _lock_seq_append(session: Session) -> None:
     """Serialize seq allocation for this transaction on Postgres.
 
-    The wait is bounded by lock_timeout. A caller that has not set one gets 3s
-    so boot and request paths cannot sit on this lock until Cloud Run gives up.
+    Web requests set ``ledger_lock=none`` and never take this lock. Unique
+    ``contributions.seq`` plus the retry loop keep concurrent inserts honest.
+    The consensus job sets ``ledger_lock=try`` and skips the write when the
+    lock is busy. Other callers still wait, bounded by lock_timeout. A caller
+    that has not set one gets 3s so boot cannot sit on this lock until Cloud
+    Run gives up.
     """
     bind = session.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
+        return
+    mode = _ledger_lock_mode(session)
+    if mode == "none":
+        return
+    if mode == "try":
+        if not _try_lock_seq_append(session):
+            raise SeqLockBusy()
         return
     current = str(session.scalar(text("SHOW lock_timeout")) or "0")
     if current in {"0", "0ms"}:
@@ -281,14 +310,18 @@ def credit_confirmed_items(session: Session, items: list[Item]) -> int:
     for contributor_id, item in pending:
         if (contributor_id, item.id) in existing:
             continue
-        if _insert_credit(
-            session,
-            contributor_id=contributor_id,
-            role="confirmed_check",
-            target_type="check",
-            target_id=item.id,
-            summary=f"Confirmed check {item.kind}",
-        ):
+        try:
+            inserted = _insert_credit(
+                session,
+                contributor_id=contributor_id,
+                role="confirmed_check",
+                target_type="check",
+                target_id=item.id,
+                summary=f"Confirmed check {item.kind}",
+            )
+        except SeqLockBusy:
+            break
+        if inserted:
             added += 1
             existing.add((contributor_id, item.id))
     return added
@@ -342,14 +375,18 @@ def backfill_confirmed_checks(
                 continue
             if (contributor_id, item.id) in existing:
                 continue
-            if _insert_credit(
-                session,
-                contributor_id=contributor_id,
-                role="confirmed_check",
-                target_type="check",
-                target_id=item.id,
-                summary=f"Confirmed check {item.kind}",
-            ):
+            try:
+                inserted = _insert_credit(
+                    session,
+                    contributor_id=contributor_id,
+                    role="confirmed_check",
+                    target_type="check",
+                    target_id=item.id,
+                    summary=f"Confirmed check {item.kind}",
+                )
+            except SeqLockBusy:
+                return added
+            if inserted:
                 added += 1
                 existing.add((contributor_id, item.id))
     return added

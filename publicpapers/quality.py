@@ -55,6 +55,17 @@ def quality_for(session: Session, contributor_id: str) -> ContributorQuality | N
     return session.get(ContributorQuality, contributor_id)
 
 
+def qualities_for(session: Session, contributor_ids) -> dict[str, ContributorQuality]:
+    """Load stored quality rows for a batch. An empty table is a miss, not an error."""
+    ids = [contributor_id for contributor_id in contributor_ids if contributor_id]
+    if not ids:
+        return {}
+    return {
+        row.contributor_id: row
+        for row in session.scalars(select(ContributorQuality).where(ContributorQuality.contributor_id.in_(ids)))
+    }
+
+
 def _was_deciding_vote(
     session: Session,
     item: Item,
@@ -128,11 +139,30 @@ def _was_deciding_vote(
     return decision.fingerprint != item.confirmed_fingerprint or decision.label != item.confirmed_label
 
 
-def refresh_contributor_quality(session: Session, settings: Settings, now: datetime) -> int:
-    """Recompute stored agreement and skip rates for every contributor."""
+def refresh_contributor_quality(
+    session: Session,
+    settings: Settings,
+    now: datetime,
+    *,
+    after_id: str = "",
+    limit: int | None = None,
+    progress: dict | None = None,
+) -> int:
+    """Recompute stored agreement and skip rates.
+
+    ``after_id`` and ``limit`` make the walk incremental so the consensus job
+    can commit small batches. Request handlers must not call this.
+    """
     from publicpapers.service import consensus_fingerprint, consensus_label
 
-    contributors = list(session.scalars(select(Contributor).where(Contributor.merged_into_id.is_(None))))
+    statement = (
+        select(Contributor)
+        .where(Contributor.merged_into_id.is_(None), Contributor.id > (after_id or ""))
+        .order_by(Contributor.id)
+    )
+    if limit is not None:
+        statement = statement.limit(max(0, int(limit)))
+    contributors = list(session.scalars(statement))
     written = 0
     for person in contributors:
         submissions = list(
@@ -210,6 +240,12 @@ def refresh_contributor_quality(session: Session, settings: Settings, now: datet
         row.updated_at = now
         written += 1
     session.flush()
+    last_id = contributors[-1].id if contributors else (after_id or "")
+    finished = limit is None or len(contributors) < int(limit)
+    if progress is not None:
+        progress["last_id"] = last_id
+        progress["finished"] = finished
+        progress["written"] = written
     return written
 
 
@@ -230,11 +266,6 @@ def farming_signals(session: Session, settings: Settings, now: datetime) -> list
     eligibility, or assignment.
     """
     del settings
-    refresh_needed = session.scalar(select(ContributorQuality.contributor_id).limit(1)) is None
-    if refresh_needed:
-        from publicpapers.config import Settings as SettingsCls
-
-        refresh_contributor_quality(session, SettingsCls(), now)
     qualities = _quality_map(session)
     people = {
         row.id: row
@@ -307,31 +338,49 @@ def farming_signals(session: Session, settings: Settings, now: datetime) -> list
 
 def agreed_confirmed_checks(session: Session, contributor_id: str) -> int:
     """Confirmed checks whose fingerprint and label match the stored consensus."""
+    return agreed_confirmed_checks_map(session, [contributor_id]).get(contributor_id, 0)
+
+
+def agreed_confirmed_checks_map(session: Session, contributor_ids) -> dict[str, int]:
+    """Batch version of ``agreed_confirmed_checks`` for the quality leaderboard."""
     from publicpapers.service import consensus_fingerprint, consensus_label
 
+    ids = [contributor_id for contributor_id in contributor_ids if contributor_id]
+    counts = {contributor_id: 0 for contributor_id in ids}
+    if not ids:
+        return counts
     rows = list(
         session.scalars(
             select(Submission).where(
-                Submission.contributor_id == contributor_id,
+                Submission.contributor_id.in_(ids),
                 Submission.voided_at.is_(None),
                 Submission.in_confirmed_result.is_(True),
             )
         )
     )
-    agreed = 0
+    item_ids = {row.item_id for row in rows}
+    items = {
+        row.id: row
+        for row in session.scalars(select(Item).where(Item.id.in_(item_ids)))
+    } if item_ids else {}
+    paper_ids = {item.paper_id for item in items.values()}
+    papers = {
+        row.id: row
+        for row in session.scalars(select(Paper).where(Paper.id.in_(paper_ids)))
+    } if paper_ids else {}
     for submission in rows:
-        item = session.get(Item, submission.item_id)
+        item = items.get(submission.item_id)
         if item is None or item.is_hidden_test or item.confirmed_at is None:
             continue
-        paper = session.get(Paper, item.paper_id)
+        paper = papers.get(item.paper_id)
         if paper is None or paper.source == "calibration" or not paper.public:
             continue
         if (
             consensus_fingerprint(submission) == item.confirmed_fingerprint
             and consensus_label(submission, item) == item.confirmed_label
         ):
-            agreed += 1
-    return agreed
+            counts[submission.contributor_id] = counts.get(submission.contributor_id, 0) + 1
+    return counts
 
 
 def apply_quality_leaderboard(session: Session, rows: list[dict], settings: Settings) -> list[dict]:
@@ -350,11 +399,15 @@ def apply_quality_leaderboard(session: Session, rows: list[dict], settings: Sett
         (row.github_login or row.x_username): row
         for row in session.scalars(select(Contributor).where(Contributor.merged_into_id.is_(None)))
     }
+    agreed_map = agreed_confirmed_checks_map(
+        session,
+        [person.id for person in people.values()],
+    )
     rescored = []
     for row in rows:
         person = people.get(row.get("login"))
         quality = qualities.get(person.id) if person is not None else None
-        agreed = agreed_confirmed_checks(session, person.id) if person is not None else 0
+        agreed = agreed_map.get(person.id, 0) if person is not None else 0
         factor = agreement_factor(
             quality.consensus_agreement_rate if quality is not None else None,
             quality.consensus_items if quality is not None else 0,

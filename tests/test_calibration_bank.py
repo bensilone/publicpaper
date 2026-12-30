@@ -119,5 +119,17 @@ def test_import_retires_burned_items_once_private_bank_is_live(client):
         )
         assert burned is not None
         assert burned.retired_at is not None
+        burned.retired_at = None
+        session.commit()
+        from publicpapers.service import retire_burned_public_hidden_tests
+
+        retire_burned_public_hidden_tests(session)
+        session.commit()
+        session.refresh(burned)
+        assert burned.retired_at is not None
+        ensure_hidden_tests(session, client.app.state.storage, client.app.state.settings)
+        session.commit()
+        session.refresh(burned)
+        assert burned.retired_at is not None
     finally:
         session.close()

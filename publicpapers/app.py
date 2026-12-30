@@ -392,6 +392,9 @@ def create_app(settings: Settings) -> FastAPI:
                     idle=WEB_IDLE_IN_TRANSACTION,
                 )
                 ensure_hidden_tests(session, app.state.storage, settings)
+                from publicpapers.service import retire_burned_public_hidden_tests
+
+                retire_burned_public_hidden_tests(session)
                 session.commit()
             except Exception as exc:
                 session.rollback()
@@ -484,6 +487,9 @@ def create_app(settings: Settings) -> FastAPI:
     def db_session():
         session: Session = app.state.Session()
         session.info["defer_storage"] = []
+        # Request path must not wait on the ledger seq advisory lock. Consensus
+        # credits in short try-lock transactions; a missed credit is backfilled.
+        session.info["ledger_lock"] = "none"
         try:
             apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
             yield session
@@ -1043,7 +1049,7 @@ def create_app(settings: Settings) -> FastAPI:
                 session,
                 since=since,
                 window=name,
-                cache_seconds=0 if rank_view == "quality" else settings.stats_cache_seconds,
+                cache_seconds=settings.stats_cache_seconds,
                 settings=settings,
                 view=rank_view,
             )
@@ -1895,11 +1901,8 @@ def create_app(settings: Settings) -> FastAPI:
         _admin=Depends(require_admin),
         session: Session = Depends(db_session),
     ):
-        from publicpapers.quality import quality_report_rows, refresh_contributor_quality
-        from publicpapers.service import utcnow
+        from publicpapers.quality import quality_report_rows
 
-        refresh_contributor_quality(session, settings, utcnow())
-        session.commit()
         return {"contributors": quality_report_rows(session)}
 
     @app.get("/api/admin/farming")
@@ -1907,13 +1910,10 @@ def create_app(settings: Settings) -> FastAPI:
         _admin=Depends(require_admin),
         session: Session = Depends(db_session),
     ):
-        from publicpapers.quality import farming_signals, refresh_contributor_quality
+        from publicpapers.quality import farming_signals
         from publicpapers.service import utcnow
 
-        now = utcnow()
-        refresh_contributor_quality(session, settings, now)
-        session.commit()
-        return {"accounts": farming_signals(session, settings, now), "monitoring_only": True}
+        return {"accounts": farming_signals(session, settings, utcnow()), "monitoring_only": True}
 
     def _session_contributor(request: Request, session: Session):
         """The signed-in contributor, or None when the browser has no valid key."""
@@ -2591,7 +2591,7 @@ def create_app(settings: Settings) -> FastAPI:
                 session,
                 since=since,
                 window=name,
-                cache_seconds=0 if rank_view == "quality" else settings.stats_cache_seconds,
+                cache_seconds=settings.stats_cache_seconds,
                 settings=settings,
                 view=rank_view,
             )

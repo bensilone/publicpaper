@@ -21,6 +21,7 @@ from publicpapers.service import new_id, utcnow
 from publicpapers.uptime.classify import (
     CATALOG_STATUSES,
     ProbeResult,
+    api_content_ok,
     combine_site_state,
     url_record_state,
 )
@@ -58,7 +59,9 @@ def check_site(site: Site, probe: ProbeFn) -> tuple[ProbeResult, ProbeResult, li
     extras: list[tuple[str, str, ProbeResult]] = []
     if _needs_extra_probes(home, article):
         extras = _extra_probes(site, probe)
-    state = combine_site_state(home, article, tuple(item[2] for item in extras))
+    edge = tuple(item[2] for item in extras if item[0] != "health")
+    api = next((item[2] for item in extras if item[0] == "health"), None)
+    state = combine_site_state(home, article, edge, api)
     return home, article, extras, state
 
 
@@ -155,8 +158,12 @@ def _extra_probes(site: Site, probe: ProbeFn) -> list[tuple[str, str, ProbeResul
         result = check_url(url, probe, method=method)
         if role == "head" and result.status_code in {405, 501}:
             result = check_url(url, probe, method="GET")
+        if role == "health" and result.state in {"up", "slow"} and not api_content_ok(result):
+            result = ProbeResult("blocked", result.status_code, result.response_ms, "invalid_api", False, result.body)
         extras.append((role, url, result))
-        if result.state in {"up", "slow"}:
+        # Keep going after a robots/favicon/HEAD 200. Those can be CDN cache.
+        # Stop early only when the service API itself returned valid JSON.
+        if role == "health" and api_content_ok(result):
             break
         time.sleep(SITE_GAP_SECONDS)
     return extras

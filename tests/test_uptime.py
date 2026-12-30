@@ -54,7 +54,11 @@ def test_site_states_from_two_urls():
     assert combine_site_state(_probe("up"), missing) == "up"
     assert combine_site_state(_probe("fail", None, 10, "timeout"), missing) == "down"
     robots = _probe("up")
-    assert combine_site_state(_probe("blocked", 403, 20, "http_403"), _probe("blocked", 403, 20, "http_403"), (robots,)) == "up"
+    assert combine_site_state(_probe("blocked", 403, 20, "http_403"), _probe("blocked", 403, 20, "http_403"), (robots,)) == "reachable"
+    api = ProbeResult("up", 200, 40, None, False, b'{"hitCount":1}')
+    assert combine_site_state(_probe("blocked", 403, 20, "http_403"), _probe("blocked", 403, 20, "http_403"), (robots,), api) == "up"
+    bad_api = ProbeResult("up", 200, 40, None, False, b"<html>cdn</html>")
+    assert combine_site_state(_probe("blocked", 403, 20, "http_403"), _probe("blocked", 403, 20, "http_403"), (robots,), bad_api) == "reachable"
 
 
 def test_uptime_percent_excludes_blocked():
@@ -90,7 +94,7 @@ def test_empty_uptime_page_and_json(client):
     assert "Research site uptime" in page.text
     assert "No checks have been recorded yet." in page.text
     assert "us-east1" in page.text
-    assert "Reachable means the site answered" in page.text
+    assert "Reachable means the checker could not read a real page" in page.text
     assert "7-day" in page.text
     assert "30-day" in page.text
     assert 'property="og:title"' in page.text
@@ -468,4 +472,60 @@ def test_404_article_does_not_degrade_check_round(client):
     hal = next(item for item in data["sites"] if item["id"] == "hal")
     assert hal["state"] == "up"
     assert data["counts"]["degraded"] == 0
+
+
+def test_robots_200_is_reachable_not_up(client):
+    from publicpapers.uptime.check import run_check_round
+    from publicpapers.uptime.sites import Site
+
+    sites = (
+        Site("wiley", "Wiley Online Library", "Wiley", "Wiley", "https://onlinelibrary.wiley.com/", "https://onlinelibrary.wiley.com/doi/1"),
+    )
+
+    def probe(url: str) -> ProbeResult:
+        if url.endswith("/robots.txt") or url.endswith("/favicon.ico"):
+            return classify_probe(status_code=200, response_ms=40, error_type=None, body=b"User-agent: *")
+        return classify_probe(status_code=403, response_ms=30, error_type=None, body=b"forbidden")
+
+    session = client.app.state.Session()
+    try:
+        run_check_round(session, probe=probe, sites=sites, workers=1)
+    finally:
+        session.close()
+    reset_uptime_cache()
+    wiley = next(item for item in client.get("/api/uptime").json()["sites"] if item["id"] == "wiley")
+    assert wiley["state"] == "reachable"
+
+
+def test_api_json_can_mark_site_up(client):
+    from publicpapers.uptime.check import run_check_round
+    from publicpapers.uptime.sites import Site
+
+    sites = (
+        Site(
+            "figshare",
+            "figshare",
+            "Digital Science",
+            "Data repositories",
+            "https://figshare.com/",
+            "https://figshare.com/articles/1",
+            "https://api.figshare.com/v2/articles?page_size=1",
+        ),
+    )
+
+    def probe(url: str) -> ProbeResult:
+        if "api.figshare.com" in url:
+            return classify_probe(status_code=200, response_ms=50, error_type=None, body=b'[{"id":1}]')
+        if url.endswith("/robots.txt") or url.endswith("/favicon.ico"):
+            return classify_probe(status_code=200, response_ms=20, error_type=None, body=b"ok")
+        return classify_probe(status_code=403, response_ms=30, error_type=None, body=b"forbidden")
+
+    session = client.app.state.Session()
+    try:
+        run_check_round(session, probe=probe, sites=sites, workers=1)
+    finally:
+        session.close()
+    reset_uptime_cache()
+    figshare = next(item for item in client.get("/api/uptime").json()["sites"] if item["id"] == "figshare")
+    assert figshare["state"] == "up"
 

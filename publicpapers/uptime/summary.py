@@ -142,7 +142,9 @@ def build_summary(session: Session, *, now: datetime | None = None) -> dict:
         "check_region": CHECK_REGION,
         "note": (
             "Checks run from a single cloud region (us-east1). "
-            "Reachable means the site answered, but a bot wall blocked the checker. "
+            "Reachable means the checker could not read a real page or service API, "
+            "but the site still answered. A robots.txt or favicon response alone is not treated as up, "
+            "because those files can come from a CDN while the origin is down. "
             "That is not an outage. Blocked or unknown checks are left out of uptime percentages."
         ),
         "counts": counts,

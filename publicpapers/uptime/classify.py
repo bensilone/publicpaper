@@ -8,6 +8,7 @@ failures, and 5xx after retries.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -99,6 +100,7 @@ class ProbeResult:
     response_ms: int | None
     error_type: str | None
     retryable: bool = False
+    body: bytes = b""
 
 
 def looks_like_challenge(status_code: int | None, headers: dict[str, str], body: bytes) -> bool:
@@ -141,24 +143,38 @@ def classify_probe(
     headers = headers or {}
     if error_type:
         if error_type in {"redirect_limit", "redirect_loop", "login_redirect"}:
-            return ProbeResult(URL_BLOCKED, status_code, response_ms, error_type, False)
+            return ProbeResult(URL_BLOCKED, status_code, response_ms, error_type, False, body)
         retryable = error_type in RETRYABLE
-        return ProbeResult(URL_FAIL, status_code, response_ms, error_type, retryable)
+        return ProbeResult(URL_FAIL, status_code, response_ms, error_type, retryable, body)
     if looks_like_challenge(status_code, headers, body):
-        return ProbeResult(URL_BLOCKED, status_code, response_ms, "challenge", False)
+        return ProbeResult(URL_BLOCKED, status_code, response_ms, "challenge", False, body)
     if status_code in {403, 429}:
-        return ProbeResult(URL_BLOCKED, status_code, response_ms, f"http_{status_code}", False)
+        return ProbeResult(URL_BLOCKED, status_code, response_ms, f"http_{status_code}", False, body)
     if status_code is not None and 500 <= status_code <= 599:
-        return ProbeResult(URL_FAIL, status_code, response_ms, "http_5xx", True)
+        return ProbeResult(URL_FAIL, status_code, response_ms, "http_5xx", True, body)
     if status_code is not None and 200 <= status_code <= 399:
         if response_ms is not None and response_ms >= slow_ms:
-            return ProbeResult(URL_SLOW, status_code, response_ms, None, False)
-        return ProbeResult(URL_UP, status_code, response_ms, None, False)
+            return ProbeResult(URL_SLOW, status_code, response_ms, None, False, body)
+        return ProbeResult(URL_UP, status_code, response_ms, None, False, body)
     if status_code in CATALOG_STATUSES:
-        return ProbeResult(URL_UNKNOWN, status_code, response_ms, f"http_{status_code}", False)
+        return ProbeResult(URL_UNKNOWN, status_code, response_ms, f"http_{status_code}", False, body)
     if status_code is not None and 400 <= status_code <= 499:
-        return ProbeResult(URL_BLOCKED, status_code, response_ms, f"http_{status_code}", False)
-    return ProbeResult(URL_FAIL, status_code, response_ms, error_type or "connection", True)
+        return ProbeResult(URL_BLOCKED, status_code, response_ms, f"http_{status_code}", False, body)
+    return ProbeResult(URL_FAIL, status_code, response_ms, error_type or "connection", True, body)
+
+
+def api_content_ok(result: ProbeResult) -> bool:
+    """True when an API probe returned JSON from the service itself."""
+    if result.state not in {URL_UP, URL_SLOW}:
+        return False
+    sample = (result.body or b"").lstrip()
+    if sample[:1] not in {b"{", b"["}:
+        return False
+    try:
+        json.loads((result.body or b"").decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return True
 
 
 def is_down_probe(result: ProbeResult) -> bool:
@@ -169,37 +185,42 @@ def combine_site_state(
     home: ProbeResult,
     article: ProbeResult,
     extras: tuple[ProbeResult, ...] | list[ProbeResult] = (),
+    api: ProbeResult | None = None,
 ) -> str:
-    """Combine homepage, article, and optional polite extra probes.
+    """Combine homepage, article, edge probes, and an optional service API.
 
+    Up requires a real homepage or article response, or a site-owned API that
+    returned valid JSON. A 200 from robots.txt, favicon.ico, or HEAD alone is
+    reachable: those files can come from a CDN while the origin is down.
     Down only when every probe failed with timeout, DNS/TLS/connection, or 5xx.
-    A catalog 404/405/410 does not make the site degraded. A bot wall that
-    still answered is reachable, not down.
     """
-    probes = (home, article, *tuple(extras))
+    edge = tuple(extras)
+    probes = (home, article, *edge, *((api,) if api is not None else ()))
     usable = [item for item in probes if item.state != URL_UNKNOWN]
     if not usable:
         return SITE_UNKNOWN
     if all(is_down_probe(item) for item in usable):
         return SITE_DOWN
-    ups = [item for item in usable if item.state in {URL_UP, URL_SLOW}]
-    fails = [item for item in usable if is_down_probe(item)]
-    blocked = [item for item in usable if item.state == URL_BLOCKED]
-    if ups:
-        if fails or any(item.state == URL_SLOW for item in ups):
+
+    page_ups = [item for item in (home, article) if item.state in {URL_UP, URL_SLOW}]
+    page_fails = [item for item in (home, article) if is_down_probe(item)]
+    page_blocked = [item for item in (home, article) if item.state == URL_BLOCKED]
+    api_up = api is not None and api_content_ok(api)
+
+    if page_ups or api_up:
+        if page_fails or any(item.state == URL_SLOW for item in page_ups) or (api is not None and api.state == URL_SLOW and api_up):
             return SITE_DEGRADED
-        # A blocked article next to an up homepage is still a partial problem,
-        # unless the block is only a catalog miss, which is already unknown.
-        if blocked and not extras:
+        if page_blocked and not api_up:
             return SITE_DEGRADED
-        if blocked and extras and not any(item.state in {URL_UP, URL_SLOW} for item in extras):
-            return SITE_DEGRADED
+        if page_blocked and api_up and not page_ups:
+            return SITE_UP
         return SITE_UP
-    if fails:
-        return SITE_DEGRADED
-    if blocked:
-        return SITE_REACHABLE
-    return SITE_UNKNOWN
+    if page_fails or (api is not None and is_down_probe(api)):
+        # A real probe failed, but something else answered, so this is not a full outage.
+        if any(item.state in {URL_BLOCKED, URL_UP, URL_SLOW} for item in usable):
+            return SITE_DEGRADED
+        return SITE_DOWN
+    return SITE_REACHABLE
 
 
 def url_record_state(result: ProbeResult) -> str:

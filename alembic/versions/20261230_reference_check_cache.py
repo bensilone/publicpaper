@@ -3,7 +3,7 @@
 Boot create_all creates this table. This revision is a no-op when it exists.
 
 Revision ID: 20261230_reference_check_cache
-Revises: 20261230_calibration_quality
+Revises: 20261230_uptime
 Create Date: 2026-12-30
 """
 
@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "20261230_reference_check_cache"
-down_revision = "20261230_calibration_quality"
+down_revision = "20261230_uptime"
 branch_labels = None
 depends_on = None
 

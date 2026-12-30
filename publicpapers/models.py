@@ -774,6 +774,60 @@ class ContributorQuality(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class UptimeCheck(Base):
+    """One homepage or article probe from an hourly uptime round."""
+
+    __tablename__ = "uptime_checks"
+    __table_args__ = (
+        Index("ix_uptime_checks_checked_at", "checked_at"),
+        Index("ix_uptime_checks_site_checked", "site_id", "checked_at"),
+        Index("ix_uptime_checks_round_id", "round_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    round_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    site_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    url_role: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    site_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class UptimeSnapshot(Base):
+    """Cached public uptime summary. The page and JSON API read this row."""
+
+    __tablename__ = "uptime_snapshots"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONValue, nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UptimeSuggestion(Base):
+    """A visitor suggestion for a site to monitor. Review does not auto-add it."""
+
+    __tablename__ = "uptime_suggestions"
+    __table_args__ = (
+        Index("ix_uptime_suggestions_status_created", "status", "created_at"),
+        CheckConstraint(
+            "status IN ('pending', 'added', 'rejected')",
+            name="ck_uptime_suggestion_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class ReferenceCheckCache(Base):
     """Cached OpenAlex /references/check payload, keyed by normalized text hash.
 

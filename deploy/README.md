@@ -368,12 +368,85 @@ Do not point the job at `s3://biorxiv-src-monthly` or
 tens of GB at about $0.09/GB of AWS egress, billed to the AWS account that
 signs the request.
 
+## Research site uptime
+
+The public page is `/uptime`. It is unlisted: reachable without sign-in, and
+not linked from the menu or the sitemap. JSON is at `/api/uptime`. One round
+of checks is:
+
+```bash
+python -m publicpapers uptime check
+```
+
+Create a Cloud Run job with the same image, service account, environment,
+and secrets as `publicpapers-intake`. Copy those values from the intake job
+if this machine does not already have them:
+
+```bash
+IMAGE="$(gcloud run jobs describe publicpapers-intake --region us-east1 --format='value(spec.template.spec.template.spec.containers[0].image)')"
+RUNTIME_SA="$(gcloud run jobs describe publicpapers-intake --region us-east1 --format='value(spec.template.spec.template.spec.serviceAccountName)')"
+CONNECTION="$(gcloud sql instances describe publicpapers --format='value(connectionName)')"
+
+gcloud run jobs create publicpapers-uptime \
+  --region us-east1 \
+  --image "${IMAGE}" \
+  --command python \
+  --args="-m,publicpapers,uptime,check" \
+  --memory 512Mi \
+  --task-timeout 900s \
+  --service-account "${RUNTIME_SA}" \
+  --set-cloudsql-instances "${CONNECTION}" \
+  --set-secrets "PUBLICPAPERS_DATABASE_URL=publicpapers-database-url:latest" \
+  --set-env-vars "PUBLICPAPERS_DEV_AUTH=0,PUBLICPAPERS_PUBLIC_BASE_URL=https://publicpaper.org,PUBLICPAPERS_STORAGE_BACKEND=gcs,PUBLICPAPERS_GCS_BUCKET=YOUR_PROJECT-publicpapers,PUBLICPAPERS_CONTACT_EMAIL=contact@publicpaper.org"
+```
+
+If the job already exists, use `gcloud run jobs update` with the same flags.
+Match any extra env vars and secrets that `publicpapers-intake` already has
+(`gcloud run jobs describe publicpapers-intake --region us-east1`).
+
+The hourly trigger mirrors `publicpapers-consensus-hourly`: Cloud Scheduler
+posts to the Cloud Run Jobs API as the runtime service account.
+
+```bash
+gcloud services enable cloudscheduler.googleapis.com
+
+gcloud scheduler jobs create http publicpapers-uptime-hourly \
+  --location us-east1 \
+  --schedule "0 * * * *" \
+  --time-zone "Etc/UTC" \
+  --uri "https://us-east1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/YOUR_PROJECT/jobs/publicpapers-uptime:run" \
+  --http-method POST \
+  --oauth-service-account-email "${RUNTIME_SA}"
+```
+
+Grant the scheduler account permission to run the job if the create command
+asks for it:
+
+```bash
+gcloud run jobs add-iam-policy-binding publicpapers-uptime \
+  --region us-east1 \
+  --member "serviceAccount:${RUNTIME_SA}" \
+  --role roles/run.invoker
+```
+
+The page notes that checks run from us-east1, and that `blocked` means the
+site refused the automated checker rather than being down.
+
+Visitors can suggest a site from `/uptime`. Suggestions stay pending until a
+person reviews them. They are not added to the monitored list automatically.
+List pending suggestions with:
+
+```bash
+python -m publicpapers uptime suggestions
+```
+
 ## Operations
 
 ```bash
 gcloud run jobs execute publicpapers-intake --region us-east1 --wait
 gcloud run jobs execute publicpapers-consensus --region us-east1 --wait
 gcloud run jobs execute publicpapers-corpus --region us-east1 --wait
+gcloud run jobs execute publicpapers-uptime --region us-east1 --wait
 gcloud run services logs read publicpapers --region us-east1
 ```
 

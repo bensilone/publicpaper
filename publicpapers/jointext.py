@@ -536,7 +536,13 @@ Extraction shapes, with numeric values as strings:
 
   GRIMMER (integer data, mean, sample sd, and n):
   {{"check":"grimmer","mean":"3.00","sd":"1.58","n":5,"sd_kind":"sample"}}
-  Add "low" and "high" when the measure is a bounded integer scale.
+  When the snippet prints a bounded integer scale, include "low" and
+  "high" as those printed endpoints, for example 1 and 5 on a 1-to-5
+  scale. Send both bounds together. Ordinary agreement keeps low and
+  high in the extraction fingerprint when they are sent. A GRIMMER
+  answer that omits low and high still matches a hidden-test key with
+  the same mean, SD, n, and sd_kind. A submission that sends different
+  bounds does not match.
   sd_kind is sample (divisor n-1) or population (divisor n).
 
   Seeded generator match. One column, series, or file. At least 8 values
@@ -1071,6 +1077,9 @@ way. test_accuracy on GET {base}/api/me is the share of those hidden
 items whose extraction matched the planted answer. It is reported only
 after at least three have been scored. It changes the weight of later
 touches. It is not a public finding. There are no payments.
+For a GRIMMER hidden item, include low and high when the snippet prints
+a bounded integer scale. The same mean, SD, n, and sd_kind still match
+when those bounds are omitted. Different bounds are a miss.
 
 9. Metadata suggestions
 Suggest a metadata problem only when you can point at checkable evidence:

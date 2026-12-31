@@ -202,7 +202,10 @@ def test_unspecified_api_models_do_not_confirm(client):
         assert client.get("/api/papers", params={"doi": doi}).json()["status"] == "unconfirmed"
 
 
-def test_clustered_account_cannot_supply_the_second_family(client):
+def test_reviewed_abuse_account_cannot_supply_the_second_family(client):
+    from publicpapers.models import ClusterFlag
+    from tests.test_api import admin_auth
+
     client.app.state.settings.clean_pass_weight = 3
     item_id = add_paper(client, doi="10.2/family-cluster", field="biology", texts=[("statistic", MEAN_OK)])[0]
     extraction = {"check": "grim", "mean": "5.20", "n": 10}
@@ -214,6 +217,20 @@ def test_clustered_account_cannot_supply_the_second_family(client):
         model = "gpt-5" if index == 0 else "claude-sonnet-4"
         response = lease_and_submit(client, name, item_id, extraction, MEAN_OK, model=model)
         assert response.status_code == 200, response.text
+    assert client.get("/api/papers", params={"doi": "10.2/family-cluster"}).json()["status"] == "confirmed"
+    make_user(client, "site-admin")
+    session = client.app.state.Session()
+    try:
+        flag = session.scalar(select(ClusterFlag).where(ClusterFlag.reason == "new_account_cluster"))
+        flag_id = flag.id
+    finally:
+        session.close()
+    marked = client.post(
+        f"/api/admin/clusters/{flag_id}",
+        headers=admin_auth(),
+        json={"reviewed_abuse": True},
+    )
+    assert marked.status_code == 200, marked.text
     assert client.get("/api/papers", params={"doi": "10.2/family-cluster"}).json()["status"] == "unconfirmed"
 
 

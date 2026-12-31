@@ -376,6 +376,9 @@ class ClusterFlag(Base):
     reason: Mapped[str] = mapped_column(String(64))
     contributor_ids: Mapped[list] = mapped_column(JSONValue)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Admin marker. Work on this paper is zeroed only after this is set.
+    reviewed_abuse: Mapped[bool] = mapped_column(Boolean, default=False)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CorpusPaper(Base):

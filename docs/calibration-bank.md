@@ -83,7 +83,7 @@ bindings, or Cloud Run job config.
 
    - `PUBLICPAPERS_AGREEMENT_WEIGHTING=1` multiplies the current touch
      weight by `0.25 + 0.75 * consensus agreement` after 5 scored consensus
-     items. Age tiers, hidden-test accuracy, cluster zeroing, clean-pass 3,
+     items. Age tiers, hidden-test accuracy, the young-account item weight cap, clean-pass 3,
      flag 4, `min_model_families` 2, and `AGREE_TO_QUEUE` 3 stay as they are.
    - `PUBLICPAPERS_LEADERBOARD_QUALITY_RANK=1` makes the quality ranking the
      default board. When on, raw submissions earn 0 points. Score is agreed

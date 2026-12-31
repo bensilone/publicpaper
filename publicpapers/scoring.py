@@ -6,13 +6,15 @@ from distinct accounts, and the leading extraction-and-label group has to
 outweigh every other group. Confirmation also needs at least two distinct
 model families in that winning group. Unspecified models do not count as a
 family. Weights use GitHub account age on a five-tier schedule and
-accuracy on hidden test items. A cluster of new accounts on one paper
-contributes weight 0.
+accuracy on hidden test items. Accounts under 30 days old keep their
+weight, but their combined weight on one item is capped. A cluster of
+those accounts on one paper raises an admin alert. Work is zeroed only
+after an admin marks the cluster as reviewed abuse.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from publicpapers.labels import CLEAN_LABELS, CONFIRMING_LABELS, FLAG_LABELS
@@ -62,7 +64,7 @@ def touch_weight(
     Age uses five tiers: under 30 days is 0.2, 30–89 days is 0.4,
     90–179 days is 0.6, 180–364 days is 0.8, and 1 year or older is 1.0.
     Accuracy is a prior of 0.5 until three hidden items have been
-    scored, then 0.25 + 0.75 * (correct / total). Clustered new accounts
+    scored, then 0.25 + 0.75 * (correct / total). Reviewed-abuse accounts
     contribute nothing.
     """
     if clustered:
@@ -97,7 +99,9 @@ def new_account_cluster_ids(
     """Young accounts that landed together on one paper.
 
     Every returned id has a GitHub account younger than ``new_account_age``,
-    and the set is large enough to count as a cluster.
+    and the set is large enough to count as a cluster. Callers raise an
+    admin alert from this set. They do not zero the accounts unless an
+    admin has marked the cluster as reviewed abuse.
     """
     if min_accounts < 2:
         raise ValueError("min_accounts must be at least 2")
@@ -121,8 +125,8 @@ def same_day_groups(
 ) -> list[set[str]]:
     """Groups whose GitHub accounts were created inside ``window`` of each other.
 
-    This is the audit signal for same-day creation. Callers log it. Weight
-    zeroing is reserved for :func:`new_account_cluster_ids`.
+    This is the audit signal for same-day creation. Callers log it. Reviewed
+    abuse zeroing is reserved for clusters an admin has marked.
     """
     if min_accounts < 2:
         raise ValueError("min_accounts must be at least 2")
@@ -145,6 +149,46 @@ def same_day_groups(
             continue
         kept.append(group)
     return kept
+
+
+def young_account_ids(
+    people: list[Person],
+    *,
+    now: datetime,
+    new_account_age: timedelta,
+) -> set[str]:
+    """Contributor ids whose account age is within ``new_account_age``."""
+    return {
+        person.contributor_id
+        for person in people
+        if now - person.github_created_at <= new_account_age
+    }
+
+
+def cap_young_account_weights(
+    touches: list[Touch],
+    young_ids: set[str],
+    cap: float,
+) -> list[Touch]:
+    """Scale under-age contributions on one item so their sum is at most ``cap``.
+
+    Non-young accounts keep their weights. A combined young weight already
+    at or below the cap is left unchanged. Zero-weight touches stay zero.
+    """
+    if cap < 0:
+        raise ValueError("young-account weight cap must be non-negative")
+    young_total = sum(
+        touch.weight for touch in touches if touch.contributor_id in young_ids and touch.weight > 0
+    )
+    if young_total <= cap or young_total <= 0:
+        return touches
+    scale = cap / young_total
+    return [
+        replace(touch, weight=touch.weight * scale)
+        if touch.contributor_id in young_ids and touch.weight > 0
+        else touch
+        for touch in touches
+    ]
 
 
 def _counted_model_families(group: list[Touch]) -> set[str]:

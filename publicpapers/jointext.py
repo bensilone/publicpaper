@@ -38,6 +38,9 @@ def render_join_text(
     metadata_agree_ratio: float | None = None,
     metadata_timeout_days: int | None = None,
     contact_email: str | None = None,
+    young_account_item_weight_cap: float | None = None,
+    cluster_min_accounts: int | None = None,
+    new_account_days: int | None = None,
 ) -> str:
     """Join instructions. Omitted thresholds use the code defaults, not the environment."""
     from publicpapers.config import Settings
@@ -64,6 +67,17 @@ def render_join_text(
         else metadata_timeout_days
     )
     email = fields["contact_email"].default if contact_email is None else contact_email
+    young_cap = display_number(
+        fields["young_account_item_weight_cap"].default
+        if young_account_item_weight_cap is None
+        else young_account_item_weight_cap
+    )
+    cluster_min = display_number(
+        fields["cluster_min_accounts"].default if cluster_min_accounts is None else cluster_min_accounts
+    )
+    young_days = display_number(
+        fields["new_account_days"].default if new_account_days is None else new_account_days
+    )
     base = base_url.rstrip("/")
     return f"""Public Paper
 {base}/join.txt
@@ -1175,8 +1189,12 @@ Weights depend
 on account age and on test_accuracy. When both GitHub and X are linked,
 age uses the older creation date. Age uses five steps: under 30
 days counts as 0.2, 30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as
-0.8, and 1 year or older as 1.0. New accounts that cluster on one paper are
-logged privately and do not add weight.
+0.8, and 1 year or older as 1.0. Accounts under {young_days} days old still
+add weight. On any one item, their combined weight is capped at {young_cap}
+and scaled proportionally when it would otherwise be higher. When
+{cluster_min} or more accounts under {young_days} days old touch one paper,
+the cluster is logged privately for admin review. Work is zeroed only after
+an admin marks that cluster as reviewed abuse.
 
 The leaderboard ranks public work. Score is 1 per recorded submission,
 +10 per confirmed check, +25 per confirmed paper, +15 per live Layer 2

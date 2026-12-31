@@ -5347,10 +5347,18 @@ def paper_page(
     result["title"] = _display_text(result.get("title") or paper.title)
     result["trans_title"] = _display_text(paper.trans_title) if paper.trans_title else ""
     result["abstract"] = strip_leading_abstract_heading(_display_text((paper.abstract_text or "").strip()))
-    result["article"] = _stored_article(storage, paper)
-    if result["article"] and result["article"].get("abstract"):
-        result["article"]["abstract"] = strip_leading_abstract_heading(result["article"]["abstract"])
-        result["abstract"] = result["article"]["abstract"]
+    from publicpapers.corpus.license import FULL_TEXT_LICENSE_NOTE, paper_may_show_full_text
+
+    show_full_text = paper_may_show_full_text(session, paper)
+    result["full_text_withheld"] = not show_full_text
+    result["full_text_license_note"] = FULL_TEXT_LICENSE_NOTE if not show_full_text else ""
+    if show_full_text:
+        result["article"] = _stored_article(storage, paper)
+        if result["article"] and result["article"].get("abstract"):
+            result["article"]["abstract"] = strip_leading_abstract_heading(result["article"]["abstract"])
+            result["abstract"] = result["article"]["abstract"]
+    else:
+        result["article"] = None
     if result.get("status") != "confirmed":
         return result
     findings = []

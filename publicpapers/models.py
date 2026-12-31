@@ -159,6 +159,23 @@ class PaperNotice(Base):
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PaperLicenseOverride(Base):
+    """Admin decision that a paper's stored full text may or may not be shown.
+
+    The automatic gate stays in force until an operator writes a row. Clearing
+    the row returns the paper to the license strings on the intake and corpus
+    records.
+    """
+
+    __tablename__ = "paper_license_overrides"
+
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), primary_key=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    reviewed_by: Mapped[str] = mapped_column(String(120), default="")
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Item(Base):
     __tablename__ = "items"
 

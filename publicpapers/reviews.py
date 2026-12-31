@@ -17,16 +17,16 @@ from collections import Counter
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from publicpapers.article import readable_review_article
 from publicpapers.config import Settings
 from publicpapers.context import snapshot_bytes
-from publicpapers.corpus.license import classify_license
+from publicpapers.corpus.license import paper_may_show_full_text
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
-from publicpapers.models import Contributor, CorpusPaper, Paper, PaperReview, Submission
+from publicpapers.models import Contributor, Paper, PaperReview, Submission
 from publicpapers.storage import Storage
 from publicpapers.textrepair import repair_utf8_mojibake_runs
 
@@ -51,8 +51,6 @@ LIMITATION_CATEGORIES = (
     "overclaiming",
     "other",
 )
-REDISTRIBUTABLE_CODES = {"cc-by", "cc-by-sa", "cc0"}
-
 MIN_QUOTE_CHARS = 20
 MAX_QUOTE_CHARS = 500
 MAX_CLAIM_CHARS = 500
@@ -361,28 +359,8 @@ def paper_has_full_text(storage: Storage | None, paper: Paper) -> bool:
 
 
 def paper_license_redistributable(session: Session, paper: Paper) -> bool:
-    decision = classify_license(paper.license, source_open=True)
-    if decision.code in REDISTRIBUTABLE_CODES and decision.redistributable:
-        return True
-    clauses = [CorpusPaper.paper_id == paper.id]
-    if paper.doi:
-        clauses.append(CorpusPaper.doi == paper.doi)
-    if paper.pmcid:
-        clauses.append(CorpusPaper.pmcid == paper.pmcid)
-    row = session.execute(
-        select(CorpusPaper.redistributable, CorpusPaper.license_code, CorpusPaper.license)
-        .where(or_(*clauses))
-        .limit(1)
-    ).first()
-    if row is None:
-        return False
-    redistributable, license_code, license_raw = row
-    if redistributable:
-        return True
-    if (license_code or "") in REDISTRIBUTABLE_CODES:
-        return True
-    fallback = classify_license(license_raw, source_open=True)
-    return fallback.code in REDISTRIBUTABLE_CODES and fallback.redistributable
+    """Same strict full-text gate the public paper page uses."""
+    return paper_may_show_full_text(session, paper)
 
 
 def paper_is_review_eligible(
@@ -483,8 +461,11 @@ def review_assignment_payload(
     paper: Paper,
     settings: Settings,
 ) -> dict:
-    full_text, truncated = capped_review_full_text(storage, paper, settings)
     abstract = review_abstract(storage, paper)
+    if paper_may_show_full_text(session, paper):
+        full_text, truncated = capped_review_full_text(storage, paper, settings)
+    else:
+        full_text, truncated = "", False
     return {
         "kind": "paper_review",
         "paper_id": paper.id,

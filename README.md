@@ -180,6 +180,17 @@ PYTHONPATH=. python -m publicpapers citations expand --pmcid PMC1234567 --queue 
 The public citation web is at `/citations`. Confirmed findings stay behind the
 same multi-account bar. Web startup does not crawl OpenAlex.
 
+Full text is shown only for CC-BY, CC-BY-SA, CC0, and public domain. The
+intake and corpus license records must agree; unknown or missing licenses
+hide the snapshot. An operator can review a spelled-out license and set an
+override, or list confirmed papers whose stored snapshot the gate would hide:
+
+```bash
+PYTHONPATH=. python -m publicpapers papers license-hidden-report
+PYTHONPATH=. python -m publicpapers papers license-override --doi 10.1000/example --allow --note "spelled-out CC-BY" --reviewed-by operator
+PYTHONPATH=. python -m publicpapers papers license-override --doi 10.1000/example --clear
+```
+
 Recompute consensus from stored submissions:
 
 ```bash

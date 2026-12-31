@@ -1717,48 +1717,17 @@ def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> li
 
 
 def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
-    """Cohort ids, reused for a short TTL so assignment does not regroup every time.
+    """Cohort ids from the stored frontier table. Assignment does not rank live."""
+    from publicpapers.frontier import read_frontier_paper_ids
 
-    A value of 0 or less skips the cache. Callers receive a copy, so mutating
-    the returned list cannot change the stored ranking.
-    """
-    ttl = _frontier_cache_ttl_seconds(settings)
-    if ttl <= 0:
-        return _compute_active_cohort_paper_ids(session, settings)
-    key = _frontier_cache_key(session, settings)
-    now = time.monotonic()
-    with _frontier_cache_guard:
-        hit = _cached_frontier_ids(key, now)
-        if hit is not None:
-            return hit
-        fill_lock = _frontier_fill_locks.get(key)
-        if fill_lock is None:
-            fill_lock = threading.Lock()
-            _frontier_fill_locks[key] = fill_lock
-    with fill_lock:
-        now = time.monotonic()
-        with _frontier_cache_guard:
-            hit = _cached_frontier_ids(key, now)
-            if hit is not None:
-                return hit
-        computed = _compute_active_cohort_paper_ids(session, settings)
-        stored = tuple(computed)
-        with _frontier_cache_guard:
-            _frontier_cache[key] = (time.monotonic() + ttl, stored)
-        return list(stored)
+    size = _frontier_size(settings)
+    return read_frontier_paper_ids(session, settings, limit=max(size, 1) if size else 1)
 
 
-def _active_frontier_papers(
-    session: Session,
-    contributor: Contributor,
-    settings: Settings,
-    assignment_filter=None,
-) -> list[Paper]:
-    """Cohort papers this account's field and recency preferences can still use."""
-    paper_ids = _active_cohort_paper_ids(session, settings)
-    if not paper_ids:
-        return []
+def _papers_for_ids(session: Session, paper_ids: list[str]) -> list[Paper]:
     papers: list[Paper] = []
+    if not paper_ids:
+        return papers
     for chunk in _id_chunks(paper_ids):
         papers.extend(
             session.scalars(
@@ -1772,13 +1741,75 @@ def _active_frontier_papers(
                 .limit(len(chunk))
             )
         )
+    return papers
+
+
+def _active_frontier_papers(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    assignment_filter=None,
+) -> list[Paper]:
+    """Cohort papers this account's field and recency preferences can still use."""
+    paper_ids = _active_cohort_paper_ids(session, settings)
+    if not paper_ids:
+        return []
     eligible = [
         paper
-        for paper in papers
+        for paper in _papers_for_ids(session, paper_ids)
         if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
     ]
     random.shuffle(eligible)
     return eligible
+
+
+def _frontier_paper_bands(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    assignment_filter=None,
+) -> list[list[Paper]]:
+    """Stored frontier papers grouped by band, shuffled inside each band."""
+    from publicpapers.frontier import read_frontier_band
+
+    size = _frontier_size(settings)
+    probe = max(size * 2, min(64, frontier_table_limit(settings)))
+    chosen: list[Paper] = []
+    band_ids: list[list[str]] = []
+    for band in range(4):
+        if len(chosen) >= size:
+            break
+        paper_ids = read_frontier_band(session, settings, band, limit=probe)
+        if not paper_ids:
+            continue
+        by_id = {
+            paper.id: paper
+            for paper in _papers_for_ids(session, paper_ids)
+            if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
+        }
+        taken: list[str] = []
+        for paper_id in paper_ids:
+            if paper_id not in by_id:
+                continue
+            chosen.append(by_id[paper_id])
+            taken.append(paper_id)
+            if len(chosen) >= size:
+                break
+        if taken:
+            band_ids.append(taken)
+    by_id = {paper.id: paper for paper in chosen}
+    bands: list[list[Paper]] = []
+    for paper_ids in band_ids:
+        papers = [by_id[paper_id] for paper_id in paper_ids]
+        random.shuffle(papers)
+        bands.append(papers)
+    return bands
+
+
+def frontier_table_limit(settings: Settings) -> int:
+    from publicpapers.frontier import frontier_table_size
+
+    return frontier_table_size(settings)
 
 
 def _other_touch_counts(
@@ -1931,90 +1962,114 @@ def _choose_frontier_item(
     family are served first, with more existing touches ahead of a single
     touch. Choice inside a bucket stays random by kind, then by item.
     """
-    from publicpapers.discovery import DISCOVERY_KINDS
+    from publicpapers.frontier import frontier_table_ready, read_frontier_candidates, read_frontier_remaining
 
-    papers = _active_frontier_papers(session, contributor, settings, assignment_filter)
-    if not papers:
+    if not frontier_table_ready(session, settings):
         return None
-    paper_ids = [paper.id for paper in papers]
-    items: list[Item] = []
-    for chunk in _id_chunks(paper_ids):
-        filters = [
-            *_eligible_filters(contributor, settings, now, assignment_filter),
-            Item.paper_id.in_(chunk),
-            Item.kind.not_in(DISCOVERY_KINDS),
-            Item.kind != METADATA_CHECK_KIND,
-        ]
-        items.extend(
-            session.scalars(
-                select(Item)
-                .join(Paper, Paper.id == Item.paper_id)
-                .where(*filters)
-                .limit(_FRONTIER_ITEM_CAP * len(chunk))
-            )
-        )
-    assignable = _assignable_items(session, items, contributor, settings, now)
-    if not assignable:
-        return None
-    paper_ids = list({item.paper_id for item in assignable})
-    open_counts = _paper_open_counts(session, paper_ids, settings)
-    blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable], settings)
-
-    def _finish_tier(item: Item) -> tuple[int, int]:
-        open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
-        near = open_nonref == 0 and open_n > 0
-        return (0 if near else 1, open_n)
-
-    def _closest(bucket: list[Item]) -> list[Item]:
-        if not bucket:
-            return []
-        best = min(_finish_tier(item) for item in bucket)
-        focused = [item for item in bucket if _finish_tier(item) == best]
-        if best[0] == 0:
-            references = [
-                item
-                for item in focused
-                if item.kind == "reference" and item.id not in blocked_ids
-            ]
-            if references:
-                return references
-        return focused
-
-    item_ids = [item.id for item in assignable]
-    counts = _other_touch_counts(session, item_ids, contributor.id)
     family = _contributor_recent_model_family(session, contributor.id)
-    item_families = _item_model_families(session, item_ids) if family else {}
-    missing_high: list[Item] = []
-    missing_low: list[Item] = []
-    overlapping: list[Item] = []
-    unchecked: list[Item] = []
-    remainder: list[Item] = []
-    near_complete_unchecked: list[Item] = []
-    for item in assignable:
-        touches = counts.get(item.id, 0)
-        if touches == 0:
-            open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
-            if open_nonref == 0 and open_n > 0 and item.id not in blocked_ids:
-                near_complete_unchecked.append(item)
-            unchecked.append(item)
+    kinds = set(_stored_kinds(contributor) or [])
+    allowed = {
+        paper.id
+        for band_papers in _frontier_paper_bands(session, contributor, settings, assignment_filter)
+        for paper in band_papers
+    }
+    if not allowed:
+        return None
+    for band in range(4):
+        candidates = read_frontier_candidates(session, settings, band)
+        if not candidates:
             continue
-        if touches > _ACTIVE_TOUCH_MAX:
-            remainder.append(item)
+        wanted = [
+            row
+            for row in candidates
+            if row.paper_id in allowed and (not kinds or row.kind in kinds)
+        ]
+        if not wanted:
             continue
-        overlapping.append(item)
-        if family and family not in item_families.get(item.id, set()):
-            if touches >= 2:
-                missing_high.append(item)
-            else:
-                missing_low.append(item)
-    # Untouched leftovers on a study whose statistics and tables are already
-    # confirmed come ahead of disputed items on other studies.
-    buckets = (near_complete_unchecked, missing_high, missing_low, overlapping, unchecked, remainder)
-    for bucket in buckets:
-        chosen = _closest(bucket)
-        if chosen:
-            return _pick_balanced(chosen)
+        items = list(
+            session.scalars(select(Item).where(Item.id.in_([row.item_id for row in wanted])))
+        )
+        by_id = {item.id: item for item in items}
+        assignable = _assignable_items(
+            session,
+            [by_id[row.item_id] for row in wanted if row.item_id in by_id],
+            contributor,
+            settings,
+            now,
+        )
+        if not assignable:
+            continue
+        meta = {row.item_id: row for row in wanted}
+        remaining = read_frontier_remaining(session, list({item.paper_id for item in assignable}))
+        blocked_ids = _blocked_candidate_references(session, [item.id for item in assignable])
+
+        def _finish_tier(item: Item) -> tuple[int, float]:
+            left, open_n, open_nonref = remaining.get(item.paper_id, (1.0, 1, 1))
+            near = open_nonref == 0 and open_n > 0
+            return (0 if near else 1, left)
+
+        def _closest(bucket: list[Item]) -> list[Item]:
+            if not bucket:
+                return []
+            best = min(_finish_tier(item) for item in bucket)
+            focused = [item for item in bucket if _finish_tier(item) == best]
+            if best[0] == 0:
+                references = [
+                    item
+                    for item in focused
+                    if item.kind == "reference" and item.id not in blocked_ids
+                ]
+                if references:
+                    return references
+            return focused
+
+        missing_high: list[Item] = []
+        missing_low: list[Item] = []
+        overlapping: list[Item] = []
+        unchecked: list[Item] = []
+        remainder: list[Item] = []
+        near_complete_unchecked: list[Item] = []
+        for item in assignable:
+            stored = meta.get(item.id)
+            touches = int(stored.other_touches or 0) if stored is not None else 0
+            families = set((stored.families or "").split(",")) - {""} if stored is not None else set()
+            if touches == 0:
+                _left, open_n, open_nonref = remaining.get(item.paper_id, (1.0, 1, 1))
+                if open_nonref == 0 and open_n > 0 and item.id not in blocked_ids:
+                    near_complete_unchecked.append(item)
+                unchecked.append(item)
+                continue
+            if touches > _ACTIVE_TOUCH_MAX:
+                remainder.append(item)
+                continue
+            overlapping.append(item)
+            if family and family not in families:
+                if touches >= 2:
+                    missing_high.append(item)
+                else:
+                    missing_low.append(item)
+        buckets = (near_complete_unchecked, missing_high, missing_low, overlapping, unchecked, remainder)
+        for bucket in buckets:
+            chosen = _closest(bucket)
+            if chosen:
+                return _pick_balanced(chosen)
     return None
+
+
+def _blocked_candidate_references(session: Session, item_ids: list[str]) -> set[str]:
+    """References in this candidate set that two accounts could not process."""
+    if not item_ids:
+        return set()
+    rows = session.execute(
+        select(Lease.item_id)
+        .where(
+            Lease.item_id.in_(item_ids),
+            Lease.release_reason == "cannot_process",
+        )
+        .group_by(Lease.item_id)
+        .having(func.count(func.distinct(Lease.contributor_id)) >= 2)
+    )
+    return {item_id for item_id, in rows}
 
 
 def _assign_public_item(
@@ -2029,6 +2084,8 @@ def _assign_public_item(
     The corpus probe is an index range on sample_key. Parsing happens only
     for the paper this assignment opens.
     """
+    from publicpapers.frontier import open_paper_cap_reached
+
     pool_item = None
     # Random probes can miss a non-empty pool once. Try a second draw before
     # telling the client that nothing is available.
@@ -2042,7 +2099,8 @@ def _assign_public_item(
             pool_item = None
     # Open a corpus paper only when this account has no eligible open item.
     # A remaining cohort or pool item stays ahead of a fresh parse.
-    should_open = pool_item is None
+    # The cap uses the stored in-progress count and stays off unless configured.
+    should_open = pool_item is None and not open_paper_cap_reached(session, settings)
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
 
@@ -2241,14 +2299,19 @@ def _choose_public_item(
     Kinds the account did not ask for are not probed. An empty kind is skipped,
     so each kind that still has a row is equally likely.
     """
+    from publicpapers.frontier import open_paper_cap_reached, should_try_frontier
+
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
+    cap_reached = open_paper_cap_reached(session, settings)
     # One open metadata check must not wait behind tens of thousands of
     # ordinary items, and a corpus open must not replace it.
-    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND, assignment_filter)
-    if meta is not None and random.random() < 0.5:
-        return meta
+    meta = None
+    if not cap_reached:
+        meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND, assignment_filter)
+        if meta is not None and random.random() < 0.5:
+            return meta
     citation_rate = _clamped_rate(getattr(settings, "citation_assignment_rate", 0.0))
-    if citation_rate > 0 and random.random() < citation_rate:
+    if not cap_reached and citation_rate > 0 and random.random() < citation_rate:
         from publicpapers.citations import choose_citation_priority_item
 
         citing_item = choose_citation_priority_item(
@@ -2256,11 +2319,16 @@ def _choose_public_item(
         )
         if citing_item is not None:
             return citing_item
-    frontier_rate = _clamped_rate(settings.frontier_assignment_rate)
-    if frontier_rate > 0 and random.random() < frontier_rate:
+    if should_try_frontier(settings) or cap_reached:
         frontier_item = _choose_frontier_item(session, contributor, settings, now, assignment_filter)
         if frontier_item is not None:
             return frontier_item
+        if cap_reached:
+            raise ApiError(
+                404,
+                "no_items",
+                "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
+            )
     found: dict[str, Item] = {}
     for kind in kinds:
         item = _probe_public_item(session, contributor, settings, now, kind, assignment_filter)

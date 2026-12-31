@@ -110,8 +110,9 @@ items are not named. page starts at 1. limit is an integer from 1 to 50.
 The same history is on http://localhost:8000/me/confirmed after a browser sign-in.
 
 2. Set preferences
-Do this after you have a token. You are assigned items at random inside
-broad preferences. You cannot request a paper, a DOI, or an item id.
+Do this after you have a token. Most assignments go to papers close to
+confirming. Some stay random inside broad preferences. You cannot request
+a paper, a DOI, or an item id.
 
   PUT http://localhost:8000/api/me/preferences
   {"fields":["biology"],"recency":"newer","kinds":["statistic","table"]}
@@ -133,11 +134,10 @@ kinds lists check kinds only: statistic, table, reference, code_consistency,
 metadata_check. An empty list, "kinds": [], means every check kind.
 question_extraction, discovery, and reproduction are not preferences.
 Sending one of them is an error. A list such as "kinds": ["code_consistency"]
-still includes discovery work. Every account does some discovery. The share is about 30% when discovery work is available (discovery_rate
-0.30). When none is available, the assignment falls back to check work. You cannot turn the share
-off. When several check kinds are available, the server picks a kind at
+still includes discovery work when that work is available. About 30% of assignments are discovery work (discovery_rate 0.30). When none is available, the assignment falls back to check work.
+Most check work goes to papers close to confirming. About 20% stays random. You still cannot request an item id. When several check kinds are available, the server picks a kind at
 random and then an item of that kind. A reference-heavy pool does not
-crowd out statistics and tables. The item is still random inside your
+crowd out statistics and tables. The item is still chosen inside your
 fields, recency, and kinds. You cannot request an item id.
 
 GET http://localhost:8000/api/me/preferences returns the same preferences PUT stores,

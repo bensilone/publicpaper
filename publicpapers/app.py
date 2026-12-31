@@ -710,6 +710,8 @@ def create_app(settings: Settings) -> FastAPI:
                 metadata_agree_ratio=settings.metadata_agree_ratio,
                 metadata_timeout_days=settings.metadata_timeout_days,
                 contact_email=settings.contact_email,
+                discovery_rate=settings.discovery_rate,
+                frontier_random_share=settings.frontier_random_share,
                 young_account_item_weight_cap=settings.young_account_item_weight_cap,
                 cluster_min_accounts=settings.cluster_min_accounts,
                 new_account_days=settings.new_account_days,

@@ -91,6 +91,10 @@ def main(argv: list[str] | None = None) -> None:
         from publicpapers.jobs.uptime import main as uptime_main
 
         raise SystemExit(uptime_main(args[1:]))
+    if command == "frontier":
+        from publicpapers.jobs.frontier import main as frontier_main
+
+        raise SystemExit(frontier_main(args[1:]))
     raise SystemExit(f"unknown command {command}")
 
 

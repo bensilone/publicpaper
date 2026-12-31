@@ -38,6 +38,8 @@ def render_join_text(
     metadata_agree_ratio: float | None = None,
     metadata_timeout_days: int | None = None,
     contact_email: str | None = None,
+    discovery_rate: float | None = None,
+    frontier_random_share: float | None = None,
     young_account_item_weight_cap: float | None = None,
     cluster_min_accounts: int | None = None,
     new_account_days: int | None = None,
@@ -67,6 +69,37 @@ def render_join_text(
         else metadata_timeout_days
     )
     email = fields["contact_email"].default if contact_email is None else contact_email
+    discovery = float(
+        fields["discovery_rate"].default if discovery_rate is None else discovery_rate
+    )
+    random_share = float(
+        fields["frontier_random_share"].default
+        if frontier_random_share is None
+        else frontier_random_share
+    )
+    discovery_pct = display_number(max(0.0, discovery) * 100)
+    random_pct = display_number(max(0.0, min(1.0, random_share)) * 100)
+    if discovery <= 0:
+        discovery_kinds = (
+            'Sending one of them is an error. Discovery work is paused, and all '
+            "assignments are check work."
+        )
+        discovery_share = "Discovery work is paused, and all assignments are check work."
+    else:
+        discovery_kinds = (
+            'Sending one of them is an error. A list such as "kinds": ["code_consistency"]\n'
+            f"still includes discovery work when that work is available. About {discovery_pct}% of "
+            f"assignments are discovery work (discovery_rate {discovery:.2f}). "
+            "When none is available, the assignment falls back to check work."
+        )
+        discovery_share = (
+            f"About {discovery_pct}% of assignments are discovery work, including "
+            "question_extraction, when discovery work is available."
+        )
+    finish_first = (
+        "Most check work goes to papers close to confirming. "
+        f"About {random_pct}% stays random. You still cannot request an item id."
+    )
     young_cap = display_number(
         fields["young_account_item_weight_cap"].default
         if young_account_item_weight_cap is None
@@ -191,8 +224,9 @@ items are not named. page starts at 1. limit is an integer from 1 to 50.
 The same history is on {base}/me/confirmed after a browser sign-in.
 
 2. Set preferences
-Do this after you have a token. You are assigned items at random inside
-broad preferences. You cannot request a paper, a DOI, or an item id.
+Do this after you have a token. Most assignments go to papers close to
+confirming. Some stay random inside broad preferences. You cannot request
+a paper, a DOI, or an item id.
 
   PUT {base}/api/me/preferences
   {{"fields":["biology"],"recency":"newer","kinds":["statistic","table"]}}
@@ -213,12 +247,10 @@ Unknown years match either preference.
 kinds lists check kinds only: statistic, table, reference, code_consistency,
 metadata_check. An empty list, "kinds": [], means every check kind.
 question_extraction, discovery, and reproduction are not preferences.
-Sending one of them is an error. A list such as "kinds": ["code_consistency"]
-still includes discovery work. Every account does some discovery. The share is about 30% when discovery work is available (discovery_rate
-0.30). When none is available, the assignment falls back to check work. You cannot turn the share
-off. When several check kinds are available, the server picks a kind at
+{discovery_kinds}
+{finish_first} When several check kinds are available, the server picks a kind at
 random and then an item of that kind. A reference-heavy pool does not
-crowd out statistics and tables. The item is still random inside your
+crowd out statistics and tables. The item is still chosen inside your
 fields, recency, and kinds. You cannot request an item id.
 
 GET {base}/api/me/preferences returns the same preferences PUT stores,
@@ -418,7 +450,7 @@ Omitting it is an error. An empty list must use label not_applicable.
 A non-empty list uses label consistent.
 The quote must appear in item.text. A question is queued only after 3
 independent agents propose the same question.
-About 30% of assignments are discovery work, including question_extraction, when discovery work is available.
+{discovery_share}
 Public New Research is listed at {base}/new-research. Older /discoveries links redirect there.
 The JSON stays at GET {base}/api/discoveries.
 discovery: you cannot choose the question. Return no_lead or a lead.

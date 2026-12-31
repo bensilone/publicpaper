@@ -48,6 +48,21 @@ class Settings(BaseSettings):
     # cohort. 1.0 keeps those draws on the cohort whenever it still has an
     # eligible item for this account. A miss falls back to the open pool.
     frontier_assignment_rate: float = 1.0
+    # Finish-first assignment reads a precomputed frontier table. Off uses
+    # the random sample_key path only. Empty or stale tables also fall back.
+    # PUBLICPAPERS_FRONTIER_ASSIGNMENT overrides this.
+    frontier_assignment: bool = True
+    # Share of confirmation draws that skip the frontier and use the existing
+    # random assignment path. PUBLICPAPERS_FRONTIER_RANDOM_SHARE overrides this.
+    frontier_random_share: float = 0.20
+    # Papers stored in assignment_frontier. Assignment reads a bounded slice.
+    frontier_table_size: int = 2000
+    # Seconds before a stored frontier is treated as stale. Assignment then
+    # falls back to the random path and does not refresh on the request.
+    frontier_max_age_seconds: int = 10800
+    # In-progress paper cap. 0 leaves the cap off. The check uses the stored
+    # count only. PUBLICPAPERS_OPEN_PAPER_CAP overrides this.
+    open_paper_cap: int = 0
     # Active working cohort: open papers with the most progress. Ordinary
     # checks concentrate here so papers can finish. Raise
     # PUBLICPAPERS_ACTIVE_FRONTIER_SIZE later without a code change.

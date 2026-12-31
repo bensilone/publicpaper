@@ -19,6 +19,7 @@ from publicpapers.labels import (
     CONSISTENT,
     NOT_APPLICABLE,
     REFERENCE_METADATA_MISMATCH,
+    REFERENCE_NOT_FOUND_NOTE,
     REFERENCE_UNRESOLVED,
     RETRACTED_CITATION,
 )
@@ -76,6 +77,10 @@ class ResolvedWork:
     alternate_titles: list[str] = field(default_factory=list)
     years: list[int] = field(default_factory=list)
     kind: str = ""
+    # Book or proceedings title that contains a cited chapter.
+    container_title: str = ""
+    # Other DOIs for the same work, such as a preprint and its journal version.
+    related_dois: list[str] = field(default_factory=list)
     # Printed DOI belongs to a different work than the citation text.
     identifier_mismatch: bool = False
     # Why a lookup missed, kept on the evidence when the record is not found.
@@ -475,14 +480,44 @@ def _split_key(key: str) -> tuple[str, str]:
     return key, ""
 
 
+def _surname_fold(surname: str) -> str:
+    """Hyphen, Unicode dash, and space variants of one compound surname."""
+    return re.sub(r"[\s\-]+", " ", surname or "").strip()
+
+
 def _authors_compatible(left: str, right: str) -> bool:
     left_surname, left_initial = _split_key(left)
     right_surname, right_initial = _split_key(right)
-    if left_surname != right_surname:
+    if _surname_fold(left_surname) != _surname_fold(right_surname):
         return False
     if not left_initial or not right_initial:
         return True
     return left_initial[0] == right_initial[0]
+
+
+_GROUP_AUTHOR = re.compile(
+    r"\b("
+    r"consortium|collaborat(?:ion|ors)|study group|working group|"
+    r"committee|investigators|trialists|network|initiative"
+    r")\b",
+    re.I,
+)
+
+
+def is_group_author(name: str) -> bool:
+    """True for a consortium, collaboration, or other group author string."""
+    text = (name or "").strip()
+    if not text:
+        return False
+    if _GROUP_AUTHOR.search(text):
+        return True
+    folded = text.casefold()
+    return folded.startswith("the ") and " " in folded[4:]
+
+
+def _person_names(names: list[str]) -> list[str]:
+    people = [name for name in names if name and not is_group_author(name)]
+    return people or list(names)
 
 
 def title_similarity(left: str, right: str) -> float:
@@ -505,10 +540,79 @@ def titles_match(left: str, right: str) -> bool:
 
 def _title_candidates(work: ResolvedWork) -> list[str]:
     found: list[str] = []
-    for title in [work.title, *work.alternate_titles]:
+    for title in [work.title, work.container_title, *work.alternate_titles]:
         if isinstance(title, str) and title.strip() and title.strip() not in found:
             found.append(title.strip())
     return found
+
+
+_PREPRINT_DOI = re.compile(
+    r"^10\.(1101|21203|20944|31219|31234|31235|48550|2139/ssrn|22541/au)\b",
+    re.I,
+)
+_PREPRINT_WORD = re.compile(
+    r"\b(preprint|medrxiv|biorxiv|arxiv|research\s*square|ssrn|chemrxiv)\b",
+    re.I,
+)
+_PREPRINT_KINDS = frozenset({"preprint", "posted-content", "posted_content", "postedcontent"})
+
+
+def looks_like_preprint(
+    *,
+    doi: str | None = None,
+    title: str | None = None,
+    citation: str | None = None,
+    kind: str | None = None,
+) -> bool:
+    """True when a DOI, title, citation, or record type is a preprint version."""
+    if (kind or "").casefold() in _PREPRINT_KINDS:
+        return True
+    cleaned = norm_doi(doi)
+    if cleaned and _PREPRINT_DOI.search(cleaned):
+        return True
+    haystack = " ".join(part for part in (title, citation) if isinstance(part, str) and part.strip())
+    return bool(haystack) and _PREPRINT_WORD.search(haystack) is not None
+
+
+def preprint_journal_pair(
+    extraction: dict,
+    work: ResolvedWork,
+    *,
+    citation: str | None = None,
+    quote: str | None = None,
+) -> bool:
+    """True when one side is a preprint and the other is the journal version."""
+    printed_doi = ""
+    raw = extraction.get("doi") if isinstance(extraction, dict) else None
+    if isinstance(raw, str):
+        printed_doi = norm_doi(raw)
+    haystack = " ".join(
+        part
+        for part in (
+            quote,
+            citation,
+            extraction.get("title") if isinstance(extraction, dict) else "",
+        )
+        if isinstance(part, str) and part.strip()
+    )
+    printed_preprint = looks_like_preprint(
+        doi=printed_doi,
+        title=extraction.get("title") if isinstance(extraction, dict) else None,
+        citation=haystack,
+    )
+    record_preprint = looks_like_preprint(
+        doi=work.doi,
+        title=work.title,
+        kind=work.kind,
+    )
+    if printed_preprint != record_preprint:
+        return True
+    related = {norm_doi(item) for item in work.related_dois if item}
+    if printed_doi and printed_doi in related:
+        return True
+    if work.doi and printed_doi and printed_doi != norm_doi(work.doi) and related:
+        return printed_doi in related or norm_doi(work.doi) in related
+    return False
 
 
 def best_title_match(printed: str, work: ResolvedWork) -> tuple[bool, float]:
@@ -541,11 +645,25 @@ def authors_match(
     first authors of the record, in that order. Its similarity is that
     printed count, not the rest of the record.
     """
-    left = [keys for keys in (author_keys(name) for name in extracted) if keys]
-    right = [keys for keys in (author_keys(name) for name in record) if keys]
+    extracted_people = _person_names(extracted)
+    record_people = _person_names(record)
+    left = [keys for keys in (author_keys(name) for name in extracted_people) if keys]
+    right = [keys for keys in (author_keys(name) for name in record_people) if keys]
     printed = len(left)
     if not left or not right:
+        # A citation that names only the consortium still matches that group.
+        if extracted and record and all(is_group_author(name) for name in extracted):
+            group_ok = any(
+                fold_text(printed_name) in fold_text(record_name)
+                or fold_text(record_name) in fold_text(printed_name)
+                for printed_name in extracted
+                for record_name in record
+                if is_group_author(record_name) or is_group_author(printed_name)
+            )
+            return group_ok, 1.0 if group_ok else 0.0, int(group_ok), len(extracted)
         return False, 0.0, 0, printed
+    if _leading_authors_match(left, right):
+        return True, 1.0, printed, printed
     if et_al and prefix:
         matched = 0
         for index, keys in enumerate(left):
@@ -577,6 +695,21 @@ def authors_match(
     union = printed + len(right) - matched
     score = matched / union if union else 0.0
     return score >= 0.5, score, matched, printed
+
+
+def _leading_authors_match(left: list[list[str]], right: list[list[str]]) -> bool:
+    """True when the shorter list is the leading authors of the longer one."""
+    if not left or not right:
+        return False
+    shorter, longer = (left, right) if len(left) <= len(right) else (right, left)
+    for index, keys in enumerate(shorter):
+        if not any(
+            _authors_compatible(name, candidate)
+            for name in keys
+            for candidate in longer[index]
+        ):
+            return False
+    return True
 
 
 def coerce_year(value: object) -> int | None:
@@ -642,6 +775,40 @@ def printed_identifier(
     )
 
 
+def printed_doi_or_pmid(
+    extraction: dict | None = None,
+    *,
+    quote: str | None = None,
+    citation: str | None = None,
+) -> bool:
+    """True when the citation prints a syntactic DOI or a PMID.
+
+    ISBN, PMCID, arXiv, and a bare URL do not keep a lookup miss as a flag.
+    """
+    data = extraction if isinstance(extraction, dict) else {}
+    doi = data.get("doi")
+    if isinstance(doi, str) and _PRINTED_DOI.search(doi):
+        return True
+    pmid = data.get("pmid")
+    if isinstance(pmid, int) and not isinstance(pmid, bool):
+        return True
+    if isinstance(pmid, str) and re.search(r"\d{4,9}", pmid):
+        return True
+    haystack = "\n".join(
+        part
+        for part in (
+            quote,
+            citation,
+            doi if isinstance(doi, str) else "",
+            data.get("title") if isinstance(data.get("title"), str) else "",
+        )
+        if isinstance(part, str) and part.strip()
+    )
+    if not haystack:
+        return False
+    return _PRINTED_DOI.search(haystack) is not None or _PRINTED_PMID.search(haystack) is not None
+
+
 def _authors(value: object) -> list[str]:
     if value is None:
         return []
@@ -700,10 +867,12 @@ def reference_result(
             return REFERENCE_METADATA_MISMATCH, evidence
         if work.miss_reason:
             evidence["miss_reason"] = work.miss_reason
-        # A lookup miss is unresolved only when the citation printed an
-        # identifier. OpenAlex not_found does not mean the book or paper is wrong.
-        if not printed_identifier(extraction, quote=quote, citation=citation):
+        # A lookup miss is a flag only when a printed DOI or PMID failed.
+        # Books, chapters, websites, reports, theses, and other grey literature
+        # with no DOI or PMID are notes. They do not count as inconsistencies.
+        if not printed_doi_or_pmid(extraction, quote=quote, citation=citation):
             evidence["miss_reason"] = work.miss_reason or "lookup_miss"
+            evidence["note"] = REFERENCE_NOT_FOUND_NOTE
             return NOT_APPLICABLE, evidence
         evidence["miss_reason"] = work.miss_reason or "identifier_unresolved"
         return REFERENCE_UNRESOLVED, evidence
@@ -719,13 +888,16 @@ def reference_result(
         printed_matched = f"{matched}/{printed}"
     else:
         author_ok, jaccard, printed_matched = True, 1.0, None
-    if work.identifier_mismatch:
+    version_pair = preprint_journal_pair(
+        extraction, work, citation=citation, quote=quote
+    )
+    related = {norm_doi(item) for item in work.related_dois if item}
+    if work.identifier_mismatch and not version_pair:
         # The printed DOI belongs to a different paper than the citation text.
         doi_ok = False
     elif doi and work.doi and norm_doi(work.doi) != doi:
-        # The resolver was asked for this DOI, so a disagreement means the
-        # record we got is not that DOI.
-        doi_ok = False
+        # A preprint DOI and the journal DOI of the same work are the same citation.
+        doi_ok = version_pair or doi in related or norm_doi(work.doi) in related
     else:
         doi_ok = True
     known_years = [int(item) for item in work.years if item is not None]
@@ -735,7 +907,10 @@ def reference_result(
         year_ok = True
         year_compared = False
     else:
-        year_ok = int(year) in known_years
+        printed_year = int(year)
+        year_ok = printed_year in known_years or any(
+            abs(printed_year - known) <= 1 for known in known_years
+        )
         year_compared = True
     # Crossref sometimes indexes only the first author. If that one author is
     # on the printed list, and the title and year match, the short record is
@@ -750,6 +925,15 @@ def reference_result(
     ):
         author_ok = True
         jaccard = 1.0
+    if not title_ok:
+        title_ok = _chapter_or_container_match(title, work, citation=citation, quote=quote)
+    # A preprint title cited with the journal DOI, or the reverse, is the same
+    # work when the authors match.
+    if not title_ok and version_pair and author_ok:
+        title_ok = True
+    if version_pair and author_ok:
+        year_ok = True
+        year_compared = True if year is not None else year_compared
     # A DOI that resolves, with the printed authors and year, is the cited work
     # even when the citation translates the title and the record has no
     # alternate title to compare. Title disagreement alone is not a mismatch.
@@ -772,8 +956,43 @@ def reference_result(
             "translated_title": translated_title,
             "authors_match": author_ok,
             "doi_matches": doi_ok,
+            "preprint_journal_pair": version_pair,
         }
     )
+    if work.retracted:
+        return RETRACTED_CITATION, evidence
+    if (title_ok or translated_title) and author_ok and year_ok and doi_ok:
+        return CONSISTENT, evidence
+    return REFERENCE_METADATA_MISMATCH, evidence
+
+
+def _chapter_or_container_match(
+    printed: str,
+    work: ResolvedWork,
+    *,
+    citation: str | None = None,
+    quote: str | None = None,
+) -> bool:
+    """True when the citation names the chapter or the containing book."""
+    if work.container_title and titles_match(printed, work.container_title):
+        return True
+    haystack = norm_title(" ".join(part for part in (citation, quote) if part))
+    printed_n = norm_title(printed)
+    record_n = norm_title(work.title or "")
+    container_n = norm_title(work.container_title or "")
+    if container_n and len(container_n) >= 12 and container_n in haystack:
+        return True
+    # Printed chapter title against the book record: the citation names both.
+    if (
+        printed_n
+        and record_n
+        and printed_n != record_n
+        and printed_n in haystack
+        and record_n in haystack
+        and (work.kind in {"book", "monograph", "edited-book", "reference-book"} or not work.container_title)
+    ):
+        return True
+    return False
     if work.retracted:
         return RETRACTED_CITATION, evidence
     if (title_ok or translated_title) and author_ok and year_ok and doi_ok:
@@ -797,6 +1016,11 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
     alternates = titles[1:]
     for key in ("original-title", "subtitle", "short-title"):
         alternates.extend(_string_list(message.get(key)))
+    containers = _string_list(message.get("container-title"))
+    container_title = containers[0] if containers else ""
+    for item in containers:
+        if item not in alternates and item != title:
+            alternates.append(item)
     authors: list[str] = []
     for author in message.get("author") or []:
         if not isinstance(author, dict):
@@ -823,6 +1047,8 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
         alternate_titles=alternates,
         years=years,
         kind=str(message.get("type") or ""),
+        container_title=container_title,
+        related_dois=_crossref_related_dois(message),
     )
 
 
@@ -849,6 +1075,8 @@ def _crossref_years(message: dict) -> list[int]:
         issue.get("published-online"),
         message.get("issued"),
         message.get("published"),
+        message.get("posted"),
+        message.get("published-other"),
     ):
         year = _date_year(value)
         if year is not None and year not in found:
@@ -875,6 +1103,25 @@ def _crossref_retracted(message: dict) -> bool:
     return False
 
 
+def _crossref_related_dois(message: dict) -> list[str]:
+    found: list[str] = []
+    relation = message.get("relation") or {}
+    if not isinstance(relation, dict):
+        return found
+    for items in relation.values():
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("id-type") or "").casefold() != "doi":
+                continue
+            doi = norm_doi(str(item.get("id") or ""))
+            if doi and doi not in found:
+                found.append(doi)
+    return found
+
+
 def work_from_openalex(work: dict, retraction_dois: set[str] | None = None) -> ResolvedWork:
     retraction_dois = {norm_doi(item) for item in (retraction_dois or set())}
     doi = norm_doi(str(work.get("doi") or ""))
@@ -898,6 +1145,33 @@ def work_from_openalex(work: dict, retraction_dois: set[str] | None = None) -> R
     for item in _string_list(work.get("alternate_titles")):
         if item != primary:
             alternates.append(item)
+    container_title = ""
+    host = work.get("host_venue") if isinstance(work.get("host_venue"), dict) else {}
+    primary_location = work.get("primary_location") if isinstance(work.get("primary_location"), dict) else {}
+    source = primary_location.get("source") if isinstance(primary_location.get("source"), dict) else {}
+    for candidate in (
+        work.get("container_title"),
+        host.get("display_name"),
+        source.get("display_name"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            container_title = candidate.strip()
+            break
+    if container_title and container_title != primary and container_title not in alternates:
+        if str(work.get("type") or "") in {"book-chapter", "paratext", "book"}:
+            alternates.append(container_title)
+    years = [year_i] if year_i is not None else []
+    raw_date = str(work.get("publication_date") or "")
+    if len(raw_date) >= 4 and raw_date[:4].isdigit():
+        dated = int(raw_date[:4])
+        if dated not in years:
+            years.append(dated)
+    related = []
+    ids = work.get("ids") if isinstance(work.get("ids"), dict) else {}
+    for value in ids.values():
+        other = norm_doi(str(value or ""))
+        if other and other != doi and other not in related:
+            related.append(other)
     return ResolvedWork(
         found=True,
         doi=doi or None,
@@ -906,7 +1180,9 @@ def work_from_openalex(work: dict, retraction_dois: set[str] | None = None) -> R
         year=year_i,
         retracted=retracted,
         source="openalex",
-        years=[year_i] if year_i is not None else [],
+        years=years,
         kind=str(work.get("type") or ""),
         alternate_titles=alternates,
+        container_title=container_title if str(work.get("type") or "") in {"book-chapter", "paratext"} else "",
+        related_dois=related,
     )

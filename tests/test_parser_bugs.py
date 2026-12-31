@@ -259,7 +259,7 @@ def test_apa_ellipsis_author_list_is_not_a_jaccard_mismatch():
         assert evidence["authors_match"] is True
         assert evidence["authors_jaccard"] == 1.0
 
-    # The same seven names, with no ellipsis or et al., are not the whole record.
+    # Seven names that skip the middle of the record are not a leading truncated list.
     bare = "Zhai X., Xue Y., Sun Y., Ma X., Ban W., Marappan G., Katona J. " + _FOODS_TITLE + ". 2025."
     label, evidence = reference_result(
         {
@@ -274,8 +274,7 @@ def test_apa_ellipsis_author_list_is_not_a_jaccard_mismatch():
         citation=bare,
     )
     assert label == REFERENCE_METADATA_MISMATCH
-    assert evidence["authors_printed_matched"] == "7/7"
-    assert evidence["authors_jaccard"] == 0.4667
+    assert evidence["authors_match"] is False
 
     fabricated = list(_FOODS_PRINTED)
     fabricated[2] = "Smith Z."
@@ -311,8 +310,8 @@ def test_apa_ellipsis_author_list_is_not_a_jaccard_mismatch():
         quote=titled,
         citation=titled,
     )
-    assert label == REFERENCE_METADATA_MISMATCH
-    assert evidence["authors_jaccard"] == 0.1333
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
 
 
 def test_spaced_scientific_notation_p_values_parse_and_ground():

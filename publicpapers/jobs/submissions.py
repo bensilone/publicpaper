@@ -6,6 +6,9 @@ run more than once. A second run changes nothing when the code is unchanged.
 and runs the related maintenance scans. Web startup does not run that pass.
 `python -m publicpapers submissions recheck-references --dry-run` counts
 stored reference titles cut at 60 characters. `--apply` re-checks them.
+`python -m publicpapers submissions recheck-reference-notes --dry-run` lists
+confirmed reference flags that would change under the note and false-flag
+rules. `--apply` re-evaluates only those items.
 `python -m publicpapers submissions recompute-sig-stars --dry-run` finds
 sig_stars submissions with non-ASCII asterisk markers and reports how many
 server labels would change. It writes nothing.
@@ -59,6 +62,31 @@ def main(argv: list[str] | None = None) -> int:
         help="Re-check stored reference submissions and rewrite outcomes.",
     )
     references.add_argument(
+        "--item-id",
+        action="append",
+        default=[],
+        help="Limit the recheck to these item ids or unique prefixes. Repeatable.",
+    )
+    notes = sub.add_parser(
+        "recheck-reference-notes",
+        help=(
+            "List confirmed reference flags that would change under the note "
+            "and false-flag rules. Default is --dry-run, which writes nothing. "
+            "Do not run the apply path until an operator asks for it."
+        ),
+    )
+    notes.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Print confirmed reference flags that would change, and write nothing.",
+    )
+    notes.add_argument(
+        "--apply",
+        action="store_true",
+        help="Re-evaluate only the confirmed reference flags that would change.",
+    )
+    notes.add_argument(
         "--item-id",
         action="append",
         default=[],
@@ -138,6 +166,48 @@ def main(argv: list[str] | None = None) -> int:
             if dry_run:
                 print(
                     "Apply later with: python -m publicpapers submissions recheck-references --apply",
+                    flush=True,
+                )
+            return 0
+        if args.cmd == "recheck-reference-notes":
+            from publicpapers.reference_check import SessionReferenceCheckCache
+            from publicpapers.reference_note_recheck import recheck_reference_notes
+            from publicpapers.resolver import CrossrefResolver, load_retraction_dois
+
+            dry_run = not bool(args.apply)
+            resolver = CrossrefResolver(
+                settings.contact_email,
+                load_retraction_dois(settings.retraction_watch_csv),
+            )
+            resolver.check_cache = SessionReferenceCheckCache(make_session_factory(engine))
+            result = recheck_reference_notes(
+                session,
+                storage,
+                settings,
+                resolver,
+                dry_run=dry_run,
+                item_ids=list(args.item_id or []),
+            )
+            if not dry_run:
+                session.commit()
+            mode = "dry-run" if dry_run else "wrote"
+            print(
+                f"recheck-reference-notes {mode} "
+                f"confirmed_reference_flags={result['confirmed_reference_flags']} "
+                f"would_change={result['would_change']} "
+                f"checked={result['checked']} changed={result['changed']}"
+                + (f" item_ids={','.join(args.item_id)}" if args.item_id else ""),
+                flush=True,
+            )
+            for row in result["changes"]:
+                print(
+                    f"change item={row['item_id']} from={row['from']} to={row['to']}",
+                    flush=True,
+                )
+            if dry_run:
+                print("dry-run wrote nothing", flush=True)
+                print(
+                    "Apply later with: python -m publicpapers submissions recheck-reference-notes --apply",
                     flush=True,
                 )
             return 0

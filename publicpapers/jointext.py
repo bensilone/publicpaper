@@ -603,7 +603,10 @@ compares a surname plus the first initial. "Majer, Olivia" and
 record in either order; prefer a comma when you want that agreement.
 
 A reference with no DOI is matched on title, authors, and the printed year.
-If nothing resolves, the neutral label is reference_unresolved.
+If nothing resolves and the citation prints no DOI or PMID, the result is
+not_applicable. That lookup miss is a note, not a flag. A printed DOI that
+does not resolve, or that resolves to a different work, stays
+reference_unresolved or reference_metadata_mismatch.
 
 A citation may print a translated title, in a different language from the
 Crossref or OpenAlex record. Send the title that is printed. When the DOI
@@ -660,7 +663,8 @@ corrected value as described below. Examples:
   correction, while the paper still prints the raw statistic and
   uncorrected degrees of freedom.
 Do not use not_applicable to skip a hard item, a number you cannot read, or
-a reference you cannot resolve. An unresolved reference is
+a reference you cannot resolve. A lookup miss with no printed DOI or PMID
+is not_applicable. A printed DOI or PMID that does not resolve is
 reference_unresolved. A number that fails a check is statistically_impossible,
 p_value_mismatch, significance_threshold_mismatch, inconsistent,
 effect_outside_ci, reversed_ci, arm_sum_mismatch,
@@ -735,7 +739,8 @@ and let the uncorrected check stand.
 
 References. Resolve the DOI, or the title if there is no DOI, against
 Crossref or OpenAlex.
-  no record: reference_unresolved
+  no record and no printed DOI or PMID: not_applicable
+  printed DOI or PMID did not resolve: reference_unresolved
   the record is retracted: retracted_citation
   title, surname plus initials, or the cited work's year disagree:
     reference_metadata_mismatch

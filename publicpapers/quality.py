@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import logging
 import statistics
-from datetime import datetime
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
@@ -21,6 +22,9 @@ from publicpapers.scoring import agreement_factor
 logger = logging.getLogger("publicpapers")
 
 QUALITY_VIEW_WATERMARK = "quality_view"
+# Version 2 counts decisive agreeing votes. Scoring applies agreement only
+# after AGREEMENT_FACTOR_MIN_ITEMS (20) counted items.
+AGREEMENT_STATS_VERSION = 2
 _STREAM = 50
 
 AGREEMENT_MIN_ITEMS = 5
@@ -40,11 +44,49 @@ def apply_agreement_weight(weight: float, quality: ContributorQuality | None, se
     return weight
 
 
+def _stamp(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def agreement_is_current(quality: ContributorQuality | None) -> bool:
+    if quality is None or quality.agreement_version != AGREEMENT_STATS_VERSION:
+        return False
+    # An older revision rewrites updated_at without updating the version marker.
+    return (
+        quality.agreement_version_at is not None
+        and _stamp(quality.agreement_version_at) == _stamp(quality.updated_at)
+    )
+
+
 def agreement_from_quality(quality: ContributorQuality | None) -> tuple[float | None, int]:
-    """Stored agreement rate and item count. A missing row is the 1.0 prior."""
-    if quality is None:
+    """Current agreement only. Missing or old statistics use neutral agreement."""
+    if not agreement_is_current(quality):
         return None, 0
     return quality.consensus_agreement_rate, int(quality.consensus_items or 0)
+
+
+def agreement_weight_inputs(quality: ContributorQuality | None) -> dict:
+    """Shared guard for consensus, submissions, and other contribution weights."""
+    if not agreement_is_current(quality):
+        return {"agreement_rate": None, "agreement_items": 0, "agreement_unavailable": True}
+    return {
+        "agreement_rate": quality.consensus_agreement_rate,
+        "agreement_items": int(quality.consensus_items or 0),
+        "agreement_unavailable": False,
+    }
+
+
+def _outdated_quality():
+    return or_(
+        ContributorQuality.agreement_version.is_(None),
+        ContributorQuality.agreement_version != AGREEMENT_STATS_VERSION,
+        ContributorQuality.agreement_version_at.is_(None),
+        ContributorQuality.agreement_version_at != ContributorQuality.updated_at,
+    )
 
 
 def _quality_map(session: Session) -> dict[str, ContributorQuality]:
@@ -109,7 +151,8 @@ def _dirty_contributor_ids(since: datetime, now: datetime):
             )
         ),
     )
-    return submitted.union(confirmed, leased, missing)
+    outdated = select(ContributorQuality.contributor_id).where(_outdated_quality())
+    return submitted.union(confirmed, leased, missing, outdated)
 
 
 def _lease_counts(session: Session, contributor_id: str, now: datetime) -> tuple[int, int]:
@@ -167,30 +210,51 @@ def _refresh_one_contributor(
 ) -> None:
     from publicpapers.service import consensus_fingerprint, consensus_label
 
+    session.flush()
     skip_count, closed = _lease_counts(session, contributor_id, now)
     latest_ids = _latest_submission_ids(session, contributor_id)
     agreed = 0
     counted = 0
     na_count = 0
     public_submissions = 0
-    for item_id, submission_id in latest_ids.items():
-        submission = session.get(Submission, submission_id)
-        item = session.get(Item, item_id)
-        if submission is None or item is None or item.is_hidden_test:
-            continue
-        paper = session.get(Paper, item.paper_id)
-        if paper is None or paper.source == "calibration":
-            continue
-        public_submissions += 1
-        if consensus_label(submission, item) == "not_applicable":
-            na_count += 1
-        if item.confirmed_at is None:
-            continue
-        counted += 1
-        same_print = consensus_fingerprint(submission) == item.confirmed_fingerprint
-        same_label = consensus_label(submission, item) == item.confirmed_label
-        if same_print and same_label:
-            agreed += 1
+    submission_ids = list(latest_ids.values())
+    # Load bounded batches instead of querying submission, item, and paper
+    # separately for every item. Only selected columns are read.
+    for offset in range(0, len(submission_ids), 500):
+        rows = session.execute(
+            select(
+                Submission.extraction,
+                Submission.server_label,
+                Submission.fingerprint,
+                Submission.bot_label,
+                Submission.label_amendments,
+                Item.kind,
+                Item.confirmed_at,
+                Item.confirmed_fingerprint,
+                Item.confirmed_label,
+            )
+            .join(Item, Item.id == Submission.item_id)
+            .join(Paper, Paper.id == Item.paper_id)
+            .where(
+                Submission.contributor_id == contributor_id,
+                Submission.id.in_(submission_ids[offset : offset + 500]),
+                Item.is_hidden_test.is_(False),
+                or_(Paper.source.is_(None), Paper.source != "calibration"),
+            )
+        )
+        for row in rows:
+            item = SimpleNamespace(kind=row.kind)
+            label = consensus_label(row, item)
+            public_submissions += 1
+            if label == "not_applicable":
+                na_count += 1
+            if row.confirmed_at is None:
+                continue
+            counted += 1
+            same_print = consensus_fingerprint(row) == row.confirmed_fingerprint
+            same_label = label == row.confirmed_label
+            if same_print and same_label:
+                agreed += 1
     rate = (agreed / counted) if counted else None
     skip_rate = (skip_count / closed) if closed else None
     row = session.get(ContributorQuality, contributor_id)
@@ -206,6 +270,8 @@ def _refresh_one_contributor(
     row.not_applicable_count = na_count
     row.submission_count = public_submissions
     row.updated_at = now
+    row.agreement_version = AGREEMENT_STATS_VERSION
+    row.agreement_version_at = now
     session.flush()
     session.expire_all()
 
@@ -219,6 +285,7 @@ def refresh_contributor_quality(
     limit: int | None = None,
     progress: dict | None = None,
     since: datetime | None = None,
+    skip_ids: set[str] | None = None,
 ) -> int:
     """Recompute stored agreement and skip rates.
 
@@ -239,16 +306,48 @@ def refresh_contributor_quality(
         statement = statement.limit(max(0, int(limit)))
     written = 0
     last_id = after_id or ""
+    selected = 0
     for contributor_id in session.scalars(statement.execution_options(yield_per=_STREAM)):
-        _refresh_one_contributor(session, settings, now, contributor_id)
+        selected += 1
+        if not skip_ids or contributor_id not in skip_ids:
+            _refresh_one_contributor(session, settings, now, contributor_id)
+        else:
+            last_id = contributor_id
+            continue
         last_id = contributor_id
         written += 1
-    finished = limit is None or written < int(limit)
+    finished = limit is None or selected < int(limit)
     if progress is not None:
         progress["last_id"] = last_id
         progress["finished"] = finished
         progress["written"] = written
     return written
+
+
+def refresh_all_agreement(session: Session, settings: Settings, now: datetime) -> int:
+    """Recompute every contributor, committing each one. Safe to rerun."""
+    contributor_ids = list(session.scalars(select(Contributor.id).order_by(Contributor.id)))
+    written = 0
+    for contributor_id in contributor_ids:
+        _refresh_one_contributor(session, settings, now, contributor_id)
+        session.commit()
+        written += 1
+    return written
+
+
+def outdated_agreement_contributors(session: Session) -> list[str]:
+    """Contributors with no quality row or with statistics from older rules."""
+    return list(
+        session.scalars(
+            select(Contributor.id)
+            .outerjoin(ContributorQuality, ContributorQuality.contributor_id == Contributor.id)
+            .where(
+                Contributor.merged_into_id.is_(None),
+                or_(ContributorQuality.contributor_id.is_(None), _outdated_quality()),
+            )
+            .order_by(Contributor.id)
+        )
+    )
 
 
 def _median_gap_seconds(times: list[datetime]) -> float | None:

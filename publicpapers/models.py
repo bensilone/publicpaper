@@ -775,7 +775,7 @@ class CalibrationBankItem(Base):
 
 
 class ContributorQuality(Base):
-    """Stored consensus-agreement and skip rates. Admin reads these. Weights use them only behind a flag."""
+    """Stored consensus-agreement and skip rates. Combined reliability uses only current-version agreement."""
 
     __tablename__ = "contributor_quality"
 
@@ -789,6 +789,11 @@ class ContributorQuality(Base):
     not_applicable_count: Mapped[int] = mapped_column(Integer, default=0)
     submission_count: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # NULL or another version means the agreement statistics are not valid for
+    # the combined reliability factor. The timestamp matches updated_at only
+    # while the row still contains the values written by that version.
+    agreement_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    agreement_version_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class UptimeCheck(Base):

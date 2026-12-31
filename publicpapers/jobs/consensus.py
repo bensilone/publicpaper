@@ -46,6 +46,7 @@ _PAPER_CHUNK = 25
 _LOG_EVERY = 1000
 _DEFAULT_BUDGET_SECONDS = 480
 _QUALITY_BATCH = 20
+_QUALITY_PRECHECK_SECONDS = 240
 _QUALITY_WATERMARK = "cons_quality"
 _RETRY_WATERMARK = "cons_retry"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -150,6 +151,21 @@ def run_consensus(
             log.warning("consensus phase=hidden_tests skipped: lock timeout")
         stopped = True
     log.info("consensus phase=hidden_tests done elapsed=%.2f", time.perf_counter() - clock)
+
+    # Refresh agreement before any recompute or demotion pass. Reserve the rest
+    # of the budget for confirmation work; unrefreshed old statistics are
+    # ignored by the agreement version guard.
+    try:
+        remaining_for_quality = max(0.0, deadline - time.perf_counter())
+        quality_deadline = min(
+            deadline,
+            time.perf_counter() + min(_QUALITY_PRECHECK_SECONDS, remaining_for_quality / 2.0),
+        )
+        stopped = _run_quality(session, settings, quality_deadline, clock) or stopped
+    except Exception as exc:
+        session.rollback()
+        session.info["ledger_lock"] = "try"
+        log.warning("quality refresh skipped: %s", type(exc).__name__)
 
     resume = _recompute_resume(session)
     if resume is not None:
@@ -460,12 +476,6 @@ def run_consensus(
             "consensus phase=citations done elapsed=%.2f",
             time.perf_counter() - clock,
         )
-    try:
-        stopped = _run_quality(session, settings, deadline, clock) or stopped
-    except Exception as exc:
-        session.rollback()
-        session.info["ledger_lock"] = "try"
-        log.warning("quality refresh skipped: %s", type(exc).__name__)
     elapsed = time.perf_counter() - clock
     if stopped:
         log.info("consensus stopped for budget elapsed=%.2f", elapsed)
@@ -799,7 +809,13 @@ def _save_retry_papers(session: Session, paper_ids: list[str], mark) -> None:
 
 def _run_quality(session, settings, deadline: float, clock: float) -> bool:
     from publicpapers.db import is_lock_timeout, set_lock_timeout
-    from publicpapers.quality import farming_signals, quality_refresh_needed, refresh_contributor_quality
+    from publicpapers.quality import (
+        _refresh_one_contributor,
+        farming_signals,
+        outdated_agreement_contributors,
+        quality_refresh_needed,
+        refresh_contributor_quality,
+    )
     from publicpapers.service import as_utc, utcnow as quality_now
 
     log.info("consensus phase=quality")
@@ -815,7 +831,27 @@ def _run_quality(session, settings, deadline: float, clock: float) -> bool:
     stopped = False
     finished = False
     moment = quality_now()
-    while not _budget_hit(deadline):
+    migrated: set[str] = set()
+    # Upgrade missing and old-version statistics independently of a saved
+    # cursor, which may already be past some of these contributors.
+    try:
+        pending = outdated_agreement_contributors(session)
+        session.commit()
+        for contributor_id in pending:
+            if _budget_hit(deadline):
+                stopped = True
+                break
+            set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
+            _refresh_one_contributor(session, settings, moment, contributor_id)
+            session.commit()
+            migrated.add(contributor_id)
+            refreshed += 1
+    except Exception as exc:
+        session.rollback()
+        session.info["ledger_lock"] = "try"
+        log.warning("consensus phase=quality skipped: %s", type(exc).__name__)
+        stopped = True
+    while not stopped and not _budget_hit(deadline):
         progress: dict = {}
         try:
             set_lock_timeout(session, _BATCH_LOCK_TIMEOUT)
@@ -827,6 +863,7 @@ def _run_quality(session, settings, deadline: float, clock: float) -> bool:
                 limit=_QUALITY_BATCH,
                 progress=progress,
                 since=since,
+                **({"skip_ids": migrated} if migrated else {}),
             )
             after_id = progress.get("last_id") or after_id
             finished = bool(progress.get("finished"))

@@ -20,7 +20,13 @@ def main(argv: list[str] | None = None) -> int:
     merge.add_argument("--from", dest="source_id", required=True)
     merge.add_argument("--into", dest="target_id", required=True)
     merge.add_argument("--dry-run", action="store_true")
+    sub.add_parser(
+        "refresh-agreement",
+        help="Recompute agreement statistics for every contributor using the current rules",
+    )
     args = parser.parse_args(argv)
+    if args.cmd == "refresh-agreement":
+        return refresh_agreement()
     if args.cmd != "merge":
         parser.error(f"unknown command {args.cmd}")
     return merge_by_admin(args.source_id, args.target_id, dry_run=args.dry_run)
@@ -65,3 +71,20 @@ def _begin_read_only(session) -> None:
         session.execute(text("SET TRANSACTION READ ONLY"))
         return
     session.execute(text("PRAGMA query_only = ON"))
+
+
+def refresh_agreement() -> int:
+    """Idempotently recompute all agreement statistics without recomputing confirmations."""
+    from publicpapers.quality import refresh_all_agreement
+    from publicpapers.service import utcnow
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    try:
+        init_db(engine, corpus_indexes=False)
+        with make_session_factory(engine)() as session:
+            written = refresh_all_agreement(session, settings, utcnow())
+        print(f"agreement refreshed contributors={written}", flush=True)
+        return 0
+    finally:
+        engine.dispose()

@@ -204,6 +204,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_pending_merges(engine)
     _ensure_api_token_expiry(engine)
     _ensure_calibration_quality_tables(engine)
+    _add_column(engine, "contributor_quality", "agreement_version", "INTEGER", "INTEGER")
+    _add_column(engine, "contributor_quality", "agreement_version_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "items", "calibration_bank_id", "VARCHAR(36)", "VARCHAR(36)")
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)

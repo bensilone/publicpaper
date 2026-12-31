@@ -3229,7 +3229,7 @@ def _decision_for_submissions(
     item: Item,
     qualities: dict | None = None,
 ) -> Decision | None:
-    from publicpapers.quality import agreement_from_quality
+    from publicpapers.quality import agreement_weight_inputs
 
     touches: list[Touch] = []
     quality_rows = qualities or {}
@@ -3239,15 +3239,13 @@ def _decision_for_submissions(
         contributor = contributors.get(submission.contributor_id)
         if contributor is None:
             continue
-        agreement_rate, agreement_items = agreement_from_quality(quality_rows.get(contributor.id))
         weight = touch_weight(
             github_created_at=account_created_at(contributor),
             now=now,
             test_correct=contributor.test_correct,
             test_total=contributor.test_total,
             clustered=contributor.id in zeroed,
-            agreement_rate=agreement_rate,
-            agreement_items=agreement_items,
+            **agreement_weight_inputs(quality_rows.get(contributor.id)),
         )
         family, _label = normalize_model_family(submission.model)
         touches.append(

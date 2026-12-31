@@ -105,6 +105,7 @@ def reliability_factor(
     test_total: int,
     agreement_rate: float | None = None,
     agreement_items: int = 0,
+    agreement_unavailable: bool = False,
 ) -> float:
     """One contributor reliability factor from hidden tests and agreement.
 
@@ -115,6 +116,8 @@ def reliability_factor(
         raise ValueError("test counts are inconsistent")
     if test_total == 0:
         return NO_HIDDEN_TEST_RELIABILITY
+    if agreement_unavailable:
+        return hidden_test_factor(test_correct, test_total)
     return (
         hidden_test_factor(test_correct, test_total)
         + agreement_factor(agreement_rate, agreement_items)
@@ -130,6 +133,7 @@ def touch_weight(
     clustered: bool,
     agreement_rate: float | None = None,
     agreement_items: int = 0,
+    agreement_unavailable: bool = False,
 ) -> float:
     """Weight in units of one fully calibrated, established account.
 
@@ -154,6 +158,7 @@ def touch_weight(
         test_total=test_total,
         agreement_rate=agreement_rate,
         agreement_items=agreement_items,
+        agreement_unavailable=agreement_unavailable,
     )
     return min(1.0, age_factor * reliability)
 

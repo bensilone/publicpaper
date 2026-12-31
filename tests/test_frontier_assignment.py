@@ -420,7 +420,7 @@ def test_assignment_sql_does_not_rank_or_count_open_papers(client):
         event.remove(engine, "before_cursor_execute", before)
     assert drawn["id"] == item_id
     lowered = [statement.lower() for statement in seen]
-    assert any("assignment_frontier" in statement for statement in lowered)
+    assert any("assignment_frontier_items" in statement for statement in lowered)
     assert all("assignment_cohort_cache" not in statement for statement in lowered)
     ranking = [
         statement
@@ -462,5 +462,6 @@ def test_frontier_tables_are_created_idempotently(client):
             }
         assert "assignment_frontier" in names
         assert "assignment_frontier_state" in names
+        assert "assignment_frontier_items" in names
     finally:
         session.close()

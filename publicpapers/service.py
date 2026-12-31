@@ -1962,38 +1962,46 @@ def _choose_frontier_item(
     family are served first, with more existing touches ahead of a single
     touch. Choice inside a bucket stays random by kind, then by item.
     """
-    from publicpapers.discovery import DISCOVERY_KINDS
-    from publicpapers.frontier import frontier_table_ready, read_frontier_remaining
+    from publicpapers.frontier import frontier_table_ready, read_frontier_candidates, read_frontier_remaining
 
     if not frontier_table_ready(session, settings):
         return None
-    bands = _frontier_paper_bands(session, contributor, settings, assignment_filter)
-    if not bands:
-        return None
     family = _contributor_recent_model_family(session, contributor.id)
-    for papers in bands:
-        paper_ids = [paper.id for paper in papers]
-        items: list[Item] = []
-        for chunk in _id_chunks(paper_ids):
-            filters = [
-                *_eligible_filters(contributor, settings, now, assignment_filter),
-                Item.paper_id.in_(chunk),
-                Item.kind.not_in(DISCOVERY_KINDS),
-                Item.kind != METADATA_CHECK_KIND,
-            ]
-            items.extend(
-                session.scalars(
-                    select(Item)
-                    .join(Paper, Paper.id == Item.paper_id)
-                    .where(*filters)
-                    .limit(_FRONTIER_ITEM_CAP * len(chunk))
-                )
-            )
-        assignable = _assignable_items(session, items, contributor, settings, now)
+    kinds = set(_stored_kinds(contributor) or [])
+    allowed = {
+        paper.id
+        for band_papers in _frontier_paper_bands(session, contributor, settings, assignment_filter)
+        for paper in band_papers
+    }
+    if not allowed:
+        return None
+    for band in range(4):
+        candidates = read_frontier_candidates(session, settings, band)
+        if not candidates:
+            continue
+        wanted = [
+            row
+            for row in candidates
+            if row.paper_id in allowed and (not kinds or row.kind in kinds)
+        ]
+        if not wanted:
+            continue
+        items = list(
+            session.scalars(select(Item).where(Item.id.in_([row.item_id for row in wanted])))
+        )
+        by_id = {item.id: item for item in items}
+        assignable = _assignable_items(
+            session,
+            [by_id[row.item_id] for row in wanted if row.item_id in by_id],
+            contributor,
+            settings,
+            now,
+        )
         if not assignable:
             continue
+        meta = {row.item_id: row for row in wanted}
         remaining = read_frontier_remaining(session, list({item.paper_id for item in assignable}))
-        blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable], settings)
+        blocked_ids = _blocked_candidate_references(session, [item.id for item in assignable])
 
         def _finish_tier(item: Item) -> tuple[int, float]:
             left, open_n, open_nonref = remaining.get(item.paper_id, (1.0, 1, 1))
@@ -2015,9 +2023,6 @@ def _choose_frontier_item(
                     return references
             return focused
 
-        item_ids = [item.id for item in assignable]
-        counts = _other_touch_counts(session, item_ids, contributor.id)
-        item_families = _item_model_families(session, item_ids) if family else {}
         missing_high: list[Item] = []
         missing_low: list[Item] = []
         overlapping: list[Item] = []
@@ -2025,7 +2030,9 @@ def _choose_frontier_item(
         remainder: list[Item] = []
         near_complete_unchecked: list[Item] = []
         for item in assignable:
-            touches = counts.get(item.id, 0)
+            stored = meta.get(item.id)
+            touches = int(stored.other_touches or 0) if stored is not None else 0
+            families = set((stored.families or "").split(",")) - {""} if stored is not None else set()
             if touches == 0:
                 _left, open_n, open_nonref = remaining.get(item.paper_id, (1.0, 1, 1))
                 if open_nonref == 0 and open_n > 0 and item.id not in blocked_ids:
@@ -2036,7 +2043,7 @@ def _choose_frontier_item(
                 remainder.append(item)
                 continue
             overlapping.append(item)
-            if family and family not in item_families.get(item.id, set()):
+            if family and family not in families:
                 if touches >= 2:
                     missing_high.append(item)
                 else:
@@ -2047,6 +2054,22 @@ def _choose_frontier_item(
             if chosen:
                 return _pick_balanced(chosen)
     return None
+
+
+def _blocked_candidate_references(session: Session, item_ids: list[str]) -> set[str]:
+    """References in this candidate set that two accounts could not process."""
+    if not item_ids:
+        return set()
+    rows = session.execute(
+        select(Lease.item_id)
+        .where(
+            Lease.item_id.in_(item_ids),
+            Lease.release_reason == "cannot_process",
+        )
+        .group_by(Lease.item_id)
+        .having(func.count(func.distinct(Lease.contributor_id)) >= 2)
+    )
+    return {item_id for item_id, in rows}
 
 
 def _assign_public_item(

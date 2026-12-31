@@ -886,6 +886,32 @@ class AssignmentFrontier(Base):
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AssignmentFrontierItem(Base):
+    """A bounded candidate item on a frontier paper. Assignment reads these rows."""
+
+    __tablename__ = "assignment_frontier_items"
+    __table_args__ = (
+        Index(
+            "ix_assignment_frontier_items_generation_band_rank",
+            "generation",
+            "band",
+            "paper_rank",
+            "sample_key",
+        ),
+    )
+
+    item_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, primary_key=True)
+    paper_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    band: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    paper_rank: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    sample_key: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    other_touches: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    families: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AssignmentCohortCache(Base):
     """Unused finish-first cache table left in place after the assignment revert.
 

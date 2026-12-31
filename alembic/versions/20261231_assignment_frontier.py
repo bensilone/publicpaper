@@ -60,12 +60,42 @@ def upgrade() -> None:
             "assignment_frontier",
             ["generation", "paper_id"],
         )
+    inspector = sa.inspect(bind)
+    tables = set(inspector.get_table_names())
+    if "assignment_frontier_items" not in tables:
+        op.create_table(
+            "assignment_frontier_items",
+            sa.Column("item_id", sa.String(36), primary_key=True),
+            sa.Column("generation", sa.Integer(), primary_key=True),
+            sa.Column("paper_id", sa.String(36), nullable=False),
+            sa.Column("band", sa.Integer(), nullable=False),
+            sa.Column("paper_rank", sa.Integer(), nullable=False),
+            sa.Column("kind", sa.String(32), nullable=False),
+            sa.Column("sample_key", sa.Integer(), nullable=False),
+            sa.Column("other_touches", sa.Integer(), nullable=False),
+            sa.Column("families", sa.String(160), nullable=False),
+            sa.Column("captured_at", sa.DateTime(timezone=True), nullable=False),
+        )
+    inspector = sa.inspect(bind)
+    item_indexes = set()
+    if "assignment_frontier_items" in set(inspector.get_table_names()):
+        item_indexes = {
+            index["name"] for index in inspector.get_indexes("assignment_frontier_items")
+        }
+    if "ix_assignment_frontier_items_generation_band_rank" not in item_indexes:
+        op.create_index(
+            "ix_assignment_frontier_items_generation_band_rank",
+            "assignment_frontier_items",
+            ["generation", "band", "paper_rank", "sample_key"],
+        )
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())
+    if "assignment_frontier_items" in tables:
+        op.drop_table("assignment_frontier_items")
     if "assignment_frontier" in tables:
         op.drop_table("assignment_frontier")
     if "assignment_frontier_state" in tables:

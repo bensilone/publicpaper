@@ -1,7 +1,7 @@
 """Cache table for precomputed finish-first assignment bands.
 
-Boot create_all creates this table. Assignment reads the row and does not
-regroup every open paper on the request.
+Boot create_all creates this table. Assignment no longer reads the row.
+The table stays so a later drop can be its own migration.
 
 Revision ID: 20261231_assignment_cohort_cache
 Revises: 20261231_finish_first_indexes

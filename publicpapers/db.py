@@ -348,8 +348,8 @@ _INDEXES = (
     ON papers (id)
     WHERE abstract_text IS NULL
     """,
-    # Finish-first ranking and the open-paper cap scan public papers that
-    # are not yet confirmed. The partial index stays small as papers finish.
+    # Left in place after the finish-first assignment revert. Dropping the
+    # index would need a migration. Assignment does not depend on it.
     """
     CREATE INDEX IF NOT EXISTS ix_papers_unconfirmed_open
     ON papers (id)

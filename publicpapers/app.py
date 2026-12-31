@@ -420,14 +420,8 @@ def create_app(settings: Settings) -> FastAPI:
         # runs in the consensus job, in batches, so a lock on items or
         # papers cannot hold this process before /health.
         warm_homepage_snapshot(app.state.Session, settings.homepage_snapshot_seconds)
-        from publicpapers.service import warm_assignment_cohort_cache
-
-        warm_assignment_cohort_cache(app.state.Session, settings)
         yield
         wait_for_homepage_refresh(timeout=10)
-        from publicpapers.service import wait_for_cohort_refresh
-
-        wait_for_cohort_refresh(timeout=10)
         app.state.http.close()
         engine.dispose()
 

@@ -124,6 +124,9 @@ _field_cached: tuple[list[dict], list[dict], list[dict], list[dict], list[dict],
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
+_findings_count_lock = threading.Lock()
+_findings_count_cache: dict[tuple, tuple[datetime, int]] = {}
+_FINDINGS_PAGE_CAP = 40
 # Ranked cohort ids. Keyed by engine bind and frontier size so two databases
 # never share a result. The guard is held only while reading or writing the
 # dict. Each key has its own fill lock so one slow aggregate does not block
@@ -1768,41 +1771,57 @@ def _frontier_paper_bands(
     contributor: Contributor,
     settings: Settings,
     assignment_filter=None,
-) -> list[list[Paper]]:
-    """Stored frontier papers grouped by band, shuffled inside each band."""
+) -> list[tuple[int, list[Paper]]]:
+    """Stored frontier papers grouped by band, shuffled inside each band.
+
+    Preference filters can reject the closest papers. Keep reading the stored
+    band until this account has a full cohort or the stored table ends.
+    """
     from publicpapers.frontier import read_frontier_band
 
     size = _frontier_size(settings)
-    probe = max(size * 2, min(64, frontier_table_limit(settings)))
+    page = 64
+    scan_cap = frontier_table_limit(settings)
     chosen: list[Paper] = []
-    band_ids: list[list[str]] = []
+    band_ids: list[tuple[int, list[str]]] = []
+    scanned = 0
     for band in range(4):
-        if len(chosen) >= size:
+        if len(chosen) >= size or scanned >= scan_cap:
             break
-        paper_ids = read_frontier_band(session, settings, band, limit=probe)
-        if not paper_ids:
-            continue
-        by_id = {
-            paper.id: paper
-            for paper in _papers_for_ids(session, paper_ids)
-            if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
-        }
+        offset = 0
         taken: list[str] = []
-        for paper_id in paper_ids:
-            if paper_id not in by_id:
-                continue
-            chosen.append(by_id[paper_id])
-            taken.append(paper_id)
-            if len(chosen) >= size:
+        while len(chosen) < size and scanned < scan_cap:
+            paper_ids = read_frontier_band(
+                session,
+                settings,
+                band,
+                limit=min(page, scan_cap - scanned),
+                offset=offset,
+            )
+            if not paper_ids:
                 break
+            scanned += len(paper_ids)
+            offset += len(paper_ids)
+            by_id = {
+                paper.id: paper
+                for paper in _papers_for_ids(session, paper_ids)
+                if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
+            }
+            for paper_id in paper_ids:
+                if paper_id not in by_id:
+                    continue
+                chosen.append(by_id[paper_id])
+                taken.append(paper_id)
+                if len(chosen) >= size:
+                    break
         if taken:
-            band_ids.append(taken)
+            band_ids.append((band, taken))
     by_id = {paper.id: paper for paper in chosen}
-    bands: list[list[Paper]] = []
-    for paper_ids in band_ids:
+    bands: list[tuple[int, list[Paper]]] = []
+    for band, paper_ids in band_ids:
         papers = [by_id[paper_id] for paper_id in paper_ids]
         random.shuffle(papers)
-        bands.append(papers)
+        bands.append((band, papers))
     return bands
 
 
@@ -1962,30 +1981,33 @@ def _choose_frontier_item(
     family are served first, with more existing touches ahead of a single
     touch. Choice inside a bucket stays random by kind, then by item.
     """
-    from publicpapers.frontier import frontier_table_ready, read_frontier_candidates, read_frontier_remaining
+    from publicpapers.frontier import (
+        frontier_table_ready,
+        read_frontier_candidates_for_papers,
+        read_frontier_remaining,
+    )
 
     if not frontier_table_ready(session, settings):
+        session.info["assignment_fallback_reason"] = "frontier_not_ready"
         return None
     family = _contributor_recent_model_family(session, contributor.id)
-    kinds = set(_stored_kinds(contributor) or [])
-    allowed = {
-        paper.id
-        for band_papers in _frontier_paper_bands(session, contributor, settings, assignment_filter)
-        for paper in band_papers
-    }
-    if not allowed:
+    kinds = _stored_kinds(contributor)
+    bands = _frontier_paper_bands(session, contributor, settings, assignment_filter)
+    if not bands:
+        session.info["assignment_fallback_reason"] = "no_matching_papers"
         return None
-    for band in range(4):
-        candidates = read_frontier_candidates(session, settings, band)
+    saw_candidates = False
+    for band, band_papers in bands:
+        candidates = read_frontier_candidates_for_papers(
+            session,
+            settings,
+            [paper.id for paper in band_papers],
+            kinds=kinds or None,
+        )
         if not candidates:
             continue
-        wanted = [
-            row
-            for row in candidates
-            if row.paper_id in allowed and (not kinds or row.kind in kinds)
-        ]
-        if not wanted:
-            continue
+        saw_candidates = True
+        wanted = list(candidates)
         items = list(
             session.scalars(select(Item).where(Item.id.in_([row.item_id for row in wanted])))
         )
@@ -2052,7 +2074,13 @@ def _choose_frontier_item(
         for bucket in buckets:
             chosen = _closest(bucket)
             if chosen:
+                session.info["assignment_path"] = "frontier"
+                session.info["assignment_band"] = band
+                session.info["assignment_fallback_reason"] = ""
                 return _pick_balanced(chosen)
+    session.info["assignment_fallback_reason"] = (
+        "none_assignable" if saw_candidates else "no_candidates"
+    )
     return None
 
 
@@ -2309,6 +2337,8 @@ def _choose_public_item(
     if not cap_reached:
         meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND, assignment_filter)
         if meta is not None and random.random() < 0.5:
+            session.info["assignment_path"] = "metadata"
+            session.info["assignment_fallback_reason"] = ""
             return meta
     citation_rate = _clamped_rate(getattr(settings, "citation_assignment_rate", 0.0))
     if not cap_reached and citation_rate > 0 and random.random() < citation_rate:
@@ -2318,8 +2348,11 @@ def _choose_public_item(
             session, contributor, settings, now, assignment_filter
         )
         if citing_item is not None:
+            session.info["assignment_path"] = "citation"
+            session.info["assignment_fallback_reason"] = ""
             return citing_item
-    if should_try_frontier(settings) or cap_reached:
+    tried_frontier = should_try_frontier(settings) or cap_reached
+    if tried_frontier:
         frontier_item = _choose_frontier_item(session, contributor, settings, now, assignment_filter)
         if frontier_item is not None:
             return frontier_item
@@ -2343,6 +2376,13 @@ def _choose_public_item(
         "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
     )
     kind = random.choice(list(found))
+    if tried_frontier:
+        session.info["assignment_path"] = "fallback"
+        session.info.setdefault("assignment_fallback_reason", "frontier_miss")
+    else:
+        session.info["assignment_path"] = "random"
+        session.info["assignment_fallback_reason"] = "random_share"
+    session.info["assignment_band"] = ""
     return found[kind]
 
 
@@ -2630,10 +2670,17 @@ def _choose_assignment_item(
         choice = _pick_balanced(hidden)
     elif hidden and random.random() < settings.test_item_rate:
         choice = _pick_balanced(hidden)
+    if choice is not None:
+        session.info["assignment_path"] = "hidden_test"
+        session.info["assignment_band"] = ""
+        session.info["assignment_fallback_reason"] = ""
     if choice is None and settings.discovery_rate > 0 and random.random() < settings.discovery_rate:
         discovered = _choose_discovery_item(session, contributor, settings, now, assignment_filter)
         if discovered is not None:
             choice = discovered
+            session.info["assignment_path"] = "discovery"
+            session.info["assignment_band"] = ""
+            session.info["assignment_fallback_reason"] = ""
     if choice is None:
         choice = _assign_public_item(session, contributor, settings, now, assignment_filter)
     return choice
@@ -2728,6 +2775,13 @@ def assign_item(
             with session.begin_nested():
                 session.add(lease)
                 session.flush()
+            logger.info(
+                "assignment_path path=%s band=%s reason=%s kind=%s",
+                session.info.get("assignment_path", ""),
+                session.info.get("assignment_band", ""),
+                session.info.get("assignment_fallback_reason", ""),
+                fresh.kind,
+            )
             return lease, fresh
         except IntegrityError as exc:
             last_error = exc
@@ -6990,12 +7044,24 @@ def _finding_clauses(
     category: str | None = None,
 ) -> list:
     """Same bar as a paper page: the paper is public and every item cleared."""
+    # One pass over substantive papers, not a correlated probe per finding.
+    # A confirmed paper can still lack a substantive label when every item
+    # closed as not_applicable, so the paper id set stays in the filter.
+    substantive_papers = (
+        select(Item.paper_id)
+        .where(
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_at.is_not(None),
+            Item.confirmed_label.in_(tuple(SUBSTANTIVE_LABELS)),
+        )
+        .distinct()
+    )
     clauses = [
         Paper.public.is_(True),
         Paper.source != "calibration",
         Paper.confirmed_at.is_not(None),
         Paper.doi.is_not(None),
-        _substantive_finding_exists(),
+        Paper.id.in_(substantive_papers),
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_not(None),
         Item.confirmed_label.in_(tuple(CONFIRMING_LABELS)),
@@ -7092,6 +7158,7 @@ def recent_findings(
         kind=kind,
         author=author,
         category=category,
+        cache_seconds=cache_seconds,
     )
     if cacheable:
         with _findings_lock:
@@ -7109,24 +7176,40 @@ def _recent_findings(
     kind: str | None,
     author: str | None = None,
     category: str | None = None,
+    cache_seconds: int = 0,
 ) -> dict:
-    if page < 1 or limit < 1 or limit > 50:
-        raise ApiError(422, "bad_page", "page starts at 1 and limit is an integer from 1 to 50.")
+    if page < 1 or page > _FINDINGS_PAGE_CAP or limit < 1 or limit > 50:
+        raise ApiError(
+            422,
+            "bad_page",
+            f"page starts at 1 and stops at {_FINDINGS_PAGE_CAP}, and limit is an integer from 1 to 50.",
+        )
     if status is not None and status not in {"consistent", "flagged"}:
         raise ApiError(422, "bad_filter", "status is consistent or flagged.")
     if kind is not None and kind not in _FINDING_KIND_VALUES:
         names = ", ".join(name for name, _label in FINDING_KINDS)
         raise ApiError(422, "bad_filter", f"kind is {names}.")
     clauses = _finding_clauses(status, kind, author, category)
-    total = int(
-        session.scalar(
-            select(func.count())
-            .select_from(Item)
-            .join(Paper, Paper.id == Item.paper_id)
-            .where(*clauses)
+    count_key = (status or "", kind or "", author or "", category or "")
+    total = None
+    if cache_seconds > 0:
+        with _findings_count_lock:
+            cached = _findings_count_cache.get(count_key)
+            if cached is not None and (utcnow() - cached[0]).total_seconds() < cache_seconds:
+                total = cached[1]
+    if total is None:
+        total = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Item)
+                .join(Paper, Paper.id == Item.paper_id)
+                .where(*clauses)
+            )
+            or 0
         )
-        or 0
-    )
+        if cache_seconds > 0:
+            with _findings_count_lock:
+                _findings_count_cache[count_key] = (utcnow(), total)
     rows = session.execute(
         select(Item, Paper)
         .join(Paper, Paper.id == Item.paper_id)

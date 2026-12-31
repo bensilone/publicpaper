@@ -272,6 +272,11 @@ _INDEXES = (
     ON submissions (touched_at DESC)
     WHERE voided_at IS NULL
     """,
+    # Assignment reads stored candidates for the papers this request selected.
+    """
+    CREATE INDEX IF NOT EXISTS ix_assignment_frontier_items_generation_paper
+    ON assignment_frontier_items (generation, paper_id, kind)
+    """,
     # Open items on one frontier paper. paper_id leads so the lookup stays bounded.
     """
     CREATE INDEX IF NOT EXISTS ix_items_paper_open

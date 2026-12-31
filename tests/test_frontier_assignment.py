@@ -430,6 +430,146 @@ def test_assignment_sql_does_not_rank_or_count_open_papers(client):
     assert ranking == []
 
 
+def test_frontier_path_share_stays_near_eighty_percent_with_mixed_preferences(client, caplog):
+    import logging
+
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_assignment_rate = 1.0
+    settings.frontier_random_share = 0.20
+    settings.citation_assignment_rate = 0
+    settings.test_item_rate = 0
+    fields = ("biology", "medicine", "psychology", "chemistry")
+    # Closest papers are biology, so a field filter has to read past the first window.
+    make_user(client, "share-seed")
+    seeded: list[str] = []
+    for index in range(8):
+        seeded.extend(
+            add_paper(
+                client,
+                doi=f"10.9/share-bio-{index}",
+                field="biology",
+                texts=[("statistic", MEAN_OK), ("reference", "Share biology reference.")],
+            )
+        )
+    for field in fields[1:]:
+        for index in range(3):
+            seeded.extend(
+                add_paper(
+                    client,
+                    doi=f"10.9/share-{field}-{index}",
+                    field=field,
+                    texts=[
+                        ("statistic", MEAN_OK),
+                        ("table", "Share table."),
+                        ("reference", "Share reference."),
+                    ],
+                )
+            )
+    for item_id in seeded[::2]:
+        _seed_touch(client, "share-seed", item_id)
+    refresh_frontier(client)
+    profiles = (
+        ("share-any", [], [], "any"),
+        ("share-med", ["medicine"], [], "any"),
+        ("share-ref", ["psychology"], ["reference"], "newer"),
+        ("share-stat", ["chemistry"], ["statistic"], "newer"),
+        ("share-table", [], ["table"], "any"),
+    )
+    for name, pref_fields, kinds, recency in profiles:
+        make_user(client, name)
+        session = client.app.state.Session()
+        try:
+            from publicpapers.models import Contributor
+
+            person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            person.fields = pref_fields
+            person.kinds = kinds
+            person.recency = recency
+            session.commit()
+        finally:
+            session.close()
+    paths: list[str] = []
+    with caplog.at_level(logging.INFO, logger="publicpapers"):
+        for index in range(40):
+            name = profiles[index % len(profiles)][0]
+            response = client.post("/api/assignments", headers=auth(name), json={})
+            assert response.status_code == 200, response.text
+            released = client.post(
+                f"/api/assignments/{response.json()['lease_id']}/release",
+                headers=auth(name),
+                json={"reason": "skip"},
+            )
+            assert released.status_code == 200
+            session = client.app.state.Session()
+            try:
+                lease = session.get(Lease, response.json()["lease_id"])
+                lease.released_at = utcnow() - timedelta(hours=2)
+                session.commit()
+            finally:
+                session.close()
+    for record in caplog.records:
+        if record.message.startswith("assignment_path "):
+            paths.append(record.message)
+    assert len(paths) == 40
+    frontier = sum(1 for message in paths if "path=frontier" in message)
+    random_or_fallback = sum(
+        1 for message in paths if "path=random" in message or "path=fallback" in message
+    )
+    assert frontier + random_or_fallback == 40
+    assert 28 <= frontier <= 38
+    medicine = [
+        message
+        for message in paths
+        if "path=frontier" in message
+    ]
+    assert medicine
+
+
+def test_field_filter_reads_frontier_papers_after_the_first_window(client, caplog):
+    import logging
+
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_random_share = 0.0
+    make_user(client, "window-seed")
+    biology_ids: list[str] = []
+    for index in range(6):
+        biology_ids.extend(
+            add_paper(
+                client,
+                doi=f"10.9/window-bio-{index}",
+                field="biology",
+                texts=[("statistic", MEAN_OK)],
+            )
+        )
+    medicine_ids = add_paper(
+        client,
+        doi="10.9/window-med",
+        field="medicine",
+        texts=[("reference", "Window medicine reference.")],
+    )
+    for item_id in biology_ids + medicine_ids:
+        _seed_touch(client, "window-seed", item_id)
+    refresh_frontier(client)
+    make_user(client, "window-reader")
+    session = client.app.state.Session()
+    try:
+        from publicpapers.models import Contributor
+
+        person = session.scalar(select(Contributor).where(Contributor.github_login == "window-reader"))
+        person.fields = ["medicine"]
+        person.kinds = ["reference"]
+        session.commit()
+    finally:
+        session.close()
+    with caplog.at_level(logging.INFO, logger="publicpapers"):
+        response = client.post("/api/assignments", headers=auth("window-reader"), json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["item"]["id"] == medicine_ids[0]
+    assert any("assignment_path path=frontier" in record.message for record in caplog.records)
+
+
 def test_finish_band_edges():
     assert finish_band(1.0, False) == 0
     assert finish_band(8.0, True) == 0

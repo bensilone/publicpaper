@@ -378,6 +378,22 @@ def run_consensus(
         stopped = True
         log.info("consensus housekeeping skipped: budget elapsed=%.2f", time.perf_counter() - clock)
 
+    if not _budget_hit(deadline):
+        log.info("consensus phase=empty_live_confirm")
+        try:
+            from publicpapers.service import confirm_papers_without_live_items, utcnow
+
+            swept = confirm_papers_without_live_items(session, dry_run=False, now=utcnow())
+            session.commit()
+            log.info(
+                "consensus phase=empty_live_confirm done matched=%s elapsed=%.2f",
+                swept["matched"],
+                time.perf_counter() - clock,
+            )
+        except Exception as exc:
+            session.rollback()
+            log.warning("consensus phase=empty_live_confirm skipped: %s", type(exc).__name__)
+
     log.info("consensus phase=maintenance")
     try:
         from publicpapers.jobs.maintenance import (

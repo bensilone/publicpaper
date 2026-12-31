@@ -12,10 +12,43 @@ from publicpapers.frontier import (
     refresh_assignment_frontier,
     refresh_assignment_frontier_safe,
 )
-from publicpapers.models import AssignmentFrontier, AssignmentFrontierState, Item, Paper
+from publicpapers.models import AssignmentFrontier, AssignmentFrontierState, Item, Lease, Paper
 from publicpapers.service import utcnow
 from tests.test_api import MEAN_OK, add_paper, auth, make_user
 from tests.test_frontier import _draw, _paper_id, _seed_touch, _submit, refresh_frontier
+
+
+def _pin_sample_keys(client, item_ids: list[str]) -> None:
+    session = client.app.state.Session()
+    try:
+        span = 2_147_483_646 // max(1, len(item_ids))
+        for index, item_id in enumerate(item_ids):
+            session.get(Item, item_id).sample_key = 1 + index * span
+        session.commit()
+    finally:
+        session.close()
+
+
+def _draw_ids(client, name: str, rounds: int = 40) -> set[str]:
+    seen: set[str] = set()
+    for _ in range(rounds):
+        response = client.post("/api/assignments", headers=auth(name), json={})
+        assert response.status_code == 200, response.text
+        seen.add(response.json()["item"]["id"])
+        released = client.post(
+            f"/api/assignments/{response.json()['lease_id']}/release",
+            headers=auth(name),
+            json={"reason": "skip"},
+        )
+        assert released.status_code == 200
+        session = client.app.state.Session()
+        try:
+            lease = session.get(Lease, response.json()["lease_id"])
+            lease.released_at = utcnow() - timedelta(hours=2)
+            session.commit()
+        finally:
+            session.close()
+    return seen
 
 
 def test_frontier_assignment_defaults(monkeypatch):
@@ -239,32 +272,14 @@ def test_empty_or_stale_frontier_falls_back_to_the_random_path(client):
     )[0]
     make_user(client, "fallback-seed")
     _seed_touch(client, "fallback-seed", touched)
+    _pin_sample_keys(client, [touched, untouched])
     make_user(client, "fallback-reader")
     session = client.app.state.Session()
     try:
         assert frontier_table_ready(session, settings) is False
     finally:
         session.close()
-    seen = set()
-    for _ in range(16):
-        response = client.post("/api/assignments", headers=auth("fallback-reader"), json={})
-        assert response.status_code == 200, response.text
-        seen.add(response.json()["item"]["id"])
-        released = client.post(
-            f"/api/assignments/{response.json()['lease_id']}/release",
-            headers=auth("fallback-reader"),
-            json={"reason": "skip"},
-        )
-        assert released.status_code == 200
-        session = client.app.state.Session()
-        try:
-            from publicpapers.models import Lease
-
-            lease = session.get(Lease, response.json()["lease_id"])
-            lease.released_at = utcnow() - timedelta(hours=2)
-            session.commit()
-        finally:
-            session.close()
+    seen = _draw_ids(client, "fallback-reader")
     assert untouched in seen
 
     refresh_frontier(client)
@@ -277,26 +292,7 @@ def test_empty_or_stale_frontier_falls_back_to_the_random_path(client):
         assert frontier_table_ready(session, settings) is False
     finally:
         session.close()
-    stale_seen = set()
-    for _ in range(16):
-        response = client.post("/api/assignments", headers=auth("fallback-reader"), json={})
-        assert response.status_code == 200, response.text
-        stale_seen.add(response.json()["item"]["id"])
-        released = client.post(
-            f"/api/assignments/{response.json()['lease_id']}/release",
-            headers=auth("fallback-reader"),
-            json={"reason": "skip"},
-        )
-        assert released.status_code == 200
-        session = client.app.state.Session()
-        try:
-            from publicpapers.models import Lease
-
-            lease = session.get(Lease, response.json()["lease_id"])
-            lease.released_at = utcnow() - timedelta(hours=2)
-            session.commit()
-        finally:
-            session.close()
+    stale_seen = _draw_ids(client, "fallback-reader")
     assert untouched in stale_seen
 
 
@@ -319,28 +315,10 @@ def test_random_share_can_leave_the_frontier(client):
     )[0]
     make_user(client, "share-seed")
     _seed_touch(client, "share-seed", touched)
+    _pin_sample_keys(client, [touched, untouched])
     refresh_frontier(client)
     make_user(client, "share-reader")
-    seen = set()
-    for _ in range(16):
-        response = client.post("/api/assignments", headers=auth("share-reader"), json={})
-        assert response.status_code == 200, response.text
-        seen.add(response.json()["item"]["id"])
-        released = client.post(
-            f"/api/assignments/{response.json()['lease_id']}/release",
-            headers=auth("share-reader"),
-            json={"reason": "skip"},
-        )
-        assert released.status_code == 200
-        session = client.app.state.Session()
-        try:
-            from publicpapers.models import Lease
-
-            lease = session.get(Lease, response.json()["lease_id"])
-            lease.released_at = utcnow() - timedelta(hours=2)
-            session.commit()
-        finally:
-            session.close()
+    seen = _draw_ids(client, "share-reader")
     assert untouched in seen
 
 
@@ -362,6 +340,7 @@ def test_open_paper_cap_off_and_on(client):
     )[0]
     make_user(client, "cap-seed")
     _seed_touch(client, "cap-seed", touched)
+    _pin_sample_keys(client, [touched, untouched])
     refresh_frontier(client)
     session = client.app.state.Session()
     try:
@@ -375,26 +354,7 @@ def test_open_paper_cap_off_and_on(client):
     settings.open_paper_cap = 0
     settings.frontier_assignment_rate = 0.0
     make_user(client, "cap-off-reader")
-    off_seen = set()
-    for _ in range(16):
-        response = client.post("/api/assignments", headers=auth("cap-off-reader"), json={})
-        assert response.status_code == 200, response.text
-        off_seen.add(response.json()["item"]["id"])
-        released = client.post(
-            f"/api/assignments/{response.json()['lease_id']}/release",
-            headers=auth("cap-off-reader"),
-            json={"reason": "skip"},
-        )
-        assert released.status_code == 200
-        session = client.app.state.Session()
-        try:
-            from publicpapers.models import Lease
-
-            lease = session.get(Lease, response.json()["lease_id"])
-            lease.released_at = utcnow() - timedelta(hours=2)
-            session.commit()
-        finally:
-            session.close()
+    off_seen = _draw_ids(client, "cap-off-reader")
     assert untouched in off_seen
 
     settings.open_paper_cap = 1

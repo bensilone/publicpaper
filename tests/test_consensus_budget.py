@@ -383,4 +383,4 @@ def test_scoring_defaults_are_unchanged():
         test_correct=0,
         test_total=3,
         clustered=False,
-    ) == 0.25
+    ) == 0.625

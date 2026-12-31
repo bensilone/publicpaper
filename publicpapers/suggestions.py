@@ -534,17 +534,16 @@ def metadata_vote_weight(session: Session, settings: Settings, contributor: Cont
     this function does not zero clusters itself. Callers pass the finding
     weight in, then cap it.
     """
+    from publicpapers.quality import agreement_weight_inputs, quality_for
+
     base = touch_weight(
         github_created_at=account_created_at(contributor),
         now=now,
         test_correct=contributor.test_correct,
         test_total=contributor.test_total,
         clustered=False,
+        **agreement_weight_inputs(quality_for(session, contributor.id)),
     )
-    if settings.agreement_weighting:
-        from publicpapers.quality import apply_agreement_weight, quality_for
-
-        base = apply_agreement_weight(base, quality_for(session, contributor.id), settings)
     accepted, rejected = suggestion_counts(session, contributor.id)
     resolved = accepted + rejected
     if resolved < settings.metadata_history_min:

@@ -101,14 +101,16 @@ def test_quality_refresh_is_incremental_after_watermark(client):
         session.close()
 
 
-def test_quality_skipped_when_flags_off_and_view_unused(client, caplog):
+def test_quality_refresh_runs_when_agreement_flag_is_off(client, caplog):
     make_user(client, "skip-a")
     session = client.app.state.Session()
     try:
+        assert client.app.state.settings.agreement_weighting is False
         with caplog.at_level(logging.INFO, logger="publicpapers.consensus"):
             run_consensus(session, client.app.state.storage, client.app.state.settings, full=True)
-        assert "consensus phase=quality skipped: flags off and quality view unused" in caplog.text
-        assert session.scalar(select(ContributorQuality.contributor_id).limit(1)) is None
+        assert "consensus phase=quality skipped: flags off and quality view unused" not in caplog.text
+        assert "consensus phase=quality" in caplog.text
+        assert session.scalar(select(ContributorQuality.contributor_id).limit(1)) is not None
     finally:
         session.close()
 

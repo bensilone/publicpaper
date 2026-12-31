@@ -212,6 +212,12 @@ def test_cohort_ranking_stays_cheap_on_production_scale_postgres(client):
         assert len(counts) == 25
         make_user(client, "rank-reader")
         person = session.scalar(select(Contributor).where(Contributor.github_login == "rank-reader"))
+        settings.frontier_cache_ttl_seconds = 60.0
+        from publicpapers.service import refresh_assignment_cohort_cache
+
+        refresh_assignment_cohort_cache(session, settings)
+        session.commit()
+        reset_frontier_cache()
         started = time.perf_counter()
         chosen = _choose_frontier_item(session, person, settings, utcnow())
         frontier_seconds = time.perf_counter() - started
@@ -227,7 +233,7 @@ def test_cohort_ranking_stays_cheap_on_production_scale_postgres(client):
         # Ranking counts stay under 100 ms. The full frontier pick also loads
         # eligible items and touch counts, and CI runners vary, so that pick
         # only has to stay well inside the 5 s assignment statement timeout.
-        assert frontier_seconds < 1.5, frontier_seconds
+        assert frontier_seconds < 1.0, frontier_seconds
         assert chosen is not None
         started = time.perf_counter()
         preview = preview_fingerprint_normalization(

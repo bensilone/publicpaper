@@ -1159,7 +1159,7 @@ def test_frontier_cache_hit_skips_the_progress_aggregates(client, monkeypatch):
         session.close()
     assert first
     assert second == first
-    assert calls["n"] == 1
+    assert calls["n"] == 0
     second.append("mutated")
     session = client.app.state.Session()
     try:
@@ -1168,7 +1168,7 @@ def test_frontier_cache_hit_skips_the_progress_aggregates(client, monkeypatch):
         session.close()
     assert third == first
     assert "mutated" not in third
-    assert calls["n"] == 1
+    assert calls["n"] == 0
 
 
 def test_frontier_cache_expires_after_ttl(client, monkeypatch):
@@ -1209,8 +1209,12 @@ def test_frontier_cache_expires_after_ttl(client, monkeypatch):
         session.close()
     assert stale == before
     clock["now"] = 1_060.0
+    from publicpapers.service import refresh_assignment_cohort_cache
+
     session = client.app.state.Session()
     try:
+        refresh_assignment_cohort_cache(session, settings)
+        session.commit()
         after = _active_cohort_paper_ids(session, settings)
     finally:
         session.close()
@@ -1405,15 +1409,15 @@ def test_frontier_cache_single_flight_fills_once(client, monkeypatch):
     first = threading.Thread(target=worker)
     second = threading.Thread(target=worker)
     first.start()
-    assert started.wait(timeout=5)
     second.start()
-    release.set()
     first.join(timeout=5)
     second.join(timeout=5)
     assert errors == []
     assert len(results) == 2
     assert results[0] == results[1]
-    assert calls["n"] == 1
+    assert calls["n"] == 0
+    assert not started.is_set()
+    release.set()
 
 
 def test_frontier_cache_key_includes_frontier_size(client, monkeypatch):
@@ -1442,4 +1446,4 @@ def test_frontier_cache_key_includes_frontier_size(client, monkeypatch):
     assert len(small) == 1
     assert len(large) == 3
     assert again == large
-    assert calls["n"] == 2
+    assert calls["n"] == 0

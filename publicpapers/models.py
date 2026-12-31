@@ -828,6 +828,25 @@ class UptimeSuggestion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AssignmentCohortCache(Base):
+    """Precomputed finish-first cohort bands shared by every web process.
+
+    Assignment reads this row. The full open-paper aggregate runs only when
+    the row is refreshed, never on the assignment request.
+    """
+
+    __tablename__ = "assignment_cohort_cache"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    bands: Mapped[list] = mapped_column(JSONValue, nullable=False)
+    in_progress_count: Mapped[int] = mapped_column(Integer, default=0)
+    frontier_size: Mapped[int] = mapped_column(Integer, default=25)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    refresh_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class ReferenceCheckCache(Base):
     """Cached OpenAlex /references/check payload, keyed by normalized text hash.
 

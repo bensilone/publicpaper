@@ -98,6 +98,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print the papers that would confirm and write nothing.",
     )
+    override_parser = sub.add_parser(
+        "license-override",
+        help="Set or clear an admin override for showing a paper's full text.",
+    )
+    override_parser.add_argument("--paper-id", default="", help="Paper id.")
+    override_parser.add_argument("--doi", default="", help="Paper DOI.")
+    override_parser.add_argument("--pmcid", default="", help="Paper PMCID.")
+    override_parser.add_argument("--allow", action="store_true", help="Allow full text after human review.")
+    override_parser.add_argument("--deny", action="store_true", help="Hide full text after human review.")
+    override_parser.add_argument("--clear", action="store_true", help="Remove the override and use the license records.")
+    override_parser.add_argument("--note", default="", help="Why the override was set.")
+    override_parser.add_argument("--reviewed-by", default="", help="Operator who reviewed the license.")
+    hidden_parser = sub.add_parser(
+        "license-hidden-report",
+        help="List confirmed public papers whose stored snapshot the license gate would hide.",
+    )
+    hidden_parser.add_argument("--json", action="store_true", help="Print JSON instead of text.")
     args = parser.parse_args(argv)
     if args.cmd == "repair-jats-metadata":
         return repair_jats_metadata_command(
@@ -108,6 +125,19 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.cmd == "confirm-empty":
         return confirm_empty_command(dry_run=bool(args.dry_run))
+    if args.cmd == "license-override":
+        return license_override_command(
+            paper_id=args.paper_id,
+            doi=args.doi,
+            pmcid=args.pmcid,
+            allow=bool(args.allow),
+            deny=bool(args.deny),
+            clear=bool(args.clear),
+            note=args.note,
+            reviewed_by=args.reviewed_by,
+        )
+    if args.cmd == "license-hidden-report":
+        return license_hidden_report_command(as_json=bool(args.json))
     if args.cmd != "reclassify":
         parser.error(f"unknown command {args.cmd}")
     if args.diagnose_fields:
@@ -1693,3 +1723,156 @@ def repair_jats_metadata_command(
             flush=True,
         )
     return 0
+
+
+def _paper_for_license_command(session, *, paper_id: str, doi: str, pmcid: str) -> Paper | None:
+    if paper_id.strip():
+        return session.get(Paper, paper_id.strip())
+    if doi.strip():
+        return session.scalar(select(Paper).where(Paper.doi == doi.strip()))
+    if pmcid.strip():
+        return session.scalar(select(Paper).where(Paper.pmcid == pmcid.strip().upper()))
+    return None
+
+
+def license_override_command(
+    *,
+    paper_id: str = "",
+    doi: str = "",
+    pmcid: str = "",
+    allow: bool = False,
+    deny: bool = False,
+    clear: bool = False,
+    note: str = "",
+    reviewed_by: str = "",
+    session=None,
+) -> int:
+    """Set or clear the admin full-text override. Does not print secrets."""
+    from publicpapers.models import PaperLicenseOverride
+
+    chosen = sum(1 for flag in (allow, deny, clear) if flag)
+    if chosen != 1:
+        print("Pass exactly one of --allow, --deny, or --clear.", flush=True)
+        return 2
+    if not (paper_id.strip() or doi.strip() or pmcid.strip()):
+        print("Pass --paper-id, --doi, or --pmcid.", flush=True)
+        return 2
+    own_session = session is None
+    engine = None
+    if own_session:
+        settings = get_settings()
+        engine = make_engine(settings.database_url)
+        init_db(engine, corpus_indexes=False)
+        session = make_session_factory(engine)()
+    try:
+        paper = _paper_for_license_command(session, paper_id=paper_id, doi=doi, pmcid=pmcid)
+        if paper is None:
+            print("No paper matched that identifier.", flush=True)
+            return 1
+        existing = session.get(PaperLicenseOverride, paper.id)
+        if clear:
+            if existing is not None:
+                session.delete(existing)
+                session.commit()
+            print(f"cleared paper_id={paper.id}", flush=True)
+            return 0
+        now = datetime.now(timezone.utc)
+        allowed = bool(allow)
+        if existing is None:
+            session.add(
+                PaperLicenseOverride(
+                    paper_id=paper.id,
+                    allowed=allowed,
+                    note=(note or "").strip(),
+                    reviewed_by=(reviewed_by or "").strip(),
+                    reviewed_at=now,
+                )
+            )
+        else:
+            existing.allowed = allowed
+            existing.note = (note or "").strip()
+            existing.reviewed_by = (reviewed_by or "").strip()
+            existing.reviewed_at = now
+        session.commit()
+        print(
+            f"{'allowed' if allowed else 'denied'} paper_id={paper.id}",
+            flush=True,
+        )
+        return 0
+    finally:
+        if own_session:
+            session.close()
+            if engine is not None:
+                engine.dispose()
+
+
+def license_hidden_report_rows(session) -> list[dict]:
+    """Confirmed public papers whose stored snapshot the gate would hide."""
+    from publicpapers.corpus.license import paper_license_records, paper_may_show_full_text
+    from publicpapers.service import _public_confirmed_paper_filter
+
+    rows = []
+    papers = session.scalars(
+        select(Paper)
+        .where(
+            *_public_confirmed_paper_filter(),
+            Paper.storage_key != "",
+        )
+        .order_by(Paper.confirmed_at.desc(), Paper.id)
+    ).all()
+    for paper in papers:
+        if paper_may_show_full_text(session, paper):
+            continue
+        records = paper_license_records(session, paper)
+        rows.append(
+            {
+                "paper_id": paper.id,
+                "doi": paper.doi,
+                "pmcid": paper.pmcid,
+                "title": paper.title,
+                "intake_license": records["intake_license"],
+                "corpus_license": records["corpus_license"],
+                "corpus_license_code": records["corpus_license_code"],
+            }
+        )
+    return rows
+
+
+def license_hidden_report_command(*, as_json: bool = False, session=None) -> int:
+    """Read-only report. Writes nothing."""
+    import json
+
+    own_session = session is None
+    engine = None
+    if own_session:
+        settings = get_settings()
+        engine = make_engine(settings.database_url)
+        init_db(engine, corpus_indexes=False)
+        session = make_session_factory(engine)()
+    try:
+        rows = license_hidden_report_rows(session)
+        if as_json:
+            print(json.dumps({"count": len(rows), "papers": rows}, indent=2), flush=True)
+            return 0
+        print(f"hidden_confirmed_snapshots {len(rows)}", flush=True)
+        for row in rows:
+            print(
+                " ".join(
+                    [
+                        f"paper_id={row['paper_id']}",
+                        f"doi={row['doi'] or ''}",
+                        f"pmcid={row['pmcid'] or ''}",
+                        f"intake_license={row['intake_license'] or ''}",
+                        f"corpus_license={row['corpus_license'] or ''}",
+                        f"corpus_license_code={row['corpus_license_code'] or ''}",
+                    ]
+                ),
+                flush=True,
+            )
+        return 0
+    finally:
+        if own_session:
+            session.close()
+            if engine is not None:
+                engine.dispose()
+

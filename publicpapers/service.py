@@ -115,13 +115,16 @@ _field_cached: tuple[list[dict], list[dict], list[dict], list[dict], list[dict],
 _findings_lock = threading.Lock()
 _findings_cached_at: datetime | None = None
 _findings_cached: dict | None = None
-# Ranked cohort ids. Keyed by engine bind and frontier size so two databases
-# never share a result. The guard is held only while reading or writing the
-# dict. Each key has its own fill lock so one slow aggregate does not block
-# a different bind, and concurrent callers for the same key wait for one fill.
+# Ranked cohort bands. Keyed by engine bind, frontier size, and the clean-pass
+# weight used as the partial-progress scale. The guard is held only while
+# reading or writing the dict. Each key has its own fill lock so one slow
+# aggregate does not block a different bind, and concurrent callers for the
+# same key wait for one fill.
 _frontier_cache_guard = threading.Lock()
-_frontier_cache: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {}
-_frontier_fill_locks: dict[tuple[int, int], threading.Lock] = {}
+_frontier_cache: dict[tuple[int, int, float], tuple[float, tuple[tuple[str, ...], ...]]] = {}
+_frontier_fill_locks: dict[tuple[int, int, float], threading.Lock] = {}
+_in_progress_cache_guard = threading.Lock()
+_in_progress_cache: dict[int, tuple[float, int]] = {}
 # Leaderboard rows. Keyed by engine bind, limit, and a stable window name so
 # two databases never share a result and a rolling `since` still hits. The
 # guard is held only while reading or writing the dict. Each key has its own
@@ -1367,6 +1370,18 @@ _BACKLOG_CORPUS_OPEN_RATE = 0.05
 _COHORT_SIZE_DEFAULT = 25
 _COHORT_SIZE_MAX = 500
 _IN_CHUNK = 400
+_DEFAULT_MAX_OPEN_PAPERS = 2000
+# Finish-first bands, by effective remaining countable items. Partial
+# agreement on an unconfirmed item reduces that item's remaining share.
+_FINISH_BAND_A = 2.0
+_FINISH_BAND_B = 10.0
+_FINISH_BAND_C = 25.0
+PAPER_COUNTABLE_EXCLUDED_KINDS = (
+    "metadata_check",
+    "question_extraction",
+    "discovery",
+    "reproduction",
+)
 # Unconfirmed items with this many other-account touches are still treated as
 # in progress. Heavier counts wait behind unchecked items so a disputed item
 # cannot starve the rest of the cohort.
@@ -1400,6 +1415,111 @@ def _unconfirmed_backlog_exists(session: Session) -> bool:
     return row is not None
 
 
+def _max_open_papers(settings: Settings) -> int:
+    raw = getattr(settings, "max_open_papers", _DEFAULT_MAX_OPEN_PAPERS)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_MAX_OPEN_PAPERS
+
+
+def _touched_paper_ids():
+    """Public papers that already have a non-hidden submission."""
+    return (
+        select(Item.paper_id)
+        .join(Submission, Submission.item_id == Item.id)
+        .where(Item.is_hidden_test.is_(False))
+        .distinct()
+    )
+
+
+def _count_in_progress_papers(session: Session) -> int:
+    """Same definition as GET /api/stats papers_in_progress."""
+    return int(
+        session.scalar(
+            select(func.count())
+            .select_from(Paper)
+            .where(
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+                Paper.confirmed_at.is_(None),
+                Paper.id.in_(_touched_paper_ids()),
+            )
+        )
+        or 0
+    )
+
+
+def _in_progress_paper_count(session: Session, settings: Settings) -> int:
+    """In-progress count, reused for the same TTL as the cohort ranking."""
+    ttl = _frontier_cache_ttl_seconds(settings)
+    if ttl <= 0:
+        return _count_in_progress_papers(session)
+    bind = session.get_bind()
+    key = id(bind) if bind is not None else 0
+    now = time.monotonic()
+    with _in_progress_cache_guard:
+        cached = _in_progress_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+    counted = _count_in_progress_papers(session)
+    with _in_progress_cache_guard:
+        _in_progress_cache[key] = (time.monotonic() + ttl, counted)
+    return counted
+
+
+def _open_paper_cap_reached(session: Session, settings: Settings) -> bool:
+    """True when new papers must stay closed. 0 or less disables the cap."""
+    cap = _max_open_papers(settings)
+    if cap <= 0:
+        return False
+    return _in_progress_paper_count(session, settings) >= cap
+
+
+def _countable_live_item_filters():
+    return (
+        Item.is_hidden_test.is_(False),
+        Item.retired_at.is_(None),
+        Item.kind.not_in(PAPER_COUNTABLE_EXCLUDED_KINDS),
+    )
+
+
+def paper_ready_to_confirm(items: list[Item]) -> bool:
+    """True when every live countable item is confirmed, or none remain.
+
+    Hidden tests, retired items, metadata checks, question extraction,
+    discovery, and reproduction do not count. A paper with no live countable
+    items confirms only when at least one countable item, including a retired
+    one, is already confirmed. Excluded-kind confirmations alone do not
+    finish the paper.
+    """
+    live = [
+        item
+        for item in items
+        if not item.is_hidden_test
+        and item.retired_at is None
+        and item.kind not in PAPER_COUNTABLE_EXCLUDED_KINDS
+    ]
+    if live:
+        return all(item.confirmed_at is not None for item in live)
+    return any(
+        item.confirmed_at is not None
+        and not item.is_hidden_test
+        and item.kind not in PAPER_COUNTABLE_EXCLUDED_KINDS
+        for item in items
+    )
+
+
+def _finish_band(effective_remaining: float) -> int:
+    if effective_remaining <= _FINISH_BAND_A:
+        return 0
+    if effective_remaining <= _FINISH_BAND_B:
+        return 1
+    if effective_remaining <= _FINISH_BAND_C:
+        return 2
+    return 3
+
+
 def _effective_corpus_open_rate(session: Session, settings: Settings) -> float:
     """Open new corpus papers slowly while unconfirmed papers remain."""
     rate = _clamped_rate(settings.corpus_open_rate)
@@ -1427,13 +1547,24 @@ def _paper_matches_preferences(
     return row_matches_filter(paper, assignment_filter)
 
 
-def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, int, int]]:
-    """Confirmed share, live touches, confirmed count, open count, and open non-references.
+def _open_paper_progress(
+    session: Session,
+    settings: Settings | None = None,
+) -> dict[str, tuple[float, int, int, int, int, float]]:
+    """Confirmed share, live touches, confirmed count, open count, open non-references, effective remaining.
 
     Both aggregates join the opened `papers` table. They do not read
-    `corpus_papers`. Hidden tests and retired items stay out of the counts.
-    Open-item counts are one GROUP BY with FILTER/CASE, not a per-study loop.
+    `corpus_papers`. Hidden tests, retired items, and excluded kinds stay
+    out of the counts. Open-item counts are one GROUP BY with FILTER/CASE,
+    not a per-study loop. An unconfirmed item that already has a live
+    submission counts as half remaining, so partial agreement ranks closer.
     """
+    touched_open = exists(
+        select(Submission.id).where(
+            Submission.item_id == Item.id,
+            Submission.voided_at.is_(None),
+        )
+    )
     item_rows = session.execute(
         select(
             Item.paper_id,
@@ -1441,14 +1572,14 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
             func.count().filter(Item.confirmed_at.is_not(None)),
             func.count().filter(Item.confirmed_at.is_(None)),
             func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
+            func.count().filter(and_(Item.confirmed_at.is_(None), touched_open)),
         )
         .join(Paper, Paper.id == Item.paper_id)
         .where(
             Paper.public.is_(True),
             Paper.confirmed_at.is_(None),
             Paper.source != "calibration",
-            Item.is_hidden_test.is_(False),
-            Item.retired_at.is_(None),
+            *_countable_live_item_filters(),
         )
         .group_by(Item.paper_id)
     ).all()
@@ -1466,18 +1597,23 @@ def _open_paper_progress(session: Session) -> dict[str, tuple[float, int, int, i
         .group_by(Item.paper_id)
     ).all()
     touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
-    progress: dict[str, tuple[float, int, int, int, int]] = {}
-    for paper_id, total, confirmed, open_n, open_nonref in item_rows:
+    progress: dict[str, tuple[float, int, int, int, int, float]] = {}
+    for paper_id, total, confirmed, open_n, open_nonref, partial_n in item_rows:
         total_n = int(total or 0)
         confirmed_n = int(confirmed or 0)
         open_count = int(open_n or 0)
         share = (confirmed_n / total_n) if total_n else 0.0
+        # An item with any live agreement counts as half remaining, so a
+        # paper whose open items are already underway ranks closer than a
+        # paper with the same raw remainder and no submissions yet.
+        remaining = max(0.0, float(open_count) - 0.5 * float(partial_n or 0))
         progress[paper_id] = (
             share,
             touches.get(paper_id, 0),
             confirmed_n,
             open_count,
             int(open_nonref or 0),
+            remaining,
         )
     return progress
 
@@ -1493,6 +1629,8 @@ def reset_frontier_cache() -> None:
         _frontier_fill_locks.clear()
     with _unprocessable_cache_guard:
         _unprocessable_cache.clear()
+    with _in_progress_cache_guard:
+        _in_progress_cache.clear()
 
 
 def _frontier_cache_ttl_seconds(settings: Settings) -> float:
@@ -1503,16 +1641,26 @@ def _frontier_cache_ttl_seconds(settings: Settings) -> float:
         return 60.0
 
 
-def _frontier_cache_key(session: Session, settings: Settings) -> tuple[int, int]:
+def _frontier_cache_key(session: Session, settings: Settings) -> tuple[int, int, float]:
     bind = session.get_bind()
-    return (id(bind) if bind is not None else 0, _frontier_size(settings))
+    weight = float(getattr(settings, "clean_pass_weight", 3.0) or 3.0)
+    return (id(bind) if bind is not None else 0, _frontier_size(settings), weight)
 
 
-def _cached_frontier_ids(key: tuple[int, int], now: float) -> list[str] | None:
+def _cached_frontier_bands(
+    key: tuple[int, int, float], now: float
+) -> list[list[str]] | None:
     cached = _frontier_cache.get(key)
     if cached is None or cached[0] <= now:
         return None
-    return list(cached[1])
+    return [list(band) for band in cached[1]]
+
+
+def _cached_frontier_ids(key: tuple[int, int, float], now: float) -> list[str] | None:
+    bands = _cached_frontier_bands(key, now)
+    if bands is None:
+        return None
+    return [paper_id for band in bands for paper_id in band]
 
 
 def _blocked_cannot_process_items():
@@ -1641,19 +1789,22 @@ def _paper_open_counts(
     return counts
 
 
-def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+def _compute_active_cohort_bands(session: Session, settings: Settings) -> list[list[str]]:
     """The server-selected working cohort of open, partially checked papers.
 
-    Studies whose non-reference items are already confirmed come first, then
-    studies closest to full confirmation by remaining open items. Confirmed
-    share and live touches break ties. Keep the top `active_frontier_size`
-    papers that still have an open item.
+    Papers are ranked by effective remaining countable items, then filled
+    into the cohort from the closest finish-first band. Near-complete
+    studies whose non-reference items are already confirmed stay in the
+    earliest band that still has work. The cohort keeps at most
+    `active_frontier_size` papers. Papers inside a band are shuffled when
+    the band is larger than the remaining slots, so the draw cannot name a
+    paper.
     """
-    progress = _open_paper_progress(session)
+    progress = _open_paper_progress(session, settings)
     blocked = _unprocessable_reference_counts(session, settings=settings)
     ranked = [
         paper_id
-        for paper_id, (_share, touches, _confirmed, open_n, _open_nonref) in progress.items()
+        for paper_id, (_share, touches, _confirmed, open_n, _open_nonref, _remaining) in progress.items()
         if touches > 0 and open_n > 0
     ]
 
@@ -1663,31 +1814,59 @@ def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> li
     def _near_complete(paper_id: str) -> bool:
         return progress[paper_id][4] == 0 and _ranking_open(paper_id) > 0
 
-    ranked.sort(
-        key=lambda paper_id: (
-            0 if _near_complete(paper_id) else 1,
-            _ranking_open(paper_id) if _ranking_open(paper_id) > 0 else progress[paper_id][3],
-            -progress[paper_id][0],
-            -progress[paper_id][1],
-            -progress[paper_id][2],
-        )
-    )
-    return ranked[: _frontier_size(settings)]
+    def _effective(paper_id: str) -> float:
+        remaining = progress[paper_id][5]
+        blocked_n = blocked.get(paper_id, 0)
+        if blocked_n and progress[paper_id][3]:
+            remaining = max(0.0, remaining - float(blocked_n))
+        if _near_complete(paper_id):
+            return min(remaining, _FINISH_BAND_A)
+        return remaining
+
+    buckets: list[list[str]] = [[], [], [], []]
+    for paper_id in ranked:
+        buckets[_finish_band(_effective(paper_id))].append(paper_id)
+    size = _frontier_size(settings)
+    chosen: list[list[str]] = [[], [], [], []]
+    filled = 0
+    for index, bucket in enumerate(buckets):
+        if filled >= size:
+            break
+        random.shuffle(bucket)
+        take = bucket[: size - filled]
+        chosen[index] = take
+        filled += len(take)
+    return chosen
 
 
-def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
-    """Cohort ids, reused for a short TTL so assignment does not regroup every time.
+def _compute_active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """Flat cohort ids in finish-first band order."""
+    return [paper_id for band in _compute_active_cohort_bands(session, settings) for paper_id in band]
+
+
+def _store_frontier_bands(
+    key: tuple[int, int, float],
+    bands: list[list[str]],
+    ttl: float,
+) -> None:
+    stored = tuple(tuple(band) for band in bands)
+    with _frontier_cache_guard:
+        _frontier_cache[key] = (time.monotonic() + ttl, stored)
+
+
+def _active_cohort_bands(session: Session, settings: Settings) -> list[list[str]]:
+    """Cohort bands, reused for a short TTL so assignment does not regroup every time.
 
     A value of 0 or less skips the cache. Callers receive a copy, so mutating
-    the returned list cannot change the stored ranking.
+    the returned lists cannot change the stored ranking.
     """
     ttl = _frontier_cache_ttl_seconds(settings)
     if ttl <= 0:
-        return _compute_active_cohort_paper_ids(session, settings)
+        return _compute_active_cohort_bands(session, settings)
     key = _frontier_cache_key(session, settings)
     now = time.monotonic()
     with _frontier_cache_guard:
-        hit = _cached_frontier_ids(key, now)
+        hit = _cached_frontier_bands(key, now)
         if hit is not None:
             return hit
         fill_lock = _frontier_fill_locks.get(key)
@@ -1697,27 +1876,27 @@ def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
     with fill_lock:
         now = time.monotonic()
         with _frontier_cache_guard:
-            hit = _cached_frontier_ids(key, now)
+            hit = _cached_frontier_bands(key, now)
             if hit is not None:
                 return hit
-        computed = _compute_active_cohort_paper_ids(session, settings)
-        stored = tuple(computed)
-        with _frontier_cache_guard:
-            _frontier_cache[key] = (time.monotonic() + ttl, stored)
-        return list(stored)
+        computed = _compute_active_cohort_bands(session, settings)
+        _store_frontier_bands(key, computed, ttl)
+        return [list(band) for band in computed]
 
 
-def _active_frontier_papers(
-    session: Session,
-    contributor: Contributor,
-    settings: Settings,
-    assignment_filter=None,
-) -> list[Paper]:
-    """Cohort papers this account's field and recency preferences can still use."""
-    paper_ids = _active_cohort_paper_ids(session, settings)
-    if not paper_ids:
-        return []
+def _active_cohort_paper_ids(session: Session, settings: Settings) -> list[str]:
+    """Cohort ids, reused for a short TTL so assignment does not regroup every time.
+
+    A value of 0 or less skips the cache. Callers receive a copy, so mutating
+    the returned list cannot change the stored ranking.
+    """
+    return [paper_id for band in _active_cohort_bands(session, settings) for paper_id in band]
+
+
+def _papers_for_ids(session: Session, paper_ids: list[str]) -> list[Paper]:
     papers: list[Paper] = []
+    if not paper_ids:
+        return papers
     for chunk in _id_chunks(paper_ids):
         papers.extend(
             session.scalars(
@@ -1731,13 +1910,45 @@ def _active_frontier_papers(
                 .limit(len(chunk))
             )
         )
-    eligible = [
-        paper
-        for paper in papers
-        if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
-    ]
-    random.shuffle(eligible)
-    return eligible
+    return papers
+
+
+def _active_frontier_paper_bands(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    assignment_filter=None,
+) -> list[list[Paper]]:
+    """Cohort papers grouped by finish-first band, shuffled inside each band."""
+    band_ids = _active_cohort_bands(session, settings)
+    papers_by_id = {
+        paper.id: paper
+        for paper in _papers_for_ids(session, [paper_id for band in band_ids for paper_id in band])
+    }
+    bands: list[list[Paper]] = []
+    for paper_ids in band_ids:
+        eligible = [
+            papers_by_id[paper_id]
+            for paper_id in paper_ids
+            if paper_id in papers_by_id
+            and _paper_matches_preferences(papers_by_id[paper_id], contributor, settings, assignment_filter)
+        ]
+        random.shuffle(eligible)
+        bands.append(eligible)
+    return bands
+
+
+def _active_frontier_papers(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    assignment_filter=None,
+) -> list[Paper]:
+    """Cohort papers this account's field and recency preferences can still use."""
+    papers: list[Paper] = []
+    for band in _active_frontier_paper_bands(session, contributor, settings, assignment_filter):
+        papers.extend(band)
+    return papers
 
 
 def _other_touch_counts(
@@ -1875,24 +2086,18 @@ def _assignable_items(
     return assignable
 
 
-def _choose_frontier_item(
+def _choose_item_from_papers(
     session: Session,
+    papers: list[Paper],
     contributor: Contributor,
     settings: Settings,
     now: datetime,
     assignment_filter=None,
+    bands: list[list[Paper]] | None = None,
 ) -> Item | None:
-    """Pick at random among eligible items in the active working cohort.
-
-    Unconfirmed items that already have 1 to 6 touches stay ahead of unchecked
-    items, so a result waiting on weight or a second model family can finish.
-    When this account has a known model family, items that still lack that
-    family are served first, with more existing touches ahead of a single
-    touch. Choice inside a bucket stays random by kind, then by item.
-    """
+    """Pick one eligible item from these papers, preferring the closest confirmation."""
     from publicpapers.discovery import DISCOVERY_KINDS
 
-    papers = _active_frontier_papers(session, contributor, settings, assignment_filter)
     if not papers:
         return None
     paper_ids = [paper.id for paper in papers]
@@ -1915,16 +2120,43 @@ def _choose_frontier_item(
     assignable = _assignable_items(session, items, contributor, settings, now)
     if not assignable:
         return None
+    if bands:
+        for band in bands:
+            band_ids = {paper.id for paper in band}
+            chosen = _pick_from_assignable(
+                session,
+                [item for item in assignable if item.paper_id in band_ids],
+                contributor,
+                settings,
+            )
+            if chosen is not None:
+                return chosen
+        return None
+    return _pick_from_assignable(session, assignable, contributor, settings)
+
+
+def _pick_from_assignable(
+    session: Session,
+    assignable: list[Item],
+    contributor: Contributor,
+    settings: Settings,
+) -> Item | None:
+    if not assignable:
+        return None
     paper_ids = list({item.paper_id for item in assignable})
     open_counts = _paper_open_counts(session, paper_ids, settings)
     blocked_ids = _unprocessable_reference_ids(session, [item.id for item in assignable], settings)
+    threshold = max(0.01, float(settings.clean_pass_weight or 3.0))
 
     def _finish_tier(item: Item) -> tuple[int, int]:
         open_n, open_nonref = open_counts.get(item.paper_id, (1, 1))
         near = open_nonref == 0 and open_n > 0
         return (0 if near else 1, open_n)
 
-    def _closest(bucket: list[Item]) -> list[Item]:
+    def _closeness(item: Item, counts: dict[str, int]) -> float:
+        return min(float(counts.get(item.id, 0)), threshold)
+
+    def _closest(bucket: list[Item], counts: dict[str, int]) -> list[Item]:
         if not bucket:
             return []
         best = min(_finish_tier(item) for item in bucket)
@@ -1936,8 +2168,9 @@ def _choose_frontier_item(
                 if item.kind == "reference" and item.id not in blocked_ids
             ]
             if references:
-                return references
-        return focused
+                focused = references
+        nearest = max(_closeness(item, counts) for item in focused)
+        return [item for item in focused if _closeness(item, counts) == nearest]
 
     item_ids = [item.id for item in assignable]
     counts = _other_touch_counts(session, item_ids, contributor.id)
@@ -1967,13 +2200,43 @@ def _choose_frontier_item(
             else:
                 missing_low.append(item)
     # Untouched leftovers on a study whose statistics and tables are already
-    # confirmed come ahead of disputed items on other studies.
+    # confirmed come ahead of disputed items on other studies. Inside a
+    # bucket, items closer to the confirmation weight stay ahead.
     buckets = (near_complete_unchecked, missing_high, missing_low, overlapping, unchecked, remainder)
     for bucket in buckets:
-        chosen = _closest(bucket)
+        chosen = _closest(bucket, counts)
         if chosen:
             return _pick_balanced(chosen)
     return None
+
+
+def _choose_frontier_item(
+    session: Session,
+    contributor: Contributor,
+    settings: Settings,
+    now: datetime,
+    assignment_filter=None,
+) -> Item | None:
+    """Pick at random among eligible items in the active working cohort.
+
+    Bands run from papers closest to finishing to the rest. Inside a band
+    the papers are shuffled. If this account cannot take any item in a band,
+    the draw falls through to the next band. Unconfirmed items that already
+    have 1 to 6 touches stay ahead of unchecked items, and items closer to
+    the confirmation weight stay ahead of items with less agreement. When
+    this account has a known model family, items that still lack that family
+    are served first.
+    """
+    bands = _active_frontier_paper_bands(session, contributor, settings, assignment_filter)
+    papers = [paper for band in bands for paper in band]
+    if not papers:
+        return None
+    # Load the cohort once. Band fall-through then filters that bounded set
+    # instead of repeating the item query for every band.
+    loaded = _choose_item_from_papers(
+        session, papers, contributor, settings, now, assignment_filter, bands=bands
+    )
+    return loaded
 
 
 def _assign_public_item(
@@ -1986,7 +2249,10 @@ def _assign_public_item(
     """Serve an open item, or parse a corpus paper when none is eligible.
 
     The corpus probe is an index range on sample_key. Parsing happens only
-    for the paper this assignment opens.
+    for the paper this assignment opens. While the in-progress count is at
+    or above `max_open_papers`, a corpus paper is not opened. Eligible items
+    on papers already in progress are still served. If this account has
+    nothing eligible there, the existing no_items fallback stays in place.
     """
     pool_item = None
     # Random probes can miss a non-empty pool once. Try a second draw before
@@ -2001,7 +2267,7 @@ def _assign_public_item(
             pool_item = None
     # Open a corpus paper only when this account has no eligible open item.
     # A remaining cohort or pool item stays ahead of a fresh parse.
-    should_open = pool_item is None
+    should_open = pool_item is None and not _open_paper_cap_reached(session, settings)
     if should_open:
         from publicpapers.corpus.materialize import materialize_one
 
@@ -2051,8 +2317,13 @@ def _assignment_filters(
     *,
     kind: str | None = None,
     assignment_filter=None,
+    pool: str = "any",
 ) -> list:
-    """Filters a sample_key probe can use without a NOT IN over the whole pool."""
+    """Filters a sample_key probe can use without a NOT IN over the whole pool.
+
+    ``pool`` is ``in_progress`` for papers that already have a submission,
+    ``unchecked`` for opened papers with none, or ``any``.
+    """
     filters = [
         Paper.public.is_(True),
         Item.is_hidden_test.is_(False),
@@ -2060,6 +2331,10 @@ def _assignment_filters(
         Item.retired_at.is_(None),
         Item.sample_key.is_not(None),
     ]
+    if pool == "in_progress":
+        filters.append(Paper.id.in_(_touched_paper_ids()))
+    elif pool == "unchecked":
+        filters.append(Paper.id.not_in(_touched_paper_ids()))
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
         if kind == METADATA_CHECK_KIND:
@@ -2161,6 +2436,7 @@ def _probe_public_item(
     now: datetime,
     kind: str,
     assignment_filter=None,
+    pool: str = "any",
 ) -> Item | None:
     """A few indexed probes, then one short fallback. Never OFFSET the pool.
 
@@ -2168,7 +2444,9 @@ def _probe_public_item(
     submitted, just released, or at the lease cap) is checked on that row.
     When those misses are common the fallback reads at most 32 candidates.
     """
-    filters = _assignment_filters(contributor, settings, kind=kind, assignment_filter=assignment_filter)
+    filters = _assignment_filters(
+        contributor, settings, kind=kind, assignment_filter=assignment_filter, pool=pool
+    )
     for _ in range(8):
         rows = _sample_candidates(session, filters, kind, 1)
         if not rows:
@@ -2201,9 +2479,19 @@ def _choose_public_item(
     so each kind that still has a row is equally likely.
     """
     kinds = _stored_kinds(contributor) or list(ITEM_KINDS)
+    cap_reached = _open_paper_cap_reached(session, settings)
     # One open metadata check must not wait behind tens of thousands of
     # ordinary items, and a corpus open must not replace it.
-    meta = _probe_public_item(session, contributor, settings, now, METADATA_CHECK_KIND, assignment_filter)
+    meta_pool = "in_progress" if cap_reached else "any"
+    meta = _probe_public_item(
+        session,
+        contributor,
+        settings,
+        now,
+        METADATA_CHECK_KIND,
+        assignment_filter,
+        pool=meta_pool,
+    )
     if meta is not None and random.random() < 0.5:
         return meta
     citation_rate = _clamped_rate(getattr(settings, "citation_assignment_rate", 0.0))
@@ -2214,27 +2502,45 @@ def _choose_public_item(
             session, contributor, settings, now, assignment_filter
         )
         if citing_item is not None:
-            return citing_item
+            citing_paper = session.get(Paper, citing_item.paper_id)
+            started = citing_paper is not None and session.scalar(
+                select(Submission.id)
+                .join(Item, Item.id == Submission.item_id)
+                .where(Item.paper_id == citing_paper.id, Item.is_hidden_test.is_(False))
+                .limit(1)
+            )
+            if started or not cap_reached:
+                return citing_item
     frontier_rate = _clamped_rate(settings.frontier_assignment_rate)
     if frontier_rate > 0 and random.random() < frontier_rate:
         frontier_item = _choose_frontier_item(session, contributor, settings, now, assignment_filter)
         if frontier_item is not None:
             return frontier_item
     found: dict[str, Item] = {}
-    for kind in kinds:
-        item = _probe_public_item(session, contributor, settings, now, kind, assignment_filter)
-        if item is not None:
-            found[kind] = item
-    if meta is not None:
-        found[METADATA_CHECK_KIND] = meta
-    if not found:
-        raise ApiError(
+    # Untouched items on papers already in progress stay ahead of the
+    # unchecked queue. The cap then blocks that queue entirely.
+    for pool in ("in_progress", "unchecked"):
+        if pool == "unchecked" and cap_reached:
+            break
+        found = {}
+        for kind in kinds:
+            item = _probe_public_item(
+                session, contributor, settings, now, kind, assignment_filter, pool=pool
+            )
+            if item is not None:
+                found[kind] = item
+        if meta is not None and pool == "in_progress":
+            found[METADATA_CHECK_KIND] = meta
+        if found:
+            kind = random.choice(list(found))
+            return found[kind]
+    if meta is not None and not cap_reached:
+        return meta
+    raise ApiError(
         404,
         "no_items",
         "No item is available for these preferences. Broaden fields, recency, or kinds, or retry later.",
     )
-    kind = random.choice(list(found))
-    return found[kind]
 
 
 def item_lookup(
@@ -2807,21 +3113,25 @@ def zeroed_contributor_ids(
     return sticky
 
 
+def _paper_countable_items(session: Session, paper_id: str, *, live_only: bool = False) -> list[Item]:
+    filters = [
+        Item.paper_id == paper_id,
+        Item.is_hidden_test.is_(False),
+        Item.kind.not_in(PAPER_COUNTABLE_EXCLUDED_KINDS),
+    ]
+    if live_only:
+        filters.append(Item.retired_at.is_(None))
+    return list(session.scalars(select(Item).where(*filters)))
+
+
 def _mark_paper_results(session: Session, paper: Paper) -> None:
-    items = list(
-        session.scalars(
-            select(Item).where(
-                Item.paper_id == paper.id,
-                Item.is_hidden_test.is_(False),
-                Item.retired_at.is_(None),
-                Item.kind.not_in(("metadata_check", "question_extraction", "discovery", "reproduction")),
-            )
-        )
-    )
-    confirmed = bool(items) and paper.confirmed_at is not None and all(item.confirmed_at for item in items)
+    items = _paper_countable_items(session, paper.id)
+    confirmed = paper.confirmed_at is not None and paper_ready_to_confirm(items)
     if not confirmed:
         paper.confirmed_at = None
-    item_by_id = {item.id: item for item in items}
+    live = [item for item in items if item.retired_at is None]
+    marked = live if live else [item for item in items if item.confirmed_at is not None]
+    item_by_id = {item.id: item for item in marked}
     submissions = list(
         session.scalars(select(Submission).where(Submission.item_id.in_(item_by_id.keys() or {""})))
     )
@@ -2840,22 +3150,83 @@ def _mark_paper_results(session: Session, paper: Paper) -> None:
 def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
     if not paper.public:
         return
-    items = list(
-        session.scalars(
-            select(Item).where(
-                Item.paper_id == paper.id,
-                Item.is_hidden_test.is_(False),
-                Item.retired_at.is_(None),
-                Item.kind.not_in(("metadata_check", "question_extraction", "discovery", "reproduction")),
-            )
-        )
-    )
-    if items and all(item.confirmed_at is not None for item in items):
+    items = _paper_countable_items(session, paper.id)
+    if paper_ready_to_confirm(items):
         if paper.confirmed_at is None:
             paper.confirmed_at = now
     else:
         paper.confirmed_at = None
     _mark_paper_results(session, paper)
+
+
+def papers_ready_without_live_items(session: Session) -> list[Paper]:
+    """Public unconfirmed papers whose countable work is done or retired.
+
+    These papers have at least one confirmed countable item and no
+    unconfirmed countable live item. Remaining live items, if any, are
+    excluded kinds.
+    """
+    confirmed_countable = (
+        select(Item.paper_id)
+        .where(
+            Item.is_hidden_test.is_(False),
+            Item.confirmed_at.is_not(None),
+            Item.kind.not_in(PAPER_COUNTABLE_EXCLUDED_KINDS),
+        )
+        .distinct()
+    )
+    open_countable = (
+        select(Item.paper_id)
+        .where(
+            Item.is_hidden_test.is_(False),
+            Item.retired_at.is_(None),
+            Item.confirmed_at.is_(None),
+            Item.kind.not_in(PAPER_COUNTABLE_EXCLUDED_KINDS),
+        )
+        .distinct()
+    )
+    return list(
+        session.scalars(
+            select(Paper)
+            .where(
+                Paper.public.is_(True),
+                Paper.source != "calibration",
+                Paper.confirmed_at.is_(None),
+                Paper.id.in_(confirmed_countable),
+                Paper.id.not_in(open_countable),
+            )
+            .order_by(Paper.id)
+        )
+    )
+
+
+def confirm_papers_without_live_items(
+    session: Session,
+    *,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> dict:
+    """Confirm papers that have no countable live items left.
+
+    ``dry_run`` reports the paper ids and writes nothing. A second apply
+    run confirms nothing new.
+    """
+    now = now or utcnow()
+    papers = papers_ready_without_live_items(session)
+    confirmed_ids: list[str] = []
+    for paper in papers:
+        items = _paper_countable_items(session, paper.id)
+        if not paper_ready_to_confirm(items):
+            continue
+        confirmed_ids.append(paper.id)
+        if dry_run:
+            continue
+        recompute_paper(session, paper, now)
+    return {
+        "dry_run": dry_run,
+        "matched": len(confirmed_ids),
+        "paper_ids": confirmed_ids,
+    }
 
 
 def recompute_item(
@@ -3107,17 +3478,18 @@ def recompute_papers(
             )
             _store_decision(item, decision, now)
             counted += 1
-        visible = [
+        countable = [
             item
             for item in paper_items
-            if item.retired_at is None
-            and item.kind not in {"metadata_check", "question_extraction", "discovery", "reproduction"}
+            if item.kind not in PAPER_COUNTABLE_EXCLUDED_KINDS
         ]
-        visible_ids = {item.id for item in visible}
+        visible = [item for item in countable if item.retired_at is None]
+        marked = visible if visible else [item for item in countable if item.confirmed_at is not None]
+        marked_ids = {item.id for item in marked}
         _sync_paper_confirmation(
             paper,
-            visible,
-            [row for row in paper_submissions if row.item_id in visible_ids],
+            countable,
+            [row for row in paper_submissions if row.item_id in marked_ids],
             now,
         )
     from publicpapers.ledger import credit_confirmed_items
@@ -3201,14 +3573,16 @@ def _sync_paper_confirmation(
     submissions: list[Submission],
     now: datetime,
 ) -> None:
-    """Match recompute_paper: the paper is confirmed only when every live item is."""
-    if visible and all(item.confirmed_at is not None for item in visible):
+    """Match recompute_paper, including papers whose countable items are all retired."""
+    if paper_ready_to_confirm(visible):
         if paper.confirmed_at is None:
             paper.confirmed_at = now
     else:
         paper.confirmed_at = None
-    confirmed = bool(visible) and paper.confirmed_at is not None
-    by_id = {item.id: item for item in visible}
+    live = [item for item in visible if item.retired_at is None]
+    marked = live if live else [item for item in visible if item.confirmed_at is not None]
+    confirmed = paper.confirmed_at is not None and paper_ready_to_confirm(visible)
+    by_id = {item.id: item for item in marked}
     for submission in submissions:
         item = by_id.get(submission.item_id)
         if submission.voided_at is not None or item is None or not confirmed:

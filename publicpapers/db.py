@@ -348,6 +348,13 @@ _INDEXES = (
     ON papers (id)
     WHERE abstract_text IS NULL
     """,
+    # Finish-first ranking and the open-paper cap scan public papers that
+    # are not yet confirmed. The partial index stays small as papers finish.
+    """
+    CREATE INDEX IF NOT EXISTS ix_papers_unconfirmed_open
+    ON papers (id)
+    WHERE public = true AND confirmed_at IS NULL
+    """,
     "CREATE INDEX IF NOT EXISTS ix_papers_topic_subfield_id ON papers (topic_subfield_id)",
     "CREATE INDEX IF NOT EXISTS ix_papers_topic_field_id ON papers (topic_field_id)",
     "CREATE INDEX IF NOT EXISTS ix_papers_cited_by_count ON papers (cited_by_count)",

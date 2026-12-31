@@ -58,6 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-check stored reference submissions and rewrite outcomes.",
     )
+    references.add_argument(
+        "--item-id",
+        action="append",
+        default=[],
+        help="Limit the recheck to these item ids or unique prefixes. Repeatable.",
+    )
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
@@ -114,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 settings,
                 resolver,
                 dry_run=dry_run,
+                item_ids=list(args.item_id or []),
             )
             if not dry_run:
                 session.commit()
@@ -124,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"reference_submissions={result['reference_submissions']} "
                 f"titles_cut_at_60={result['titles_cut_at_60']} "
                 f"items_with_title_cut_at_60={result['items_with_title_cut_at_60']} "
-                f"checked={result['checked']} changed={result['changed']}",
+                f"checked={result['checked']} changed={result['changed']}"
+                + (f" item_ids={','.join(args.item_id)}" if args.item_id else ""),
                 flush=True,
             )
             if dry_run:

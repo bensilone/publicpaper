@@ -33,8 +33,30 @@ def title_looks_truncated(title: object, item_text: str) -> bool:
     return len(full) > 60
 
 
-def preview_reference_recheck(session: Session) -> dict:
-    items = list(session.scalars(select(Item).where(Item.kind == "reference", Item.retired_at.is_(None))))
+def _reference_items(session: Session, item_ids: list[str] | None = None) -> list[Item]:
+    stmt = select(Item).where(Item.kind == "reference", Item.retired_at.is_(None))
+    items = list(session.scalars(stmt))
+    if not item_ids:
+        return items
+    wanted = [token.strip() for token in item_ids if isinstance(token, str) and token.strip()]
+    if not wanted:
+        return items
+    matched: list[Item] = []
+    seen: set[str] = set()
+    for token in wanted:
+        exact = [item for item in items if item.id == token]
+        hits = exact or [item for item in items if item.id.startswith(token)]
+        if len(hits) != 1:
+            continue
+        item = hits[0]
+        if item.id not in seen:
+            seen.add(item.id)
+            matched.append(item)
+    return matched
+
+
+def preview_reference_recheck(session: Session, item_ids: list[str] | None = None) -> dict:
+    items = _reference_items(session, item_ids)
     submissions = list(
         session.scalars(
             select(Submission).where(Submission.voided_at.is_(None))
@@ -73,13 +95,14 @@ def recheck_references(
     resolver: WorkResolver,
     *,
     dry_run: bool = True,
+    item_ids: list[str] | None = None,
 ) -> dict:
-    preview = preview_reference_recheck(session)
+    preview = preview_reference_recheck(session, item_ids=item_ids)
     if dry_run:
         preview["changed"] = 0
         preview["checked"] = 0
         return preview
-    items = list(session.scalars(select(Item).where(Item.kind == "reference", Item.retired_at.is_(None))))
+    items = _reference_items(session, item_ids)
     by_paper: dict[str, list[Item]] = {}
     for item in items:
         by_paper.setdefault(item.paper_id, []).append(item)

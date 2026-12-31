@@ -4,6 +4,11 @@
 <section class="page-intro">
   <h1>Leaderboard</h1>
 </section>
+<nav class="tabs" aria-label="Ranking">
+  {% set window_q = "?window=" ~ window if window in ("7d", "30d") else "" %}
+  <a href="/leaderboard{{ window_q }}" {% if rank_view != "quality" %}aria-current="page"{% endif %}>Standard</a>
+  <a href="/leaderboard{{ window_q }}{% if window_q %}&amp;{% else %}?{% endif %}view=quality" {% if rank_view == "quality" %}aria-current="page"{% endif %}>Quality-weighted</a>
+</nav>
 <nav class="tabs" aria-label="Time window">
   {% set view_q = "&view=quality" if rank_view == "quality" else "" %}
   <a href="/leaderboard{% if view_q %}?view=quality{% endif %}" {% if window == "all" %}aria-current="page"{% endif %}>All time</a>

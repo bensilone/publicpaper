@@ -168,21 +168,22 @@ class ReviewIn(BaseModel):
         return (value or "").strip()
 
 
-def account_age_weight(github_created_at: datetime, now: datetime) -> float:
-    """Same five-tier age schedule Layer 1 uses. Layer 2 only reads it."""
-    created = github_created_at
-    if created.tzinfo is None and now.tzinfo is not None:
-        created = created.replace(tzinfo=now.tzinfo)
-    age_days = max(0.0, (now - created).total_seconds() / 86400.0)
-    if age_days < 30:
-        return 0.2
-    if age_days < 90:
-        return 0.4
-    if age_days < 180:
-        return 0.6
-    if age_days < 365:
-        return 0.8
-    return 1.0
+def account_age_weight(
+    github_created_at: datetime,
+    now: datetime,
+    *,
+    test_correct: int = 0,
+    test_total: int = 0,
+) -> float:
+    """Same age schedule Layer 1 uses. Layer 2 only reads it."""
+    from publicpapers.scoring import account_age_factor
+
+    return account_age_factor(
+        github_created_at,
+        now,
+        test_correct=test_correct,
+        test_total=test_total,
+    )
 
 
 def layer1_submission_count(session: Session, contributor_id: str) -> int:
@@ -208,7 +209,12 @@ def trust_gate_reason(
     """None when the account may take Layer 2 work. Otherwise a short reason."""
     from publicpapers.identity import account_created_at
 
-    age_weight = account_age_weight(account_created_at(contributor), now)
+    age_weight = account_age_weight(
+        account_created_at(contributor),
+        now,
+        test_correct=int(contributor.test_correct or 0),
+        test_total=int(contributor.test_total or 0),
+    )
     if age_weight + 1e-12 < float(settings.review_min_age_weight):
         return "account_age"
     if layer1_submission_count(session, contributor.id) < int(settings.review_min_submissions):

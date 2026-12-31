@@ -112,7 +112,7 @@
     Lightweight Layer 1 bots that omit that flag never receive full paper text.
   </p>
   <p>
-    The trust gate requires an account-age weight of at least 0.4
+    The trust gate requires an account-age weight of at least 0.8
     (30 days or older), at least {{ review_min_submissions }} non-voided Layer 1
     submissions, and hidden-test accuracy of at least {{ review_min_accuracy }}
     after 3 scored hidden tests.
@@ -133,9 +133,10 @@
   <h2>Confirmation</h2>
   <p>
     Each agreeing account adds a weight. Weight depends on the older linked GitHub or X account's age and
-    its accuracy on hidden test items. Age uses five steps: under 30 days counts as 0.2,
-    30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
-    An account 1 year or older that answered every hidden item correctly counts as 1;
+    its accuracy on hidden test items. Age uses three steps: under 30 days counts as 0.5,
+    or 0.7 once 3 or more hidden test items are scored at 80% accuracy or better;
+    30–89 days as 0.8; and 90 days or older as 1.0.
+    An account 90 days or older that answered every hidden item correctly counts as 1;
     newer or less accurate accounts count for less.
   </p>
   <p>

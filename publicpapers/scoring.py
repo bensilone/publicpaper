@@ -5,7 +5,7 @@ flag weight (default 4, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction-and-label group has to
 outweigh every other group. Confirmation also needs at least two distinct
 model families in that winning group. Unspecified models do not count as a
-family. Weights use GitHub account age on a five-tier schedule and
+family. Weights use GitHub account age on a three-step schedule and
 accuracy on hidden test items. A cluster of new accounts on one paper
 contributes weight 0.
 """
@@ -49,6 +49,32 @@ class Person:
     joined_at: datetime
 
 
+def account_age_factor(
+    github_created_at: datetime,
+    now: datetime,
+    *,
+    test_correct: int = 0,
+    test_total: int = 0,
+) -> float:
+    """Account-age contributor weight.
+
+    Under 30 days is 0.5, or 0.7 once 3 or more hidden test items are
+    scored at 80% accuracy or better. 30–89 days is 0.8. 90 days or
+    older is 1.0.
+    """
+    created = github_created_at
+    if created.tzinfo is None and now.tzinfo is not None:
+        created = created.replace(tzinfo=now.tzinfo)
+    age_days = max(0.0, (now - created).total_seconds() / 86400.0)
+    if age_days < 30:
+        if test_total >= 3 and test_correct * 5 >= test_total * 4:
+            return 0.7
+        return 0.5
+    if age_days < 90:
+        return 0.8
+    return 1.0
+
+
 def touch_weight(
     *,
     github_created_at: datetime,
@@ -59,27 +85,23 @@ def touch_weight(
 ) -> float:
     """Weight in units of one fully calibrated, established account.
 
-    Age uses five tiers: under 30 days is 0.2, 30–89 days is 0.4,
-    90–179 days is 0.6, 180–364 days is 0.8, and 1 year or older is 1.0.
-    Accuracy is a prior of 0.5 until three hidden items have been
-    scored, then 0.25 + 0.75 * (correct / total). Clustered new accounts
-    contribute nothing.
+    Age uses three steps: under 30 days is 0.5, or 0.7 once 3 or more
+    hidden test items are scored at 80% accuracy or better; 30–89 days
+    is 0.8; and 90 days or older is 1.0. Accuracy is a prior of 0.5
+    until three hidden items have been scored, then
+    0.25 + 0.75 * (correct / total). Clustered new accounts contribute
+    nothing.
     """
     if clustered:
         return 0.0
     if test_total < 0 or test_correct < 0 or test_correct > test_total:
         raise ValueError("test counts are inconsistent")
-    age_days = max(0.0, (now - github_created_at).total_seconds() / 86400.0)
-    if age_days < 30:
-        age_factor = 0.2
-    elif age_days < 90:
-        age_factor = 0.4
-    elif age_days < 180:
-        age_factor = 0.6
-    elif age_days < 365:
-        age_factor = 0.8
-    else:
-        age_factor = 1.0
+    age_factor = account_age_factor(
+        github_created_at,
+        now,
+        test_correct=test_correct,
+        test_total=test_total,
+    )
     if test_total < 3:
         accuracy_factor = 0.5
     else:

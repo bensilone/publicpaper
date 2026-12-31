@@ -1,5 +1,7 @@
 """Unicode significance markers, quote matching, and the dry-run preview."""
 
+import json
+
 from sqlalchemy import select
 
 from publicpapers.checks.coerce import normalize_extraction
@@ -7,9 +9,10 @@ from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.runner import run_check
 from publicpapers.checks.stars import parse_legend_text
 from publicpapers.grounding import assert_grounded
+from publicpapers.jobs.consensus import _load_retry_papers
 from publicpapers.jobs.submissions import main as submissions_main
-from publicpapers.labels import INCONSISTENT
-from publicpapers.models import Contributor, Item, Lease, Submission
+from publicpapers.labels import CONSISTENT, INCONSISTENT
+from publicpapers.models import Contributor, Item, JobWatermark, Lease, Submission
 from publicpapers.service import new_id, utcnow
 from tests.test_api import add_paper, auth, make_user
 
@@ -210,6 +213,139 @@ def test_recompute_sig_stars_dry_run_reports_label_changes(client, monkeypatch, 
         assert stored.server_label == INCONSISTENT
         item = session.get(Item, item_id)
         assert item.confirmed_label == INCONSISTENT
+    finally:
+        session.close()
+
+
+def _patch_submissions_job(client, monkeypatch):
+    monkeypatch.setattr(
+        "publicpapers.jobs.submissions.get_settings",
+        lambda: client.app.state.settings,
+    )
+    monkeypatch.setattr(
+        "publicpapers.jobs.submissions.make_engine",
+        lambda _url: client.app.state.engine,
+    )
+    monkeypatch.setattr(
+        "publicpapers.jobs.submissions.make_session_factory",
+        lambda _engine: client.app.state.Session,
+    )
+
+    def _no_init(*_args, **_kwargs):
+        raise AssertionError("recompute-sig-stars must not run init_db or migrations")
+
+    monkeypatch.setattr("publicpapers.jobs.submissions.init_db", _no_init)
+
+
+def _store_unicode_stars_submission(client, *, login: str, doi: str, submission_id: str):
+    item_id = add_paper(
+        client,
+        doi=doi,
+        field="biology",
+        texts=[("table", TABLE5_QUOTE)],
+    )[0]
+    make_user(client, login)
+    session = client.app.state.Session()
+    try:
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == login))
+        item = session.get(Item, item_id)
+        item.confirmed_label = INCONSISTENT
+        item.confirmed_at = utcnow()
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=item_id,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+            submitted_at=utcnow(),
+        )
+        session.add(lease)
+        session.flush()
+        submission = Submission(
+            id=submission_id,
+            contributor_id=contributor.id,
+            item_id=item_id,
+            lease_id=lease.id,
+            model="test-model",
+            quote=TABLE5_QUOTE,
+            extraction={
+                "check": "sig_stars",
+                "location": "Table 5",
+                "stars": "∗∗",
+                "legend": [
+                    {"marker": "∗∗∗", "alpha": "0.01"},
+                    {"marker": "∗∗", "alpha": "0.05"},
+                    {"marker": "∗", "alpha": "0.1"},
+                ],
+                "beta": "-0.083",
+                "se": "0.038",
+            },
+            bot_label="consistent",
+            server_label=INCONSISTENT,
+            server_evidence={"check": "sig_stars", "consistent": False, "stars": "**"},
+            fingerprint="preview",
+            created_at=utcnow(),
+            touched_at=utcnow(),
+        )
+        session.add(submission)
+        session.commit()
+        return item_id, item.paper_id, submission.id, submission.touched_at
+    finally:
+        session.close()
+
+
+def test_recompute_sig_stars_apply_rewrites_labels_and_queues_consensus(client, monkeypatch, capsys):
+    item_id, paper_id, submission_id, _previous_touch = _store_unicode_stars_submission(
+        client,
+        login="stars-apply",
+        doi="10.9/stars-apply",
+        submission_id="aaaaaaaa-2d36-4e8b-a2b0-e82382b3fbfe",
+    )
+    _patch_submissions_job(client, monkeypatch)
+    assert submissions_main(["recompute-sig-stars"]) == 0
+    dry = capsys.readouterr().out
+    assert "dry-run" in dry
+    assert "changed=1" in dry
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Submission, submission_id)
+        assert stored.server_label == INCONSISTENT
+    finally:
+        session.close()
+
+    assert submissions_main(["recompute-sig-stars", "--apply", "--batch-size", "1", "--sleep", "0"]) == 0
+    printed = capsys.readouterr().out
+    assert "wrote" in printed
+    assert "matched=1" in printed
+    assert "changed=1" in printed
+    assert "queued_items=1" in printed
+    assert f"submission={submission_id}" in printed
+    assert "from=inconsistent to=consistent" in printed
+
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Submission, submission_id)
+        assert stored.server_label == CONSISTENT
+        assert stored.server_evidence["consistent"] is True
+        assert stored.fingerprint != "preview"
+        assert stored.touched_at is not None
+        item = session.get(Item, item_id)
+        assert item.confirmed_label == INCONSISTENT
+        retry = _load_retry_papers(session)
+        assert paper_id in retry
+        mark = session.get(JobWatermark, "cons_retry")
+        assert mark is not None
+        assert paper_id in json.loads(mark.cursor)
+    finally:
+        session.close()
+
+    assert submissions_main(["recompute-sig-stars", "--apply", "--sleep", "0"]) == 0
+    again = capsys.readouterr().out
+    assert "changed=0" in again
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Submission, submission_id)
+        assert stored.server_label == CONSISTENT
     finally:
         session.close()
 

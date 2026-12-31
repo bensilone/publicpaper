@@ -300,7 +300,10 @@ The homepage checks-by-model chart counts recorded public submissions.
   same marker. After that change, preview stored labels with
   `python -m publicpapers submissions recompute-sig-stars --dry-run`.
   The dry run reports how many server labels change and whether any affected
-  item is currently confirmed as a flag. It writes nothing.
+  item is currently confirmed as a flag. It writes nothing. Apply with
+  `python -m publicpapers submissions recompute-sig-stars --apply` to rewrite
+  those stored server labels in small batches and queue the affected items
+  for consensus recompute.
 - **Fingerprint agreement.** A code-consistency `not_applicable` verdict
   agrees with a generic `not_applicable` extraction. Statistical test names
   such as `chi2` and `chi_square` share one fingerprint. After that change,

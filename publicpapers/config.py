@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     cluster_min_accounts: int = 4
     cluster_window_hours: int = 24
     new_account_days: int = 30
+    # Combined weight of under-30-day accounts on one item. When the raw
+    # sum is higher, those contributions are scaled proportionally.
+    # PUBLICPAPERS_YOUNG_ACCOUNT_ITEM_WEIGHT_CAP overrides this.
+    young_account_item_weight_cap: float = 2.0
     calibration_tests: int = 3
     test_item_rate: float = 0.1
     # Private calibration bank. Empty means load from the database table only.

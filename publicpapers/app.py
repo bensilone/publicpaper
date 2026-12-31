@@ -226,6 +226,11 @@ class UptimeSuggestionIn(BaseModel):
     company: str | None = None
 
 
+class ClusterReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reviewed_abuse: bool
+
+
 class CitationExpandIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     paper_id: str | None = None
@@ -705,6 +710,9 @@ def create_app(settings: Settings) -> FastAPI:
                 metadata_agree_ratio=settings.metadata_agree_ratio,
                 metadata_timeout_days=settings.metadata_timeout_days,
                 contact_email=settings.contact_email,
+                young_account_item_weight_cap=settings.young_account_item_weight_cap,
+                cluster_min_accounts=settings.cluster_min_accounts,
+                new_account_days=settings.new_account_days,
             )
         )
 
@@ -2022,6 +2030,33 @@ def create_app(settings: Settings) -> FastAPI:
         from publicpapers.service import utcnow
 
         return {"accounts": farming_signals(session, settings, utcnow()), "monitoring_only": True}
+
+    @app.get("/api/admin/clusters")
+    def api_admin_clusters(
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.service import list_cluster_alerts
+
+        return {"alerts": list_cluster_alerts(session)}
+
+    @app.post("/api/admin/clusters/{flag_id}")
+    def api_admin_cluster_review(
+        flag_id: str,
+        body: ClusterReviewIn,
+        _admin=Depends(require_admin),
+        session: Session = Depends(db_session),
+    ):
+        from publicpapers.service import mark_cluster_reviewed_abuse, utcnow
+
+        return mark_cluster_reviewed_abuse(
+            session,
+            app.state.storage,
+            settings,
+            flag_id,
+            body.reviewed_abuse,
+            utcnow(),
+        )
 
     def _session_contributor(request: Request, session: Session):
         """The signed-in contributor, or None when the browser has no valid key."""

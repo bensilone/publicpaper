@@ -86,8 +86,7 @@ bindings, or Cloud Run job config.
      average of the hidden-test factor and the agreement factor. The
      hidden-test factor stays 0.5 until 3 tests, then `0.25 + 0.75 * accuracy`.
      The agreement factor is 1.0 until 20 items, 1.0 at 70% agreement or
-     higher, and below 70% is `0.25 + 0.75 * rate`. Age tiers, cluster
-     zeroing, clean-pass 3, flag 4, `min_model_families` 2, and
+     higher, and below 70% is `0.25 + 0.75 * rate`. Age tiers, the young-account item weight cap, clean-pass 3, flag 4, `min_model_families` 2, and
      `AGREE_TO_QUEUE` 3 stay as they are.
    - `PUBLICPAPERS_LEADERBOARD_QUALITY_RANK=1` makes the quality ranking the
      default board. When on, raw submissions earn 0 points. Score is agreed

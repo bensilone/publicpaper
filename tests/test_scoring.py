@@ -5,6 +5,7 @@ from publicpapers.scoring import (
     Decision,
     Person,
     Touch,
+    cap_young_account_weights,
     agreement_factor,
     decide,
     hidden_test_factor,
@@ -51,6 +52,7 @@ def test_launch_defaults_need_three_clean_touches_and_four_for_a_flag(monkeypatc
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_YOUNG_ACCOUNT_ITEM_WEIGHT_CAP", raising=False)
     settings = Settings()
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 4
@@ -58,6 +60,10 @@ def test_launch_defaults_need_three_clean_touches_and_four_for_a_flag(monkeypatc
     assert settings.test_item_rate == 0.1
     assert settings.agreement_weighting is False
     assert settings.leaderboard_quality_rank is False
+    assert settings.young_account_item_weight_cap == 2.0
+    assert settings.cluster_min_accounts == 4
+    assert settings.cluster_window_hours == 24
+    assert settings.new_account_days == 30
     assert FLAG_WEIGHT_MIN == 4
     assert FLAG_WEIGHT_MAX == 7
     assert FLAG_WEIGHT_MIN <= settings.flag_weight <= FLAG_WEIGHT_MAX
@@ -72,10 +78,12 @@ def test_launch_defaults_need_three_clean_touches_and_four_for_a_flag(monkeypatc
     monkeypatch.setenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", "9")
     monkeypatch.setenv("PUBLICPAPERS_FLAG_WEIGHT", "14")
     monkeypatch.setenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", "3")
+    monkeypatch.setenv("PUBLICPAPERS_YOUNG_ACCOUNT_ITEM_WEIGHT_CAP", "1.5")
     overridden = Settings()
     assert overridden.clean_pass_weight == 9
     assert overridden.flag_weight == 14
     assert overridden.min_model_families == 3
+    assert overridden.young_account_item_weight_cap == 1.5
 
 
 def test_three_full_weights_confirm_a_clean_pass_and_two_do_not():
@@ -241,7 +249,7 @@ def test_under_30_day_age_weight_rises_to_0_7_after_three_hidden_items_at_80_per
     assert account_age_factor(ninety, NOW, test_correct=0, test_total=0) == 1.0
 
 
-def test_touch_weight_clustered_accounts_are_zero_at_every_age_tier():
+def test_touch_weight_reviewed_abuse_accounts_are_zero_at_every_age_tier():
     for age_days, _age_factor in _AGE_BOUNDARIES:
         assert _weight_at(age_days, test_correct=0, test_total=0, clustered=True) == 0.0
         assert _weight_at(age_days, test_correct=3, test_total=3, clustered=True) == 0.0
@@ -313,7 +321,22 @@ def test_five_new_accounts_do_not_clear_a_clean_pass():
     assert decide(touches, clean_weight=5, flag_weight=8) is None
 
 
-def test_new_account_cluster_is_zeroed_and_same_day_old_accounts_are_only_grouped():
+def test_five_young_accounts_on_one_item_are_capped_at_2_combined():
+    young_ids = {f"c{i}" for i in range(5)}
+    touches = [_touch(i, weight=0.5) for i in range(5)]
+    assert sum(touch.weight for touch in touches) == 2.5
+    capped = cap_young_account_weights(touches, young_ids, 2.0)
+    assert sum(touch.weight for touch in capped) == 2.0
+    assert all(abs(touch.weight - 0.4) < 1e-12 for touch in capped)
+    veterans = [_touch(i + 10, weight=1.0) for i in range(3)]
+    mixed = cap_young_account_weights(touches + veterans, young_ids, 2.0)
+    young_sum = sum(touch.weight for touch in mixed if touch.contributor_id in young_ids)
+    veteran_sum = sum(touch.weight for touch in mixed if touch.contributor_id not in young_ids)
+    assert young_sum == 2.0
+    assert veteran_sum == 3.0
+
+
+def test_new_account_cluster_is_detected_and_same_day_old_accounts_are_only_grouped():
     people = [
         Person(f"n{i}", YOUNG + timedelta(hours=i), NOW - timedelta(hours=2))
         for i in range(4)

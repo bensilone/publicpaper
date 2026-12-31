@@ -1123,8 +1123,12 @@ hidden-test factor and the agreement factor. The hidden-test factor is
 0.5 until 3 hidden tests are scored, then 0.25 + 0.75 times test_accuracy.
 The agreement factor is 1.0 until the account has 20 items, 1.0 at 70%
 agreement or higher, and below 70% is 0.25 + 0.75 times the agreement
-rate. Decisive agreeing votes count toward agreement. New accounts that
-cluster on one paper are logged privately and do not add weight.
+rate. Decisive agreeing votes count toward agreement. Accounts under 30 days old still
+add weight. On any one item, their combined weight is capped at 2
+and scaled proportionally when it would otherwise be higher. When
+4 or more accounts under 30 days old touch one paper,
+the cluster is logged privately for admin review. Work is zeroed only after
+an admin marks that cluster as reviewed abuse.
 
 The leaderboard ranks public work. Score is 1 per recorded submission,
 +10 per confirmed check, +25 per confirmed paper, +15 per live Layer 2

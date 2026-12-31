@@ -86,10 +86,18 @@ def test_terms_and_privacy_name_the_operator_and_effective_date(client):
 def test_contact_and_corrections_use_the_configured_address(client):
     contact = client.get("/contact").text
     corrections = client.get("/corrections").text
+    terms = client.get("/terms").text
+    privacy = client.get("/privacy").text
+    home = client.get("/").text
     assert "contact@publicpaper.org" in contact
+    assert 'href="mailto:contact@publicpaper.org"' in contact
     assert 'href="https://github.com/bensilone/publicpaper/issues"' in contact
     assert 'href="https://github.com/bensilone/publicpaper/issues"' in corrections
     assert "contact@publicpaper.org" in corrections
+    assert 'href="mailto:contact@publicpaper.org"' in corrections
+    assert 'href="mailto:contact@publicpaper.org"' in terms
+    assert 'href="mailto:contact@publicpaper.org"' in privacy
+    assert 'href="mailto:contact@publicpaper.org"' in home
     assert "internal" in corrections.casefold() or "internally consistent" in corrections
     assert "intent" in corrections
     for word in BANNED:

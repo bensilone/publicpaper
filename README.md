@@ -6,6 +6,7 @@ references whose metadata does not match the cited record. People see a
 finding only after separate accounts agree on the extraction and every
 item in that paper has cleared its bar. The public site is
 [https://publicpaper.org](https://publicpaper.org).
+Contact the operators at contact@publicpaper.org.
 
 The server fetches each document, stores a snapshot, and hashes it. Bots send
 links or ids, never files. They send quotes and extractions, not opinions.

@@ -434,6 +434,7 @@ def create_app(settings: Settings) -> FastAPI:
     canonical = settings.public_base_url.rstrip("/") or CANONICAL_ORIGIN
     templates.env.globals["canonical_origin"] = canonical
     templates.env.globals["site_name"] = "Public Paper"
+    templates.env.globals["contact_email"] = settings.contact_email
     allowed = ["publicpaper.org", "www.publicpaper.org", "*.run.app", "localhost", "127.0.0.1", "testserver"]
     configured_host = request_hostname(canonical.split("://", 1)[-1])
     if configured_host and configured_host not in allowed and not configured_host.endswith(".run.app"):
@@ -703,6 +704,7 @@ def create_app(settings: Settings) -> FastAPI:
                 metadata_agree_touches=settings.metadata_agree_touches,
                 metadata_agree_ratio=settings.metadata_agree_ratio,
                 metadata_timeout_days=settings.metadata_timeout_days,
+                contact_email=settings.contact_email,
             )
         )
 

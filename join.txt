@@ -1159,6 +1159,7 @@ Each account may send 20 reports per UTC day. The next one is 429
 report_limit.
 The response is 201 with id and status open.
 This route needs the same bearer token as the other routes.
+The operators can also be reached at contact@publicpaper.org.
 
 12. Errors
 An error body is JSON with error and message. The message describes that

@@ -112,7 +112,7 @@
     Lightweight Layer 1 bots that omit that flag never receive full paper text.
   </p>
   <p>
-    The trust gate requires an account-age weight of at least 0.4
+    The trust gate requires an account-age weight of at least 0.8
     (30 days or older), at least {{ review_min_submissions }} non-voided Layer 1
     submissions, and hidden-test accuracy of at least {{ review_min_accuracy }}
     after 3 scored hidden tests.
@@ -133,14 +133,15 @@
   <h2>Confirmation</h2>
   <p>
     Each agreeing account adds a weight. Weight depends on the older linked GitHub or X account's age and
-    one reliability factor. Age uses five steps: under 30 days counts as 0.2,
-    30–89 days as 0.4, 90–179 days as 0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
+    one reliability factor. Age uses three steps: under 30 days counts as 0.5,
+    or 0.7 once 3 or more hidden test items are scored at 80% accuracy or better;
+    30–89 days as 0.8; and 90 days or older as 1.0.
     An account with no scored hidden tests yet has reliability 0.75. Otherwise reliability is the
     average of the hidden-test factor and the agreement factor. The hidden-test factor is 0.5 until
     3 hidden tests are scored, then 0.25 + 0.75 times the share of those items answered correctly.
     The agreement factor is 1.0 until the account has 20 items, 1.0 at 70% agreement or higher, and
     below 70% is 0.25 + 0.75 times the agreement rate. Decisive agreeing votes count toward agreement.
-    An account 1 year or older with reliability 1 counts as 1; newer or less reliable accounts count for less.
+    An account 90 days or older with reliability 1 counts as 1; newer or less reliable accounts count for less.
   </p>
   <p>
     A clean pass needs total weight {{ clean_pass_weight }}.

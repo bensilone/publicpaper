@@ -296,7 +296,7 @@ def test_crossref_and_openalex_parsers_share_the_retraction_list():
     work = work_from_crossref(message)
     assert work.retracted is True
     assert work.year == 2011
-    assert work.authors == ["Ada Lovelace"]
+    assert work.authors == ["Lovelace, Ada"]
 
     openalex = work_from_openalex(
         {
@@ -336,9 +336,9 @@ def test_hinojosa_et_al_matches_the_crossref_authors():
     from publicpapers.checks.references import authors_match, canonical_author
 
     work = work_from_crossref(_HINOJOSA)
-    assert work.authors[0] == "Joan C. Hinojosa"
-    assert work.authors[1] == "Darina Koubínová"
-    assert work.authors[2] == "Vlad Dincă"
+    assert work.authors[0] == "Hinojosa, Joan C."
+    assert work.authors[1] == "Koubínová, Darina"
+    assert work.authors[2] == "Dincă, Vlad"
     printed = ["Hinojosa, J. C.", "Koubínová D.", "Dincă V."]
     quote = "Hinojosa, J. C., Koubínová D., Dincă V., et al. 2020"
     label, evidence = reference_result(
@@ -465,7 +465,7 @@ def test_hyphenated_initials_match_the_quote_and_crossref():
         "issued": {"date-parts": [[2018]]},
     }
     work = work_from_crossref(message)
-    assert work.authors[-1] == "S.-H. Hong"
+    assert work.authors[-1] == "Hong, S.-H."
     printed = ["Ada Lovelace", "Alan Roe", "Mina Cho", "Grace Hopper", "Hong S.H."]
     label, evidence = reference_result(
         _extraction(title=work.title, authors=printed, year=2018, doi="10.1000/hong"),

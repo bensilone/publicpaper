@@ -7,6 +7,7 @@ earn exactly that marker under the printed legend.
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
@@ -18,13 +19,141 @@ from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
 _NONE = {"", "ns", "n.s.", "n.s"}
 
+# Printed significance stars are often not ASCII U+002A. Map the lookalikes
+# that papers and PDF extractors actually emit, including the small asterisk
+# that stands in for a superscript marker.
+_ASTERISK_LOOKALIKES = str.maketrans(
+    {
+        "\u2217": "*",  # ∗ ASTERISK OPERATOR
+        "\u204e": "*",  # ⁎ LOW ASTERISK
+        "\uff0a": "*",  # ＊ FULLWIDTH ASTERISK
+        "\u2731": "*",  # ✱ HEAVY ASTERISK
+        "\u066d": "*",  # ٭ ARABIC FIVE POINTED STAR
+        "\u22c6": "*",  # ⋆ STAR OPERATOR
+        "\u2605": "*",  # ★ BLACK STAR
+        "\u2606": "*",  # ☆ WHITE STAR
+        "\u2722": "*",  # ✢
+        "\u2732": "*",  # ✲
+        "\u2733": "*",  # ✳
+        "\u273b": "*",  # ✻
+        "\u273c": "*",  # ✼
+        "\u273d": "*",  # ✽
+        "\u274b": "*",  # ❋
+        "\u2055": "*",  # ⁕
+        "\ufe61": "*",  # ﹡ SMALL ASTERISK
+    }
+)
+_DAGGER_LOOKALIKES = str.maketrans(
+    {
+        "\u2020": "†",
+        "\u2021": "‡",
+        "\u2e38": "†",  # ⸸ TURNED DAGGER
+        "\u2e4b": "‡",  # ⹋ TRIPLE DAGGER, kept distinct from a single dagger
+    }
+)
+_STAR_RUN = re.compile(r"\*{1,4}|†{1,3}|‡")
+_ALPHA = re.compile(r"(?<![\d.])(?:0?\.\d+|\d+\.\d+)(?!\d)")
+_LEGEND_SPLIT = re.compile(r"[;,\n]+")
+
+
+def replace_asterisk_lookalikes(value: str) -> str:
+    """Turn asterisk and dagger lookalikes into the canonical printed marks."""
+    return value.translate(_ASTERISK_LOOKALIKES).translate(_DAGGER_LOOKALIKES)
+
+
+def collapse_star_spaces(value: str) -> str:
+    """`* *` and `∗ ∗` are the same marker as `**`."""
+    return re.sub(r"(?<=[\*†‡])\s+(?=[\*†‡])", "", value)
+
+
+def normalize_marker(value: str) -> str:
+    """Canonical marker text used for legend keys, scoring, and quote matching."""
+    text = collapse_star_spaces(replace_asterisk_lookalikes(value)).strip()
+    return text
+
+
+def has_non_ascii_asterisk(value: str) -> bool:
+    """True when the text still carries a non-ASCII asterisk lookalike."""
+    return any(ord(char) > 127 and replace_asterisk_lookalikes(char) == "*" for char in value)
+
+
+def stars_in_quote(stars: str, quote: str) -> bool:
+    """ASCII or Unicode markers match the quote after the same folding."""
+    from publicpapers.grounding import appears
+
+    token = normalize_marker(stars)
+    if not token or token.casefold() in _NONE:
+        return True
+    haystack = collapse_star_spaces(replace_asterisk_lookalikes(quote))
+    needle = collapse_star_spaces(replace_asterisk_lookalikes(token))
+    if needle and needle in haystack:
+        return True
+    return appears(stars, quote)
+
+
+def parse_legend_text(value: str) -> dict[str, str]:
+    """Read a printed table note, including a reordered PDF extraction.
+
+    Standard notes look like ``* p < 0.1; ** p < 0.05``. Extractors also emit
+    ``p ∗ 0.1; < p ∗ ∗ 0.05; < p ∗ ∗ ∗ 0.01``. Both map the same markers.
+    """
+    folded = collapse_star_spaces(replace_asterisk_lookalikes(value))
+    mapped: dict[str, str] = {}
+    chunks = [chunk.strip() for chunk in _LEGEND_SPLIT.split(folded) if chunk.strip()]
+    if not chunks:
+        chunks = [folded]
+    for chunk in chunks:
+        markers = _STAR_RUN.findall(chunk)
+        alphas = _ALPHA.findall(chunk)
+        if len(markers) == 1 and len(alphas) == 1:
+            mapped[markers[0]] = alphas[0]
+            continue
+        if markers and alphas and len(markers) == len(alphas):
+            for marker, alpha in zip(markers, alphas, strict=True):
+                mapped[marker] = alpha
+    if mapped:
+        return mapped
+    # One undivided note: pair each marker with the next threshold.
+    markers = list(_STAR_RUN.finditer(folded))
+    alphas = list(_ALPHA.finditer(folded))
+    if markers and len(markers) == len(alphas):
+        for marker, alpha in zip(markers, alphas, strict=True):
+            mapped[marker.group(0)] = alpha.group(0)
+    return mapped
+
 
 def _stars(value: object) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
         raise ExtractionError("bad_stars", "stars is the printed marker, such as *, **, or ***, or ns.")
-    return value.strip()
+    token = normalize_marker(value)
+    if token.casefold() in _NONE:
+        return token
+    return token
+
+
+def _legend_pairs_from_mapping(value: dict) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    seen: dict[str, str] = {}
+    for marker, alpha in value.items():
+        if not isinstance(marker, str) or not marker.strip():
+            raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
+        key = normalize_marker(marker)
+        if not key:
+            raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
+        printed = as_printed(alpha, "legend")
+        previous = seen.get(key)
+        if previous is not None and previous != printed:
+            raise ExtractionError(
+                "bad_legend",
+                "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
+            )
+        if previous is None:
+            seen[key] = printed
+            pairs.append((key, printed))
+    pairs.sort(key=lambda item: printed_bin(item[1])[0])
+    return pairs
 
 
 def _legend(value: object) -> list[tuple[str, str]]:
@@ -45,18 +174,20 @@ def _legend(value: object) -> list[tuple[str, str]]:
                 raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
             mapped[marker.strip()] = row.get("alpha")
         value = mapped
+    if isinstance(value, str):
+        parsed = parse_legend_text(value)
+        if not parsed:
+            raise ExtractionError(
+                "bad_legend",
+                "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
+            )
+        value = parsed
     if not isinstance(value, dict):
         raise ExtractionError(
             "bad_legend",
             "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
         )
-    pairs: list[tuple[str, str]] = []
-    for marker, alpha in value.items():
-        if not isinstance(marker, str) or not marker.strip():
-            raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
-        pairs.append((marker.strip(), as_printed(alpha, "legend")))
-    pairs.sort(key=lambda item: printed_bin(item[1])[0])
-    return pairs
+    return _legend_pairs_from_mapping(value)
 
 
 def normalize_stars(data: dict, item_kind: str | None) -> dict:
@@ -113,9 +244,7 @@ def _marker_for(p: float, legend: list[tuple[str, str]]) -> str:
 
 
 def _ascii_stars(value: str) -> str:
-    for mark in ("∗", "⁎", "⋆", "★", "✱"):
-        value = value.replace(mark, "*")
-    return value.strip()
+    return normalize_marker(value)
 
 
 def _normalize_printed(stars: str, legend: list[tuple[str, str]]) -> str | None:
@@ -166,8 +295,17 @@ def _r_probabilities(r: str, n: str) -> tuple[float, float] | None:
     return min(probabilities), max(probabilities)
 
 
+def _normalized_legend(extraction: dict) -> list[tuple[str, str]]:
+    rows = extraction.get("legend") or []
+    if isinstance(rows, (dict, str)):
+        return _legend(rows)
+    legend = [(normalize_marker(str(row["marker"])), str(row["alpha"])) for row in rows]
+    legend.sort(key=lambda item: printed_bin(item[1])[0])
+    return legend
+
+
 def stars_result(extraction: dict) -> tuple[str, dict]:
-    legend = [(row["marker"], row["alpha"]) for row in extraction.get("legend") or []]
+    legend = _normalized_legend(extraction)
     if not legend:
         return NOT_APPLICABLE, {
             "check": "sig_stars",

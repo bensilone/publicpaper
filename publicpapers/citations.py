@@ -1506,16 +1506,13 @@ def choose_citation_priority_item(session: Session, contributor, settings, now, 
             )
         )
     papers.sort(key=lambda paper: paper_ids.index(paper.id) if paper.id in paper_ids else 99)
-    from publicpapers.service import _open_paper_cap_reached
-
-    cap_reached = _open_paper_cap_reached(session, settings)
     for paper in papers:
         if not _paper_matches_preferences(paper, contributor, settings, assignment_filter):
             continue
         item = _choose_item_on_paper(session, paper, contributor, settings, now, assignment_filter)
         if item is not None:
             return item
-    if cap_reached or not corpus_ids:
+    if not corpus_ids:
         return None
     from publicpapers.corpus.materialize import materialize_row
 

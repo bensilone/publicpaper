@@ -8,7 +8,7 @@ from sqlalchemy import select
 from publicpapers.checks.references import ResolvedWork
 from publicpapers.fingerprint import canonical_reference_citation, fingerprint
 from publicpapers.jobs.consensus import run_consensus
-from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH, REFERENCE_UNRESOLVED
+from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, REFERENCE_METADATA_MISMATCH, REFERENCE_UNRESOLVED
 from publicpapers.models import Item, Paper, Submission
 from publicpapers.resolver import FixedResolver
 from publicpapers.service import (
@@ -136,7 +136,7 @@ def test_unanimous_unresolved_web_citation_confirms_across_parses(client):
             model=confirm_model(index),
         )
         assert response.status_code == 200, response.text
-        assert response.json()["outcome"] == REFERENCE_UNRESOLVED
+        assert response.json()["outcome"] == NOT_APPLICABLE
 
     session = client.app.state.Session()
     try:
@@ -145,7 +145,7 @@ def test_unanimous_unresolved_web_citation_confirms_across_parses(client):
         stored = list(session.scalars(select(Submission).where(Submission.item_id == item_id)))
         assert {row.fingerprint for row in stored} == {canonical_reference_fingerprint()}
         assert item.confirmed_at is not None
-        assert item.confirmed_label == REFERENCE_UNRESOLVED
+        assert item.confirmed_label == NOT_APPLICABLE
         assert item.confirmed_fingerprint == canonical_reference_fingerprint()
         assert item.supporter_count == 5
         assert paper.confirmed_at is not None

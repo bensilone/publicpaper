@@ -39,7 +39,7 @@ def test_title_search_uses_a_matching_crossref_record():
     work = _resolver(handler).resolve({"title": TITLE, "authors": ["Prabhu A", "Other B"], "year": 2014})
     assert work.found is True
     assert work.title == TITLE
-    assert work.authors == ["A. Prabhu"]
+    assert work.authors == ["Prabhu, A."]
     assert any("api.crossref.org" in url for url in seen)
     assert not any("api.openalex.org" in url for url in seen)
 

@@ -13,10 +13,10 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Consensus. One full-weight touch is a GitHub account at least 1 year old
-# whose reliability factor is 1. Age uses five steps:
-# under 30 days 0.2, 30–89 days 0.4, 90–179 days 0.6, 180–364 days 0.8,
-# and 1 year or older 1.0.
+# Consensus. One full-weight touch is a GitHub account at least 90 days old
+# whose reliability factor is 1. Age uses three steps:
+# under 30 days 0.5, or 0.7 after 3 hidden test items at 80% accuracy or
+# better; 30–89 days 0.8; and 90 days or older 1.0.
 # A flag needs more agreement than a clean pass. The flag default sits
 # at the floor of the 4–7 band.
 CLEAN_PASS_WEIGHT = 3.0
@@ -56,11 +56,6 @@ class Settings(BaseSettings):
     # open paper, so assignment reuses the last result. 0 or less disables
     # the cache. PUBLICPAPERS_FRONTIER_CACHE_TTL_SECONDS overrides this.
     frontier_cache_ttl_seconds: float = 60.0
-    # Stop opening papers from the corpus or the unchecked queue while this
-    # many public papers are already in progress. 0 or less disables the cap.
-    # PUBLICPAPERS_MAX_OPEN_PAPERS overrides this. Items on papers that are
-    # already in progress stay assignable.
-    max_open_papers: int = 2000
     # A topic or citation-tier filter is used only when at least this many
     # matching papers exist in the open pool and unopened corpus. A smaller
     # bucket is widened so the draw cannot land on a targetable handful.
@@ -168,8 +163,8 @@ class Settings(BaseSettings):
     # overrides this. A budget stop still exits 0.
     consensus_budget_seconds: int = 480
     # Layer 2 full-paper review. Separate from Layer 1 confirmation weights.
-    # Account-age weight uses the same five-tier schedule as Layer 1.
-    review_min_age_weight: float = 0.4
+    # Account-age weight uses the same schedule as Layer 1. 0.8 is 30 days.
+    review_min_age_weight: float = 0.8
     review_min_submissions: int = 5
     review_min_hidden_tests: int = 3
     review_min_accuracy: float = 0.7

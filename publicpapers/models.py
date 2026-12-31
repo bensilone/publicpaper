@@ -159,6 +159,23 @@ class PaperNotice(Base):
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PaperLicenseOverride(Base):
+    """Admin decision that a paper's stored full text may or may not be shown.
+
+    The automatic gate stays in force until an operator writes a row. Clearing
+    the row returns the paper to the license strings on the intake and corpus
+    records.
+    """
+
+    __tablename__ = "paper_license_overrides"
+
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id"), primary_key=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    reviewed_by: Mapped[str] = mapped_column(String(120), default="")
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Item(Base):
     __tablename__ = "items"
 
@@ -826,6 +843,25 @@ class UptimeSuggestion(Base):
     ip_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AssignmentCohortCache(Base):
+    """Unused finish-first cache table left in place after the assignment revert.
+
+    Assignment does not read or write this row. Dropping it would need a
+    migration, so the table stays until a later schema change.
+    """
+
+    __tablename__ = "assignment_cohort_cache"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    bands: Mapped[list] = mapped_column(JSONValue, nullable=False)
+    in_progress_count: Mapped[int] = mapped_column(Integer, default=0)
+    frontier_size: Mapped[int] = mapped_column(Integer, default=25)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    refresh_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class ReferenceCheckCache(Base):

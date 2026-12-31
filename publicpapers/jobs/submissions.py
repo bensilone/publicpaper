@@ -6,6 +6,9 @@ run more than once. A second run changes nothing when the code is unchanged.
 and runs the related maintenance scans. Web startup does not run that pass.
 `python -m publicpapers submissions recheck-references --dry-run` counts
 stored reference titles cut at 60 characters. `--apply` re-checks them.
+`python -m publicpapers submissions recompute-sig-stars --dry-run` finds
+sig_stars submissions with non-ASCII asterisk markers and reports how many
+server labels would change. It writes nothing.
 """
 
 from __future__ import annotations
@@ -55,6 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-check stored reference submissions and rewrite outcomes.",
     )
+    references.add_argument(
+        "--item-id",
+        action="append",
+        default=[],
+        help="Limit the recheck to these item ids or unique prefixes. Repeatable.",
+    )
     void = sub.add_parser("void")
     void.add_argument("submission_id")
     void.add_argument("--reason", required=True)
@@ -67,7 +76,22 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         help="Full id or unique prefix. Omit to restore every void that now grounds.",
     )
+    stars = sub.add_parser(
+        "recompute-sig-stars",
+        help=(
+            "Find sig_stars submissions with non-ASCII asterisk markers and "
+            "recompute their server labels. Writes nothing."
+        ),
+    )
+    stars.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Print label changes and confirmed flags, and write nothing.",
+    )
     args = parser.parse_args(argv)
+    if args.cmd == "recompute-sig-stars":
+        return recompute_sig_stars(dry_run=True)
     settings = get_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -96,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 settings,
                 resolver,
                 dry_run=dry_run,
+                item_ids=list(args.item_id or []),
             )
             if not dry_run:
                 session.commit()
@@ -106,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"reference_submissions={result['reference_submissions']} "
                 f"titles_cut_at_60={result['titles_cut_at_60']} "
                 f"items_with_title_cut_at_60={result['items_with_title_cut_at_60']} "
-                f"checked={result['checked']} changed={result['changed']}",
+                f"checked={result['checked']} changed={result['changed']}"
+                + (f" item_ids={','.join(args.item_id)}" if args.item_id else ""),
                 flush=True,
             )
             if dry_run:
@@ -177,3 +203,45 @@ def main(argv: list[str] | None = None) -> int:
         session.close()
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def recompute_sig_stars(*, dry_run: bool = True) -> int:
+    """Report sig_stars label changes after asterisk normalization. Writes nothing."""
+    from publicpapers.sig_stars_recompute import preview_sig_stars_recompute
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    session = make_session_factory(engine)()
+    try:
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            session.execute(text("SET TRANSACTION READ ONLY"))
+        result = preview_sig_stars_recompute(session)
+        session.rollback()
+    finally:
+        session.close()
+    mode = "dry-run" if dry_run else "dry-run"
+    print(
+        f"recompute-sig-stars {mode} "
+        f"matched={result['matched']} "
+        f"changed={result['changed']} "
+        f"skipped={result['skipped']} "
+        f"affected_items={result['affected_items']} "
+        f"confirmed_flag_items={len(result['confirmed_flag_items'])}",
+        flush=True,
+    )
+    for row in result["changes"]:
+        print(
+            f"changed submission={row['submission_id']} item={row['item_id']} "
+            f"from={row['from']} to={row['to']}",
+            flush=True,
+        )
+    if result["confirmed_flag_items"]:
+        print("affected items currently confirmed as a flag:", flush=True)
+        for row in result["confirmed_flag_items"]:
+            print(f"confirmed_flag item={row['item_id']} label={row['label']}", flush=True)
+    else:
+        print("no affected item is currently confirmed as a flag", flush=True)
+    print("dry-run wrote nothing", flush=True)
+    return 0

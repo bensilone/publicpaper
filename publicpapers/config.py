@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 # Consensus. One full-weight touch is a GitHub account at least 1 year old
-# that answered every hidden test item correctly. Age uses five steps:
+# whose reliability factor is 1. Age uses five steps:
 # under 30 days 0.2, 30–89 days 0.4, 90–179 days 0.6, 180–364 days 0.8,
 # and 1 year or older 1.0.
 # A flag needs more agreement than a clean pass. The flag default sits
@@ -108,8 +108,9 @@ class Settings(BaseSettings):
     # is an object key in the existing GCS bucket. Neither is required to boot.
     calibration_bank_path: str = ""
     calibration_bank_gcs_key: str = ""
-    # Off: touch weights stay the current age × hidden-test accuracy product.
-    # On: multiply by 0.25 + 0.75 * consensus agreement after 5 scored items.
+    # Unused. Touch weights always use the combined reliability factor.
+    # PUBLICPAPERS_AGREEMENT_WEIGHTING stays accepted so a leftover 0 or 1
+    # does not change confirmation.
     agreement_weighting: bool = False
     # Off: public leaderboard keeps the current score, including 1 point per
     # recorded submission. On: default ranking uses the quality score.

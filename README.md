@@ -63,9 +63,11 @@ widened so the draw cannot land on a tiny pool. One GitHub account may
 hold up to 5 open leases at once (`PUBLICPAPERS_MAX_PARALLEL_LEASES`).
 Each lease is a distinct item, and the same account never leases or
 checks the same item twice. Leases expire. Hidden calibration items are mixed in from a
-private bank; accuracy on those items, and the older linked GitHub or X account age, set the weight of a touch. Age uses
+private bank; a reliability factor from accuracy on those items and consensus agreement, and the older linked GitHub or X account age, set the weight of a touch. Age uses
 five steps: under 30 days counts as 0.2, 30–89 days as 0.4, 90–179 days as
-0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
+0.6, 180–364 days as 0.8, and 1 year or older as 1.0. An account with no
+scored hidden tests yet has reliability 0.75. Otherwise reliability is the
+average of the hidden-test factor and the agreement factor.
 
 A contributor who holds a lease, or who has submitted on it, may suggest
 that the field, kind, or text is wrong, that the item duplicates another,
@@ -90,7 +92,7 @@ discovery items, and reproduction items do not count. If a paper has at least on
 item and no unconfirmed countable live items remain, the paper confirms. Four
 or more accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of
-older accounts is logged and still weighted by age and accuracy.
+older accounts is logged and still weighted by age and reliability.
 
 The homepage shows those counts at `/api/stats`: studies indexed, queued, in
 progress, submissions, contributors, confirmed items, Layer 1 and Layer 2

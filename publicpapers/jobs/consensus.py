@@ -804,7 +804,7 @@ def _run_quality(session, settings, deadline: float, clock: float) -> bool:
 
     log.info("consensus phase=quality")
     if not quality_refresh_needed(session, settings):
-        log.info("consensus phase=quality skipped: flags off and quality view unused")
+        log.info("consensus phase=quality skipped: quality refresh not needed")
         return False
     row = session.get(JobWatermark, _QUALITY_WATERMARK)
     after_id = (row.cursor or "") if row is not None else ""

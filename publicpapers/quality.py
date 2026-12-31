@@ -1,8 +1,8 @@
 """Contributor consensus agreement, skip rates, and farming signals.
 
-These metrics are stored for admin review. They do not change weights unless
-PUBLICPAPERS_AGREEMENT_WEIGHTING is on. Farming signals are monitoring only:
-they never apply an automatic penalty.
+Stored agreement feeds the combined reliability factor used in touch
+weights. PUBLICPAPERS_AGREEMENT_WEIGHTING is unused. Farming signals are
+monitoring only: they never apply an automatic penalty.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
 from publicpapers.models import Contributor, ContributorQuality, Item, JobWatermark, Lease, Paper, Submission
-from publicpapers.scoring import decide, touch_weight
+from publicpapers.scoring import agreement_factor
 
 logger = logging.getLogger("publicpapers")
 
@@ -34,20 +34,17 @@ CALIBRATION_FAIL_RATE = 0.5
 CALIBRATION_MIN_SCORED = 3
 
 
-def agreement_factor(rate: float | None, items: int) -> float:
-    """Prior of 1.0 until enough consensus items exist, then 0.25 + 0.75 * rate."""
-    if rate is None or items < AGREEMENT_MIN_ITEMS:
-        return 1.0
-    clipped = min(1.0, max(0.0, float(rate)))
-    return 0.25 + 0.75 * clipped
-
-
 def apply_agreement_weight(weight: float, quality: ContributorQuality | None, settings: Settings) -> float:
-    if not settings.agreement_weighting:
-        return weight
+    """Unused. Combined reliability is applied in touch_weight."""
+    del quality, settings
+    return weight
+
+
+def agreement_from_quality(quality: ContributorQuality | None) -> tuple[float | None, int]:
+    """Stored agreement rate and item count. A missing row is the 1.0 prior."""
     if quality is None:
-        return weight
-    return min(1.0, weight * agreement_factor(quality.consensus_agreement_rate, quality.consensus_items))
+        return None, 0
+    return quality.consensus_agreement_rate, int(quality.consensus_items or 0)
 
 
 def _quality_map(session: Session) -> dict[str, ContributorQuality]:
@@ -70,10 +67,9 @@ def qualities_for(session: Session, contributor_ids) -> dict[str, ContributorQua
 
 
 def quality_refresh_needed(session: Session, settings: Settings) -> bool:
-    """True when stored quality is used for weights, ranking, or a requested view."""
-    if settings.agreement_weighting or settings.leaderboard_quality_rank:
-        return True
-    return session.get(JobWatermark, QUALITY_VIEW_WATERMARK) is not None
+    """True: confirmation weights always use stored agreement."""
+    del session, settings
+    return True
 
 
 def note_quality_view_requested(session: Session) -> None:
@@ -163,81 +159,6 @@ def _latest_submission_ids(session: Session, contributor_id: str) -> dict[str, s
     return latest
 
 
-def _was_deciding_vote(
-    session: Session,
-    item: Item,
-    contributor_id: str,
-    settings: Settings,
-    now: datetime,
-) -> bool:
-    supporters = item.confirmed_contributor_ids or []
-    if contributor_id not in supporters:
-        return False
-    from publicpapers.service import (
-        account_created_at,
-        as_utc,
-        consensus_fingerprint,
-        consensus_label,
-    )
-
-    others = []
-    for row in session.scalars(
-        select(Submission)
-        .where(
-            Submission.item_id == item.id,
-            Submission.voided_at.is_(None),
-        )
-        .execution_options(yield_per=_STREAM)
-    ):
-        if row.contributor_id != contributor_id:
-            others.append(row)
-    if not others:
-        return True
-    ids = {row.contributor_id for row in others}
-    people = {
-        row.id: row
-        for row in session.scalars(select(Contributor).where(Contributor.id.in_(ids)))
-    }
-    from publicpapers.scoring import Touch
-    from publicpapers.model_family import normalize_model_family
-    from publicpapers.service import sanitize_evidence
-
-    touches = []
-    for submission in others:
-        person = people.get(submission.contributor_id)
-        if person is None:
-            continue
-        weight = touch_weight(
-            github_created_at=account_created_at(person),
-            now=now,
-            test_correct=person.test_correct,
-            test_total=person.test_total,
-            clustered=False,
-        )
-        family, _label = normalize_model_family(submission.model)
-        touches.append(
-            Touch(
-                contributor_id=person.id,
-                fingerprint=consensus_fingerprint(submission),
-                label=consensus_label(submission, item),
-                weight=weight,
-                quote=submission.quote,
-                evidence=sanitize_evidence(submission.server_evidence),
-                created_at=as_utc(submission.created_at),
-                model_family=family,
-            )
-        )
-    decision = decide(
-        touches,
-        clean_weight=settings.clean_pass_weight,
-        flag_weight=settings.flag_weight,
-        min_model_families=settings.min_model_families,
-    )
-    if decision is None:
-        return True
-    return decision.fingerprint != item.confirmed_fingerprint or decision.label != item.confirmed_label
-
-
 def _refresh_one_contributor(
     session: Session,
     settings: Settings,
@@ -264,8 +185,6 @@ def _refresh_one_contributor(
         if consensus_label(submission, item) == "not_applicable":
             na_count += 1
         if item.confirmed_at is None:
-            continue
-        if _was_deciding_vote(session, item, contributor_id, settings, now):
             continue
         counted += 1
         same_print = consensus_fingerprint(submission) == item.confirmed_fingerprint
@@ -473,13 +392,14 @@ def agreed_confirmed_checks_map(session: Session, contributor_ids) -> dict[str, 
 def apply_quality_leaderboard(session: Session, rows: list[dict], settings: Settings) -> list[dict]:
     """Re-rank confirmed, agreed work. Raw submission volume earns 0 points.
 
-    Score = agreed confirmed checks * 10 * agreement factor
+    Score = agreed confirmed items * 10 * agreement factor
           + papers helped * 25
           + Layer 2 consensus reviews * 45
           + accepted questions * 20
           + discovery findings * 40
           + public leads * 75
-    Agreement factor is 1.0 until 5 consensus items, then 0.25 + 0.75 * rate.
+    Agreement factor is 1.0 until 20 items, 1.0 at 70% agreement or higher,
+    and below 70% is 0.25 + 0.75 * rate.
     """
     qualities = _quality_map(session)
     people = {

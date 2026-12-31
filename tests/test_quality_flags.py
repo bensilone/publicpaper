@@ -10,7 +10,7 @@ from publicpapers.models import Contributor, ContributorQuality, Item, Lease, Pa
 from publicpapers.quality import apply_agreement_weight, farming_signals, refresh_contributor_quality
 from publicpapers.scoring import touch_weight
 from publicpapers.service import leaderboard_rows, new_id, utcnow
-from tests.test_api import add_paper, auth, make_user
+from tests.test_api import MEAN_OK, add_paper, auth, confirm_model, lease_and_submit, make_user
 
 OLD = datetime(2018, 1, 1, tzinfo=timezone.utc)
 NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
@@ -49,6 +49,20 @@ def test_launch_defaults_keep_weights_and_flags_off(monkeypatch):
         updated_at=NOW,
     )
     assert apply_agreement_weight(full, quality, settings) == full
+    settings.agreement_weighting = True
+    assert apply_agreement_weight(full, quality, settings) == full
+    weighted = touch_weight(
+        github_created_at=OLD,
+        now=NOW,
+        test_correct=3,
+        test_total=3,
+        clustered=False,
+        agreement_rate=0.1,
+        agreement_items=20,
+    )
+    hidden = 1.0
+    agreed = 0.25 + 0.75 * 0.1
+    assert weighted == (hidden + agreed) / 2.0
 
 
 def test_flag_off_leaderboard_still_counts_raw_submissions(client):
@@ -95,6 +109,42 @@ def test_admin_quality_and_farming_require_admin(client):
     farming = client.get("/api/admin/farming", headers=admin_auth())
     assert farming.status_code == 200, farming.text
     assert farming.json()["monitoring_only"] is True
+
+
+def test_decisive_agreeing_votes_count_toward_agreement(client):
+    item_id = add_paper(
+        client,
+        doi="10.9/decisive-agree",
+        field="biology",
+        texts=[("statistic", MEAN_OK)],
+    )[0]
+    extraction = {"check": "grim", "mean": "5.20", "n": 10}
+    names = [f"decisive-{index}" for index in range(5)]
+    for index, name in enumerate(names):
+        make_user(client, name)
+        posted = lease_and_submit(
+            client,
+            name,
+            item_id,
+            extraction,
+            MEAN_OK,
+            model=confirm_model(index),
+        )
+        assert posted.status_code == 200, posted.text
+    session = client.app.state.Session()
+    try:
+        item = session.get(Item, item_id)
+        assert item.confirmed_at is not None
+        refresh_contributor_quality(session, client.app.state.settings, utcnow())
+        session.commit()
+        for name in names:
+            person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            quality = session.get(ContributorQuality, person.id)
+            assert quality is not None
+            assert quality.consensus_items >= 1
+            assert quality.consensus_agreed >= 1
+    finally:
+        session.close()
 
 
 def test_quality_refresh_stores_skip_and_agreement(client):

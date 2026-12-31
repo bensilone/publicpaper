@@ -1,9 +1,9 @@
-"""Partial index for unconfirmed public papers used by finish-first assignment.
+"""Partial index for unconfirmed public papers.
 
-Ranking and the open-paper cap read papers that are public and not yet
-confirmed. The partial index stays small as papers finish. Postgres builds
-it concurrently, outside a transaction. SQLite uses a normal CREATE INDEX.
-Each statement is a no-op when the index already exists.
+The index stays in place after the finish-first assignment revert. Dropping
+it would need a migration. Assignment ranking does not depend on it.
+Postgres builds it concurrently, outside a transaction. SQLite uses a
+normal CREATE INDEX. Each statement is a no-op when the index already exists.
 
 Revision ID: 20261231_finish_first_indexes
 Revises: 20261230_reference_check_cache

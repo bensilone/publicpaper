@@ -829,10 +829,10 @@ class UptimeSuggestion(Base):
 
 
 class AssignmentCohortCache(Base):
-    """Precomputed finish-first cohort bands shared by every web process.
+    """Unused finish-first cache table left in place after the assignment revert.
 
-    Assignment reads this row. The full open-paper aggregate runs only when
-    the row is refreshed, never on the assignment request.
+    Assignment does not read or write this row. Dropping it would need a
+    migration, so the table stays until a later schema change.
     """
 
     __tablename__ = "assignment_cohort_cache"

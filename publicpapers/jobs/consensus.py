@@ -384,9 +384,6 @@ def run_consensus(
             from publicpapers.service import confirm_papers_without_live_items, utcnow
 
             swept = confirm_papers_without_live_items(session, dry_run=False, now=utcnow())
-            from publicpapers.service import refresh_assignment_cohort_cache
-
-            refresh_assignment_cohort_cache(session, settings)
             session.commit()
             log.info(
                 "consensus phase=empty_live_confirm done matched=%s elapsed=%.2f",

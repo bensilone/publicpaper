@@ -56,11 +56,6 @@ class Settings(BaseSettings):
     # open paper, so assignment reuses the last result. 0 or less disables
     # the cache. PUBLICPAPERS_FRONTIER_CACHE_TTL_SECONDS overrides this.
     frontier_cache_ttl_seconds: float = 60.0
-    # Stop opening papers from the corpus or the unchecked queue while this
-    # many public papers are already in progress. 0 or less disables the cap.
-    # PUBLICPAPERS_MAX_OPEN_PAPERS overrides this. Items on papers that are
-    # already in progress stay assignable.
-    max_open_papers: int = 2000
     # A topic or citation-tier filter is used only when at least this many
     # matching papers exist in the open pool and unopened corpus. A smaller
     # bucket is widened so the draw cannot land on a targetable handful.

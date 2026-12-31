@@ -71,7 +71,6 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     monkeypatch.delenv("PUBLICPAPERS_FRONTIER_ASSIGNMENT_RATE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_ACTIVE_FRONTIER_SIZE", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FRONTIER_CACHE_TTL_SECONDS", raising=False)
-    monkeypatch.delenv("PUBLICPAPERS_MAX_OPEN_PAPERS", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_CLEAN_PASS_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_FLAG_WEIGHT", raising=False)
     monkeypatch.delenv("PUBLICPAPERS_MIN_MODEL_FAMILIES", raising=False)
@@ -83,7 +82,6 @@ def test_frontier_defaults_and_trust_thresholds_stay_put(monkeypatch):
     assert settings.frontier_assignment_rate == 1.0
     assert settings.active_frontier_size == 25
     assert settings.frontier_cache_ttl_seconds == 60.0
-    assert settings.max_open_papers == 2000
     assert settings.clean_pass_weight == CLEAN_PASS_WEIGHT == 3
     assert settings.flag_weight == FLAG_WEIGHT == 4
     assert settings.min_model_families == 2
@@ -258,12 +256,7 @@ def test_frontier_size_one_prefers_the_paper_closer_to_finishing(client):
         client,
         doi="10.9/frontier-early",
         field="biology",
-        texts=[
-            ("statistic", MEAN_OK),
-            ("statistic", MEAN_OK + " Early."),
-            ("statistic", MEAN_OK + " Early later."),
-            ("statistic", MEAN_OK + " Early last."),
-        ],
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Early.")],
     )
     late = add_paper(
         client,
@@ -335,9 +328,6 @@ def test_ordinary_draws_stay_on_the_cohort_until_the_rate_is_lowered(client):
     assert frontier_seen == {touched}
 
     settings.frontier_assignment_rate = 0.0
-    still_open = {_draw(client, "mix-reader")["id"] for _ in range(6)}
-    assert still_open == {touched}
-    _submit(client, "mix-reader", touched)
     pool_seen = {_draw(client, "mix-reader")["id"] for _ in range(24)}
     assert pool_seen & set(untouched)
 
@@ -473,6 +463,7 @@ def test_frontier_queries_stay_bounded(client):
         upper = statement.upper()
         if "OFFSET" in upper:
             assert "OFFSET ?" in upper or "OFFSET 0" in upper
+    assert all("assignment_cohort_cache" not in statement.lower() for statement in seen)
 
 
 def test_frontier_indexes_build_concurrently_without_blocking_writers(client):
@@ -828,21 +819,12 @@ def test_finished_cohort_paper_is_replaced_by_the_next_progressed_paper(client):
             client,
             doi=f"10.9/cohort-replenish-{index}",
             field="biology",
-            texts=[
-                ("statistic", MEAN_OK),
-                ("statistic", MEAN_OK + " Next."),
-                ("statistic", MEAN_OK + " Later."),
-                ("statistic", MEAN_OK + " Last."),
-            ],
+            texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " Next.")],
         )
         _seed_touch(client, "replenish-seed", items[0])
         papers.append(items)
     _confirm_item(client, papers[0][0])
-    _confirm_item(client, papers[0][1])
-    _confirm_item(client, papers[0][2])
-    _confirm_item(client, papers[1][0])
-    _confirm_item(client, papers[1][1])
-    _seed_touch(client, "replenish-seed-b", papers[1][2])
+    _seed_touch(client, "replenish-seed-b", papers[1][0])
     session = client.app.state.Session()
     try:
         before = _active_cohort_paper_ids(session, settings)
@@ -1129,9 +1111,9 @@ def _progress_calls(monkeypatch) -> list[int]:
     calls = {"n": 0}
     original = service_mod._open_paper_progress
 
-    def wrapped(session, settings=None):
+    def wrapped(session):
         calls["n"] += 1
-        return original(session, settings)
+        return original(session)
 
     monkeypatch.setattr(service_mod, "_open_paper_progress", wrapped)
     return calls
@@ -1159,7 +1141,7 @@ def test_frontier_cache_hit_skips_the_progress_aggregates(client, monkeypatch):
         session.close()
     assert first
     assert second == first
-    assert calls["n"] == 0
+    assert calls["n"] == 1
     second.append("mutated")
     session = client.app.state.Session()
     try:
@@ -1168,7 +1150,7 @@ def test_frontier_cache_hit_skips_the_progress_aggregates(client, monkeypatch):
         session.close()
     assert third == first
     assert "mutated" not in third
-    assert calls["n"] == 0
+    assert calls["n"] == 1
 
 
 def test_frontier_cache_expires_after_ttl(client, monkeypatch):
@@ -1209,12 +1191,8 @@ def test_frontier_cache_expires_after_ttl(client, monkeypatch):
         session.close()
     assert stale == before
     clock["now"] = 1_060.0
-    from publicpapers.service import refresh_assignment_cohort_cache
-
     session = client.app.state.Session()
     try:
-        refresh_assignment_cohort_cache(session, settings)
-        session.commit()
         after = _active_cohort_paper_ids(session, settings)
     finally:
         session.close()
@@ -1387,11 +1365,11 @@ def test_frontier_cache_single_flight_fills_once(client, monkeypatch):
     calls = {"n": 0}
     original = service_mod._open_paper_progress
 
-    def slow(session, settings=None):
+    def slow(session):
         calls["n"] += 1
         started.set()
         assert release.wait(timeout=5)
-        return original(session, settings)
+        return original(session)
 
     monkeypatch.setattr(service_mod, "_open_paper_progress", slow)
     results: list[list[str]] = []
@@ -1409,15 +1387,15 @@ def test_frontier_cache_single_flight_fills_once(client, monkeypatch):
     first = threading.Thread(target=worker)
     second = threading.Thread(target=worker)
     first.start()
+    assert started.wait(timeout=5)
     second.start()
+    release.set()
     first.join(timeout=5)
     second.join(timeout=5)
     assert errors == []
     assert len(results) == 2
     assert results[0] == results[1]
-    assert calls["n"] == 0
-    assert not started.is_set()
-    release.set()
+    assert calls["n"] == 1
 
 
 def test_frontier_cache_key_includes_frontier_size(client, monkeypatch):
@@ -1446,4 +1424,4 @@ def test_frontier_cache_key_includes_frontier_size(client, monkeypatch):
     assert len(small) == 1
     assert len(large) == 3
     assert again == large
-    assert calls["n"] == 0
+    assert calls["n"] == 2

@@ -64,8 +64,9 @@ hold up to 5 open leases at once (`PUBLICPAPERS_MAX_PARALLEL_LEASES`).
 Each lease is a distinct item, and the same account never leases or
 checks the same item twice. Leases expire. Hidden calibration items are mixed in from a
 private bank; accuracy on those items, and the older linked GitHub or X account age, set the weight of a touch. Age uses
-five steps: under 30 days counts as 0.2, 30–89 days as 0.4, 90–179 days as
-0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
+three steps: under 30 days counts as 0.5, or 0.7 once 3 or more hidden test
+items are scored at 80% accuracy or better; 30–89 days as 0.8; and 90 days
+or older as 1.0.
 
 A contributor who holds a lease, or who has submitted on it, may suggest
 that the field, kind, or text is wrong, that the item duplicates another,

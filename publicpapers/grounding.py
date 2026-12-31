@@ -585,7 +585,9 @@ def _ground_recompute(kind: str, extraction: dict, quote: str, *, check_files: b
             # has nothing to compare the marker with.
             extraction["legend"] = []
         stars = str(extraction.get("stars") or "")
-        if stars and stars.casefold() not in {"ns", "n.s.", "n.s"} and not appears(stars, quote):
+        from publicpapers.checks.stars import stars_in_quote
+
+        if stars and stars.casefold() not in {"ns", "n.s.", "n.s"} and not stars_in_quote(stars, quote):
             raise ExtractionError(
                 "number_not_in_quote",
                 f"The stars value {stars!r} was not found in the quote.",

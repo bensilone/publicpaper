@@ -15,7 +15,6 @@ import logging
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import timedelta
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
@@ -23,13 +22,10 @@ from sqlalchemy.orm import Session, load_only
 
 from publicpapers.config import Settings
 from publicpapers.discovery import DISCOVERY_KINDS
-from publicpapers.identity import account_created_at
 from publicpapers.models import ClusterFlag, Contributor, Item, Submission
-from publicpapers.scoring import Person, new_account_cluster_ids
 from publicpapers.suggestions import METADATA_CHECK_KIND
 from publicpapers.service import (
     _decision_for_submissions,
-    as_utc,
     normalized_stored_fingerprint,
     recompute_item,
     utcnow,
@@ -172,44 +168,10 @@ def _zeroed_by_paper(
     zeroed: dict[str, set[str]] = {paper_id: set() for paper_id in paper_ids}
     if not paper_ids:
         return zeroed
-    paper_contributors: dict[str, set[str]] = defaultdict(set)
-    for chunk in _chunks(paper_ids):
-        rows = session.execute(
-            select(Item.paper_id, Submission.contributor_id)
-            .join(Submission, Submission.item_id == Item.id)
-            .where(
-                Item.paper_id.in_(chunk),
-                Item.is_hidden_test.is_(False),
-                Submission.voided_at.is_(None),
-            )
-            .distinct()
-        ).all()
-        for paper_id, contributor_id in rows:
-            paper_contributors[paper_id].add(contributor_id)
-    all_ids = {contributor_id for ids in paper_contributors.values() for contributor_id in ids}
-    contributors = _load_contributors(session, all_ids)
-    flags_by_paper: dict[str, list[ClusterFlag]] = defaultdict(list)
     for chunk in _chunks(paper_ids):
         for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id.in_(chunk))):
-            flags_by_paper[flag.paper_id].append(flag)
-    for paper_id in paper_ids:
-        people = [
-            Person(contributor_id, account_created_at(contributors[contributor_id]), as_utc(contributors[contributor_id].created_at))
-            for contributor_id in paper_contributors.get(paper_id, set())
-            if contributor_id in contributors
-        ]
-        fresh = new_account_cluster_ids(
-            people,
-            now=now,
-            min_accounts=settings.cluster_min_accounts,
-            new_account_age=timedelta(days=settings.new_account_days),
-        )
-        sticky: set[str] = set()
-        for flag in flags_by_paper.get(paper_id, []):
-            if flag.reason == "new_account_cluster":
-                sticky.update(flag.contributor_ids or [])
-        sticky.update(fresh)
-        zeroed[paper_id] = sticky
+            if flag.reason == "new_account_cluster" and flag.reviewed_abuse:
+                zeroed.setdefault(flag.paper_id, set()).update(flag.contributor_ids or [])
     return zeroed
 
 

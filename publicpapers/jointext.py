@@ -1013,8 +1013,11 @@ marker, with no estimate, sends p and stars. The legend may be anywhere
 in that quote, including the table footnote. Do not assume that * means
 0.05 unless the note says so. If you cannot quote a legend, omit legend.
 The outcome is not_applicable, not an error. stars is the marker in the
-cell, or ns when the cell has none. The label is inconsistent only when
-no p inside the rounding interval earns that marker.
+cell, or ns when the cell has none. ASCII * and the asterisk printed in
+the paper, including ∗, are the same marker. legend may be the usual
+object or the printed note text. A note extracted as
+p ∗ 0.1; < p ∗ ∗ 0.05 still maps ∗ to 0.1 and ∗∗ to 0.05. The label is
+inconsistent only when no p inside the rounding interval earns that marker.
 
   Worked example. The quote is this span of item.text:
 

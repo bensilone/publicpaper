@@ -189,6 +189,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _widen_item_kind(engine)
     _ensure_site_report(engine)
     _ensure_paper_notices(engine)
+    _ensure_paper_license_overrides(engine)
     _add_column(engine, "papers", "notices_checked_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "items", "impact_score", "DOUBLE PRECISION", "FLOAT")
     _add_column(engine, "items", "discrepancy_rel", "DOUBLE PRECISION", "FLOAT")
@@ -203,6 +204,8 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
     _ensure_pending_merges(engine)
     _ensure_api_token_expiry(engine)
     _ensure_calibration_quality_tables(engine)
+    _add_column(engine, "contributor_quality", "agreement_version", "INTEGER", "INTEGER")
+    _add_column(engine, "contributor_quality", "agreement_version_at", "TIMESTAMPTZ", "DATETIME")
     _add_column(engine, "items", "calibration_bank_id", "VARCHAR(36)", "VARCHAR(36)")
     _add_column(
         engine,
@@ -356,8 +359,8 @@ _INDEXES = (
     ON papers (id)
     WHERE abstract_text IS NULL
     """,
-    # Finish-first ranking and the open-paper cap scan public papers that
-    # are not yet confirmed. The partial index stays small as papers finish.
+    # Left in place after the finish-first assignment revert. Dropping the
+    # index would need a migration. Assignment does not depend on it.
     """
     CREATE INDEX IF NOT EXISTS ix_papers_unconfirmed_open
     ON papers (id)
@@ -1178,6 +1181,36 @@ def _ensure_paper_notices(engine) -> None:
             summary TEXT NOT NULL DEFAULT '',
             detected_at {detected},
             CONSTRAINT uq_paper_notice UNIQUE (paper_id, kind, source, notice_doi)
+        )
+        """,
+    )
+
+
+def _ensure_paper_license_overrides(engine) -> None:
+    """Create paper_license_overrides when this revision is the first to need it.
+
+    create_all already builds the table on a new database. This statement is
+    the path for a database that booted before the table existed. A second
+    boot finds the table and does nothing. The primary key is paper_id, so
+    this path does not add a separate index.
+    """
+    if "paper_license_overrides" in set(inspect(engine).get_table_names()):
+        return
+    if engine.dialect.name == "postgresql":
+        reviewed = "TIMESTAMPTZ NOT NULL"
+        allowed = "BOOLEAN NOT NULL"
+    else:
+        reviewed = "DATETIME NOT NULL"
+        allowed = "BOOLEAN NOT NULL"
+    _run_ddl(
+        engine,
+        f"""
+        CREATE TABLE IF NOT EXISTS paper_license_overrides (
+            paper_id VARCHAR(36) NOT NULL PRIMARY KEY REFERENCES papers (id),
+            allowed {allowed},
+            note TEXT NOT NULL DEFAULT '',
+            reviewed_by VARCHAR(120) NOT NULL DEFAULT '',
+            reviewed_at {reviewed}
         )
         """,
     )

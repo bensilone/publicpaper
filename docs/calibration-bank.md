@@ -11,7 +11,7 @@ and does not ship live answer keys in the public repository.
 - If the private bank is empty, the service logs a warning and keeps any
   already planted hidden items so assignment still works.
 - Hidden-test rate stays 0.1. Hidden-test accuracy factor is unchanged.
-- Agreement-weighted contributor weighting is off.
+- Touch weights use one combined reliability factor. `PUBLICPAPERS_AGREEMENT_WEIGHTING` is unused.
 - The public leaderboard keeps the current score, including 1 point per
   recorded submission.
 - `/leaderboard?view=quality` and `/api/leaderboard?view=quality` show the
@@ -81,13 +81,16 @@ bindings, or Cloud Run job config.
 
 6. Flags, both default off:
 
-   - `PUBLICPAPERS_AGREEMENT_WEIGHTING=1` multiplies the current touch
-     weight by `0.25 + 0.75 * consensus agreement` after 5 scored consensus
-     items. Age tiers, hidden-test accuracy, the young-account item weight cap, clean-pass 3,
-     flag 4, `min_model_families` 2, and `AGREE_TO_QUEUE` 3 stay as they are.
+   - `PUBLICPAPERS_AGREEMENT_WEIGHTING` is unused. Touch weights always use
+     one reliability factor: 0.75 with no scored hidden tests, otherwise the
+     average of the hidden-test factor and the agreement factor. The
+     hidden-test factor stays 0.5 until 3 tests, then `0.25 + 0.75 * accuracy`.
+     The agreement factor is 1.0 until 20 items, 1.0 at 70% agreement or
+     higher, and below 70% is `0.25 + 0.75 * rate`. Age tiers, the young-account item weight cap, clean-pass 3, flag 4, `min_model_families` 2, and
+     `AGREE_TO_QUEUE` 3 stay as they are.
    - `PUBLICPAPERS_LEADERBOARD_QUALITY_RANK=1` makes the quality ranking the
      default board. When on, raw submissions earn 0 points. Score is agreed
-     confirmed checks × 10 × agreement factor, plus papers helped, Layer 2
+     confirmed items × 10 × agreement factor, plus papers helped, Layer 2
      consensus reviews, and public Discovery points.
 
 ## Migration

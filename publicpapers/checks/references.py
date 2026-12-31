@@ -17,6 +17,7 @@ from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import require_str
 from publicpapers.labels import (
     CONSISTENT,
+    NOT_APPLICABLE,
     REFERENCE_METADATA_MISMATCH,
     REFERENCE_UNRESOLVED,
     RETRACTED_CITATION,
@@ -77,6 +78,8 @@ class ResolvedWork:
     kind: str = ""
     # Printed DOI belongs to a different work than the citation text.
     identifier_mismatch: bool = False
+    # Why a lookup missed, kept on the evidence when the record is not found.
+    miss_reason: str = ""
 
 
 def norm_doi(value: str | None) -> str:
@@ -194,6 +197,19 @@ def _initial_at(parts: list[str], index: int) -> bool:
 
 def _token_key(token: str) -> str:
     return fold_text(token)
+
+
+def _surname_continues(token: str) -> bool:
+    """True when a token belongs on the left of a surname already being read.
+
+    Particles such as "van" and "der" stay on the surname. A hyphenated piece
+    that itself contains a particle, such as "Nijhuis‐van", does too.
+    """
+    key = _token_key(token)
+    if key in _PARTICLES:
+        return True
+    pieces = [part for part in key.split("-") if part]
+    return len(pieces) > 1 and any(part in _PARTICLES for part in pieces)
 
 
 def _first_letter(token: str) -> str:
@@ -345,7 +361,7 @@ def _split_author(raw: str) -> tuple[str, str]:
         initials = "".join(_first_letter(part) for part in parts[:index])
         return _norm_name(" ".join(parts[index:])), initials
     index = len(parts) - 1
-    while index > 0 and _token_key(parts[index - 1]) in _PARTICLES:
+    while index > 0 and _surname_continues(parts[index - 1]):
         index -= 1
     surname_parts = parts[index:]
     given = parts[:index]
@@ -400,7 +416,7 @@ def author_keys(raw: str) -> list[str]:
             rest = parts[index:]
             if len(rest) >= 2:
                 family_at = len(rest) - 1
-                while family_at > 0 and _token_key(rest[family_at - 1]) in _PARTICLES:
+                while family_at > 0 and _surname_continues(rest[family_at - 1]):
                     family_at -= 1
                 extra = _author_key(
                     _norm_name(" ".join(rest[family_at:])),
@@ -426,14 +442,17 @@ def _trailing_surnames(parts: list[str]) -> list[tuple[str, list[str]]]:
 
     "Mega Carensia Gunawan" yields Gunawan and Carensia Gunawan. The tail stops
     at three words, so a long given name is not treated as part of the surname.
+    A particle or hyphenated particle surname may run longer, as in
+    "Nijhuis‐van der Sanden".
     """
     count = len(parts)
     index = count - 1
-    while index > 0 and _token_key(parts[index - 1]) in _PARTICLES:
+    while index > 0 and _surname_continues(parts[index - 1]):
         index -= 1
     found: list[tuple[str, list[str]]] = []
     start = index
-    while start >= 0 and (count - start) <= 3:
+    limit = max(3, count - index)
+    while start >= 0 and (count - start) <= limit:
         found.append((_norm_name(" ".join(parts[start:])), parts[:start]))
         start -= 1
     return found
@@ -580,6 +599,49 @@ def _year(value: object) -> int | None:
     return coerce_year(value)
 
 
+_PRINTED_DOI = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.I)
+_PRINTED_PMID = re.compile(r"\b(?:pmid|pubmed)\s*:?\s*\d{4,9}\b", re.I)
+_PRINTED_PMCID = re.compile(r"\bPMC\d+\b", re.I)
+_PRINTED_ARXIV = re.compile(
+    r"\barxiv\s*:?\s*\d{4}\.\d{4,5}(?:v\d+)?\b|\barxiv\.org/(?:abs|pdf)/",
+    re.I,
+)
+_PRINTED_ISBN = re.compile(r"\bisbn(?:-1[03])?\s*:?\s*[\dXx][\dXx\-\s]{8,20}\b", re.I)
+_IDENTIFIER_FIELDS = ("doi", "pmid", "pmcid", "arxiv", "isbn")
+
+
+def printed_identifier(
+    extraction: dict | None = None,
+    *,
+    quote: str | None = None,
+    citation: str | None = None,
+) -> bool:
+    """True when the citation prints a DOI, PMID, PMCID, arXiv id, or ISBN."""
+    data = extraction if isinstance(extraction, dict) else {}
+    for key in _IDENTIFIER_FIELDS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, int) and not isinstance(value, bool):
+            return True
+    haystack = "\n".join(
+        part
+        for part in (
+            quote,
+            citation,
+            data.get("doi") if isinstance(data.get("doi"), str) else "",
+            data.get("title") if isinstance(data.get("title"), str) else "",
+        )
+        if isinstance(part, str) and part.strip()
+    )
+    if not haystack:
+        return False
+    return any(
+        pattern.search(haystack)
+        for pattern in (_PRINTED_DOI, _PRINTED_PMID, _PRINTED_PMCID, _PRINTED_ARXIV, _PRINTED_ISBN)
+    )
+
+
 def _authors(value: object) -> list[str]:
     if value is None:
         return []
@@ -636,6 +698,14 @@ def reference_result(
         if work.identifier_mismatch:
             evidence["doi_matches"] = False
             return REFERENCE_METADATA_MISMATCH, evidence
+        if work.miss_reason:
+            evidence["miss_reason"] = work.miss_reason
+        # A lookup miss is unresolved only when the citation printed an
+        # identifier. OpenAlex not_found does not mean the book or paper is wrong.
+        if not printed_identifier(extraction, quote=quote, citation=citation):
+            evidence["miss_reason"] = work.miss_reason or "lookup_miss"
+            return NOT_APPLICABLE, evidence
+        evidence["miss_reason"] = work.miss_reason or "identifier_unresolved"
         return REFERENCE_UNRESOLVED, evidence
 
     title_ok, similarity = best_title_match(title, work)
@@ -734,7 +804,9 @@ def work_from_crossref(message: dict, retraction_dois: set[str] | None = None) -
         if author.get("family"):
             given = _space_after_period(str(author.get("given") or ""))
             family = _space_after_period(str(author["family"]))
-            authors.append(f"{given} {family}".strip())
+            # Keep family and given apart so a compound surname is not parsed
+            # as a trailing particle, as in "Nijhuis‐van der Sanden".
+            authors.append(f"{family}, {given}".strip(" ,") if given else family)
         elif author.get("name"):
             authors.append(_space_after_period(str(author["name"])))
     years = _crossref_years(message)

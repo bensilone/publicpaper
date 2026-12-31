@@ -5,8 +5,8 @@ flag weight (default 4, inside the 4–7 band). Both are sums of touch weights
 from distinct accounts, and the leading extraction-and-label group has to
 outweigh every other group. Confirmation also needs at least two distinct
 model families in that winning group. Unspecified models do not count as a
-family. Weights use GitHub account age on a five-tier schedule and
-accuracy on hidden test items. Accounts under 30 days old keep their
+family. Weights use GitHub account age on a three-step schedule and one
+reliability factor from hidden-test accuracy and consensus agreement. Accounts under 30 days old keep their
 weight, but their combined weight on one item is capped. A cluster of
 those accounts on one paper raises an admin alert. Work is zeroed only
 after an admin marks the cluster as reviewed abuse.
@@ -51,6 +51,81 @@ class Person:
     joined_at: datetime
 
 
+def account_age_factor(
+    github_created_at: datetime,
+    now: datetime,
+    *,
+    test_correct: int = 0,
+    test_total: int = 0,
+) -> float:
+    """Account-age contributor weight.
+
+    Under 30 days is 0.5, or 0.7 once 3 or more hidden test items are
+    scored at 80% accuracy or better. 30–89 days is 0.8. 90 days or
+    older is 1.0.
+    """
+    created = github_created_at
+    if created.tzinfo is None and now.tzinfo is not None:
+        created = created.replace(tzinfo=now.tzinfo)
+    age_days = max(0.0, (now - created).total_seconds() / 86400.0)
+    if age_days < 30:
+        if test_total >= 3 and test_correct * 5 >= test_total * 4:
+            return 0.7
+        return 0.5
+    if age_days < 90:
+        return 0.8
+    return 1.0
+
+
+AGREEMENT_FACTOR_MIN_ITEMS = 20
+AGREEMENT_FULL_RATE = 0.70
+NO_HIDDEN_TEST_RELIABILITY = 0.75
+
+
+def hidden_test_factor(test_correct: int, test_total: int) -> float:
+    """Prior of 0.5 until three hidden items have been scored, then 0.25 + 0.75 * accuracy."""
+    if test_total < 0 or test_correct < 0 or test_correct > test_total:
+        raise ValueError("test counts are inconsistent")
+    if test_total < 3:
+        return 0.5
+    return 0.25 + 0.75 * (test_correct / test_total)
+
+
+def agreement_factor(rate: float | None, items: int) -> float:
+    """1.0 until 20 items, 1.0 at 70% agreement or higher, else 0.25 + 0.75 * rate."""
+    if rate is None or items < AGREEMENT_FACTOR_MIN_ITEMS:
+        return 1.0
+    clipped = min(1.0, max(0.0, float(rate)))
+    if clipped + 1e-12 >= AGREEMENT_FULL_RATE:
+        return 1.0
+    return 0.25 + 0.75 * clipped
+
+
+def reliability_factor(
+    *,
+    test_correct: int,
+    test_total: int,
+    agreement_rate: float | None = None,
+    agreement_items: int = 0,
+    agreement_unavailable: bool = False,
+) -> float:
+    """One contributor reliability factor from hidden tests and agreement.
+
+    An account with no scored hidden tests is 0.75. Otherwise the factor is
+    the average of the hidden-test factor and the agreement factor.
+    """
+    if test_total < 0 or test_correct < 0 or test_correct > test_total:
+        raise ValueError("test counts are inconsistent")
+    if test_total == 0:
+        return NO_HIDDEN_TEST_RELIABILITY
+    if agreement_unavailable:
+        return hidden_test_factor(test_correct, test_total)
+    return (
+        hidden_test_factor(test_correct, test_total)
+        + agreement_factor(agreement_rate, agreement_items)
+    ) / 2.0
+
+
 def touch_weight(
     *,
     github_created_at: datetime,
@@ -58,35 +133,35 @@ def touch_weight(
     test_correct: int,
     test_total: int,
     clustered: bool,
+    agreement_rate: float | None = None,
+    agreement_items: int = 0,
+    agreement_unavailable: bool = False,
 ) -> float:
     """Weight in units of one fully calibrated, established account.
 
-    Age uses five tiers: under 30 days is 0.2, 30–89 days is 0.4,
-    90–179 days is 0.6, 180–364 days is 0.8, and 1 year or older is 1.0.
-    Accuracy is a prior of 0.5 until three hidden items have been
-    scored, then 0.25 + 0.75 * (correct / total). Reviewed-abuse accounts
-    contribute nothing.
+    Age uses three steps: under 30 days is 0.5, or 0.7 once 3 or more
+    hidden test items are scored at 80% accuracy or better; 30–89 days
+    is 0.8; and 90 days or older is 1.0. Reliability is 0.75 until a hidden test has been scored, then the
+    average of the hidden-test factor and the agreement factor. Only accounts in a cluster marked as reviewed abuse contribute nothing.
     """
     if clustered:
         return 0.0
     if test_total < 0 or test_correct < 0 or test_correct > test_total:
         raise ValueError("test counts are inconsistent")
-    age_days = max(0.0, (now - github_created_at).total_seconds() / 86400.0)
-    if age_days < 30:
-        age_factor = 0.2
-    elif age_days < 90:
-        age_factor = 0.4
-    elif age_days < 180:
-        age_factor = 0.6
-    elif age_days < 365:
-        age_factor = 0.8
-    else:
-        age_factor = 1.0
-    if test_total < 3:
-        accuracy_factor = 0.5
-    else:
-        accuracy_factor = 0.25 + 0.75 * (test_correct / test_total)
-    return min(1.0, age_factor * accuracy_factor)
+    age_factor = account_age_factor(
+        github_created_at,
+        now,
+        test_correct=test_correct,
+        test_total=test_total,
+    )
+    reliability = reliability_factor(
+        test_correct=test_correct,
+        test_total=test_total,
+        agreement_rate=agreement_rate,
+        agreement_items=agreement_items,
+        agreement_unavailable=agreement_unavailable,
+    )
+    return min(1.0, age_factor * reliability)
 
 
 def new_account_cluster_ids(

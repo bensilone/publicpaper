@@ -6,7 +6,7 @@ from publicpapers.app import create_app
 from publicpapers.config import Settings
 from publicpapers.checks.references import ResolvedWork, reference_result
 from publicpapers.fingerprint import fingerprint
-from publicpapers.labels import CONSISTENT, REFERENCE_UNRESOLVED
+from publicpapers.labels import CONSISTENT, NOT_APPLICABLE
 from publicpapers.models import Item, Paper, Submission
 from publicpapers.resolver import FixedResolver
 from publicpapers.service import new_id, utcnow
@@ -63,7 +63,7 @@ def test_year_string_and_missing_doi_do_not_crash(client):
     session = client.app.state.Session()
     try:
         stored = session.get(Submission, missing_doi.json()["submission_id"])
-        assert stored.server_label == REFERENCE_UNRESOLVED
+        assert stored.server_label == NOT_APPLICABLE
         assert stored.extraction["year"] == 2006
     finally:
         session.close()
@@ -129,7 +129,7 @@ def test_doi_less_search_uses_crossref_then_openalex(client):
     session = client.app.state.Session()
     try:
         stored = session.get(Submission, response.json()["submission_id"])
-        assert stored.server_label == REFERENCE_UNRESOLVED
+        assert stored.server_label == NOT_APPLICABLE
     finally:
         session.close()
 
@@ -139,7 +139,7 @@ def test_title_only_unresolved_is_neutral():
         {"check": "reference", "title": "Sleep and serotonin in healthy adults", "year": 2006},
         ResolvedWork(found=False),
     )
-    assert label == REFERENCE_UNRESOLVED
+    assert label == NOT_APPLICABLE
     assert evidence["resolved"] is False
 
 

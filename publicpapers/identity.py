@@ -76,7 +76,12 @@ def account_created_at(contributor: Contributor) -> datetime:
 def account_age_weight_for(contributor: Contributor, now: datetime | None = None) -> float:
     from publicpapers.reviews import account_age_weight
 
-    return account_age_weight(account_created_at(contributor), now or _utcnow())
+    return account_age_weight(
+        account_created_at(contributor),
+        now or _utcnow(),
+        test_correct=int(contributor.test_correct or 0),
+        test_total=int(contributor.test_total or 0),
+    )
 
 
 def find_contributor_by_login(session: Session, name: str) -> Contributor | None:

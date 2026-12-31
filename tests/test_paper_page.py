@@ -97,6 +97,7 @@ def test_paper_page_wraps_sha256_and_collapses_findings(client):
         paper.authors = ["Ada Lovelace"]
         paper.field = "biology"
         paper.abstract_text = "Stored abstract for a paper whose full text is not on this page."
+        paper.license = "CC-BY-4.0"
         flagged = _item(
             session,
             paper,
@@ -126,6 +127,9 @@ def test_paper_page_wraps_sha256_and_collapses_findings(client):
                 journal="Journal of Readable Studies",
                 year=2018,
                 field="biology",
+                license="CC BY 4.0",
+                license_code="cc-by",
+                redistributable=True,
                 source="europepmc",
                 source_url="https://example.test/paper",
                 paper_id=paper.id,
@@ -192,6 +196,7 @@ def test_paper_page_renders_stored_full_text(client):
     try:
         paper = _paper(session, doi="10.9/readable-paper", title="Readable integer study", confirmed=False)
         paper.pmcid = "PMC5550001"
+        paper.license = "CC-BY-4.0"
         paper.abstract_text = "This abstract describes a small integer study of treated scores."
         item = _item(
             session,

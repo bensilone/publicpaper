@@ -1357,7 +1357,9 @@ def create_app(settings: Settings) -> FastAPI:
                     {"result": {"status": "invalid", "error": exc.code, "doi": doi}},
                     status_code=exc.status,
                 )
-            return templates.TemplateResponse(request, "paper.html", {"result": result})
+            response = templates.TemplateResponse(request, "paper.html", {"result": result})
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         if pmcid.strip():
             try:
                 result = paper_page(session, request.app.state.storage, pmcid=pmcid, settings=settings)
@@ -1374,7 +1376,9 @@ def create_app(settings: Settings) -> FastAPI:
                     url=f"/lookup?doi={quote(str(result['doi']), safe='/')}",
                     status_code=302,
                 )
-            return templates.TemplateResponse(request, "paper.html", {"result": result})
+            response = templates.TemplateResponse(request, "paper.html", {"result": result})
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
         return templates.TemplateResponse(request, "lookup.html", {"result": None})
 
     def _viewer_is_admin(request: Request, session: Session) -> bool:

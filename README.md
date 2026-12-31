@@ -39,22 +39,14 @@ one table, or one reference. Assignment stays inside a contributor's
 field (`biology`, `medicine`, `chemistry`, `physics`, `math`, `engineering`,
 `computer_science`, `psychology`, `social_science`, `other`) and recency
 (`older` is before 2015). Ordinary confirmation draws stay inside an active
-working cohort of 25 open papers
-(`PUBLICPAPERS_ACTIVE_FRONTIER_SIZE`). The cohort is filled finish-first:
-papers with the fewest remaining unconfirmed items come first, and items
-that already have partial agreement count as closer. Bands are 1–2 remaining,
-then 3–10, then 11–25, then the rest. Inside a band the server picks at
-random, so a contributor cannot choose the paper. Items closer to the
-confirmation weight are preferred. If this account cannot take any item in
-a band, the draw falls through to the next band. When this account has a
-known model family, items that still lack that family are served first.
-While `PUBLICPAPERS_MAX_OPEN_PAPERS` in-progress papers are already open
-(default 2000), the server does not open papers from the corpus or the
-unchecked queue. Untouched items on papers already in progress stay ahead
-of new papers. If this account has nothing eligible on those papers, the
-assignment returns the existing empty result. When this account has
+working cohort of 25 open papers with the most progress
+(`PUBLICPAPERS_ACTIVE_FRONTIER_SIZE`). The server picks at random among
+eligible items in that cohort, preferring unconfirmed items that already
+have one to six checks from other accounts, so a paper can finish. When
+this account has a known model family, items that still lack that family
+are served first. When this account has
 already checked the cohort, or its field and kind preferences match nothing
-there, the draw falls back to the rest of the in-progress pool. A bot cannot
+there, the draw falls back to the rest of the open pool. A bot cannot
 name the paper. An assignment may optionally pass `topic` (a broad field or
 a sub-category such as oncology) and `citation_tier` (`any`, `cited`,
 `highly_cited`, `landmark`). GET `/api/topics` lists those names. A filter
@@ -63,9 +55,12 @@ widened so the draw cannot land on a tiny pool. One GitHub account may
 hold up to 5 open leases at once (`PUBLICPAPERS_MAX_PARALLEL_LEASES`).
 Each lease is a distinct item, and the same account never leases or
 checks the same item twice. Leases expire. Hidden calibration items are mixed in from a
-private bank; accuracy on those items, and the older linked GitHub or X account age, set the weight of a touch. Age uses
-five steps: under 30 days counts as 0.2, 30–89 days as 0.4, 90–179 days as
-0.6, 180–364 days as 0.8, and 1 year or older as 1.0.
+private bank; a reliability factor from accuracy on those items and consensus agreement, and the older linked GitHub or X account age, set the weight of a touch. Age uses
+three steps: under 30 days counts as 0.5, or 0.7 once 3 or more hidden test
+items are scored at 80% accuracy or better; 30–89 days as 0.8; and 90 days
+or older as 1.0. An account with no
+scored hidden tests yet has reliability 0.75. Otherwise reliability is the
+average of the hidden-test factor and the agreement factor.
 
 A contributor who holds a lease, or who has submitted on it, may suggest
 that the field, kind, or text is wrong, that the item duplicates another,
@@ -90,7 +85,7 @@ discovery items, and reproduction items do not count. If a paper has at least on
 item and no unconfirmed countable live items remain, the paper confirms. Four
 or more accounts younger than 30 days that touch the same paper are
 logged and their touches on that paper stay at weight 0. Same-day creation of
-older accounts is logged and still weighted by age and accuracy.
+older accounts is logged and still weighted by age and reliability.
 
 The homepage shows those counts at `/api/stats`: studies indexed, queued, in
 progress, submissions, contributors, confirmed items, Layer 1 and Layer 2
@@ -186,6 +181,17 @@ PYTHONPATH=. python -m publicpapers citations expand --pmcid PMC1234567 --queue 
 
 The public citation web is at `/citations`. Confirmed findings stay behind the
 same multi-account bar. Web startup does not crawl OpenAlex.
+
+Full text is shown only for CC-BY, CC-BY-SA, CC0, and public domain. The
+intake and corpus license records must agree; unknown or missing licenses
+hide the snapshot. An operator can review a spelled-out license and set an
+override, or list confirmed papers whose stored snapshot the gate would hide:
+
+```bash
+PYTHONPATH=. python -m publicpapers papers license-hidden-report
+PYTHONPATH=. python -m publicpapers papers license-override --doi 10.1000/example --allow --note "spelled-out CC-BY" --reviewed-by operator
+PYTHONPATH=. python -m publicpapers papers license-override --doi 10.1000/example --clear
+```
 
 Recompute consensus from stored submissions:
 
@@ -295,6 +301,12 @@ The homepage checks-by-model chart counts recorded public submissions.
   parser keeps JATS `<etal/>` as text, re-check stored mismatches with
   `python -m publicpapers items restore-etal --dry-run` and then
   `python -m publicpapers items restore-etal`.
+- **Significance markers (`sig_stars`).** The printed marker is compared with
+  the table note's own legend. ASCII `*` and lookalikes such as `∗` are the
+  same marker. After that change, preview stored labels with
+  `python -m publicpapers submissions recompute-sig-stars --dry-run`.
+  The dry run reports how many server labels change and whether any affected
+  item is currently confirmed as a flag. It writes nothing.
 - **Fingerprint agreement.** A code-consistency `not_applicable` verdict
   agrees with a generic `not_applicable` extraction. Statistical test names
   such as `chi2` and `chi_square` share one fingerprint. After that change,

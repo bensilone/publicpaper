@@ -17,16 +17,16 @@ from collections import Counter
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from publicpapers.article import readable_review_article
 from publicpapers.config import Settings
 from publicpapers.context import snapshot_bytes
-from publicpapers.corpus.license import classify_license
+from publicpapers.corpus.license import paper_may_show_full_text
 from publicpapers.model_family import MODEL_FAMILY_LABELS, normalize_model_family
-from publicpapers.models import Contributor, CorpusPaper, Paper, PaperReview, Submission
+from publicpapers.models import Contributor, Paper, PaperReview, Submission
 from publicpapers.storage import Storage
 from publicpapers.textrepair import repair_utf8_mojibake_runs
 
@@ -51,8 +51,6 @@ LIMITATION_CATEGORIES = (
     "overclaiming",
     "other",
 )
-REDISTRIBUTABLE_CODES = {"cc-by", "cc-by-sa", "cc0"}
-
 MIN_QUOTE_CHARS = 20
 MAX_QUOTE_CHARS = 500
 MAX_CLAIM_CHARS = 500
@@ -168,21 +166,22 @@ class ReviewIn(BaseModel):
         return (value or "").strip()
 
 
-def account_age_weight(github_created_at: datetime, now: datetime) -> float:
-    """Same five-tier age schedule Layer 1 uses. Layer 2 only reads it."""
-    created = github_created_at
-    if created.tzinfo is None and now.tzinfo is not None:
-        created = created.replace(tzinfo=now.tzinfo)
-    age_days = max(0.0, (now - created).total_seconds() / 86400.0)
-    if age_days < 30:
-        return 0.2
-    if age_days < 90:
-        return 0.4
-    if age_days < 180:
-        return 0.6
-    if age_days < 365:
-        return 0.8
-    return 1.0
+def account_age_weight(
+    github_created_at: datetime,
+    now: datetime,
+    *,
+    test_correct: int = 0,
+    test_total: int = 0,
+) -> float:
+    """Same age schedule Layer 1 uses. Layer 2 only reads it."""
+    from publicpapers.scoring import account_age_factor
+
+    return account_age_factor(
+        github_created_at,
+        now,
+        test_correct=test_correct,
+        test_total=test_total,
+    )
 
 
 def layer1_submission_count(session: Session, contributor_id: str) -> int:
@@ -208,7 +207,12 @@ def trust_gate_reason(
     """None when the account may take Layer 2 work. Otherwise a short reason."""
     from publicpapers.identity import account_created_at
 
-    age_weight = account_age_weight(account_created_at(contributor), now)
+    age_weight = account_age_weight(
+        account_created_at(contributor),
+        now,
+        test_correct=int(contributor.test_correct or 0),
+        test_total=int(contributor.test_total or 0),
+    )
     if age_weight + 1e-12 < float(settings.review_min_age_weight):
         return "account_age"
     if layer1_submission_count(session, contributor.id) < int(settings.review_min_submissions):
@@ -355,28 +359,8 @@ def paper_has_full_text(storage: Storage | None, paper: Paper) -> bool:
 
 
 def paper_license_redistributable(session: Session, paper: Paper) -> bool:
-    decision = classify_license(paper.license, source_open=True)
-    if decision.code in REDISTRIBUTABLE_CODES and decision.redistributable:
-        return True
-    clauses = [CorpusPaper.paper_id == paper.id]
-    if paper.doi:
-        clauses.append(CorpusPaper.doi == paper.doi)
-    if paper.pmcid:
-        clauses.append(CorpusPaper.pmcid == paper.pmcid)
-    row = session.execute(
-        select(CorpusPaper.redistributable, CorpusPaper.license_code, CorpusPaper.license)
-        .where(or_(*clauses))
-        .limit(1)
-    ).first()
-    if row is None:
-        return False
-    redistributable, license_code, license_raw = row
-    if redistributable:
-        return True
-    if (license_code or "") in REDISTRIBUTABLE_CODES:
-        return True
-    fallback = classify_license(license_raw, source_open=True)
-    return fallback.code in REDISTRIBUTABLE_CODES and fallback.redistributable
+    """Same strict full-text gate the public paper page uses."""
+    return paper_may_show_full_text(session, paper)
 
 
 def paper_is_review_eligible(
@@ -477,8 +461,11 @@ def review_assignment_payload(
     paper: Paper,
     settings: Settings,
 ) -> dict:
-    full_text, truncated = capped_review_full_text(storage, paper, settings)
     abstract = review_abstract(storage, paper)
+    if paper_may_show_full_text(session, paper):
+        full_text, truncated = capped_review_full_text(storage, paper, settings)
+    else:
+        full_text, truncated = "", False
     return {
         "kind": "paper_review",
         "paper_id": paper.id,

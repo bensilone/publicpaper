@@ -11,7 +11,7 @@ from publicpapers.checks.references import reference_result
 from publicpapers.labels import (
     CONSISTENT,
     REFERENCE_METADATA_MISMATCH,
-    REFERENCE_UNRESOLVED,
+    NOT_APPLICABLE,
     RETRACTED_CITATION,
 )
 from publicpapers.reference_check import (
@@ -196,9 +196,10 @@ def test_not_found_is_not_inconsistent():
         citation=LONG_REF,
     )
     assert work.found is False
-    assert label == REFERENCE_UNRESOLVED
+    assert label == NOT_APPLICABLE
     assert label != REFERENCE_METADATA_MISMATCH
     assert evidence["resolved"] is False
+    assert evidence["miss_reason"]
 
 
 def test_doi_mismatch_maps_to_metadata_mismatch():

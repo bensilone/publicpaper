@@ -123,7 +123,15 @@
   {% endif %}
   <section id="full-paper" class="article-body" aria-labelledby="full-paper-heading">
     <h2 id="full-paper-heading">Full paper</h2>
-    {% if result.article and (result.article.sections or result.article.abstract) %}
+    {% if result.full_text_withheld %}
+    {% if result.abstract %}
+    <section class="article-section">
+      <h3>Abstract</h3>
+      <p>{{ result.abstract }}</p>
+    </section>
+    {% endif %}
+    <p class="muted">{{ result.full_text_license_note }}</p>
+    {% elif result.article and (result.article.sections or result.article.abstract) %}
     {% if result.article.abstract %}
     <section class="article-section">
       <h3>Abstract</h3>

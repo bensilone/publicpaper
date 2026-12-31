@@ -36,7 +36,7 @@ def _crossref_caps() -> ResolvedWork:
 def test_all_caps_crossref_families_match_printed_initials():
     printed = ["Li F", "Cui Y", "Zhao D", "Bao H", "Hao C"]
     work = _crossref_caps()
-    assert work.authors == ["Fenghua LI", "Yuanqing CUI", "Dongmei ZHAO", "Hongchu BAO", "Cuifang HAO"]
+    assert work.authors == ["LI, Fenghua", "CUI, Yuanqing", "ZHAO, Dongmei", "BAO, Hongchu", "HAO, Cuifang"]
     ok, _score, matched, count = authors_match(printed, work.authors, et_al=False)
     assert (ok, matched, count) == (True, 5, 5)
     label, evidence = reference_result(

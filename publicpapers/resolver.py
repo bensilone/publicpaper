@@ -14,6 +14,7 @@ from publicpapers.checks.references import (
     ResolvedWork,
     authors_match,
     best_title_match,
+    family_name,
     norm_doi,
     norm_title,
     work_from_crossref,
@@ -98,13 +99,15 @@ class CrossrefResolver(WorkResolver):
         self.client = client or httpx.Client(timeout=20.0)
         self._cache: dict[str, ResolvedWork] = {}
         self.check_cache = check_cache
+        self._lookup_notes: list[str] = []
 
     def resolve(self, extraction: dict, citation: str | None = None) -> ResolvedWork:
+        self._lookup_notes = []
         if citation and citation.strip():
             checked = self._from_reference_check(extraction, citation)
             if checked is not None:
-                return checked
-        return self._resolve_legacy(extraction, citation)
+                return self._with_europepmc_year(checked, extraction)
+        return self._with_europepmc_year(self._resolve_legacy(extraction, citation), extraction)
 
     def check_references(self, references: list[str]) -> list[dict | None]:
         """Prefetch checker results for one paper, in lists of at most 100."""
@@ -198,7 +201,7 @@ class CrossrefResolver(WorkResolver):
         title = extraction.get("title") if isinstance(extraction.get("title"), str) else ""
         if title.strip() or (citation and citation.strip()):
             return self._search_without_doi(extraction, title.strip(), citation)
-        return ResolvedWork(found=False)
+        return ResolvedWork(found=False, miss_reason="lookup_miss")
 
     def _headers(self) -> dict[str, str]:
         return {"User-Agent": user_agent(self.contact), "Accept": "application/json"}
@@ -271,7 +274,10 @@ class CrossrefResolver(WorkResolver):
         except UpstreamError as exc:
             crossref_error = exc
         if response is not None and response.status_code == 404:
-            return self._openalex(doi) or ResolvedWork(found=False, doi=doi)
+            found = self._openalex(doi)
+            if found is not None:
+                return found
+            return ResolvedWork(found=False, doi=doi, miss_reason="identifier_not_found")
         if response is not None and response.status_code == 200:
             message = self._json_object(response, "crossref_failed").get("message") or {}
             if not isinstance(message, dict):
@@ -326,7 +332,7 @@ class CrossrefResolver(WorkResolver):
 
         short = search_query_text(title, citation)
         if not short:
-            return ResolvedWork(found=False)
+            return ResolvedWork(found=False, miss_reason="lookup_miss")
         year = extraction.get("year")
         if isinstance(year, str) and year.strip().isdigit():
             year = int(year.strip())
@@ -346,31 +352,65 @@ class CrossrefResolver(WorkResolver):
             except UpstreamError:
                 failures += 1
                 continue
-            for candidate in found:
-                rank = _candidate_rank(title, printed, year_i, candidate)
-                if rank is not None:
-                    ranked.append((rank, candidate))
+            self._rank_candidates(ranked, found, title, printed, year_i)
             # A title hit whose authors agree is enough. Keep looking when the
             # only hit is a review or shares no author with the citation.
             if any(rank[0] > 0 for rank, _work in ranked):
                 break
+        if not any(rank[0] > 0 for rank, _work in ranked):
+            surname = _author_surname(printed)
+            try:
+                retry = self._openalex_candidates(title or short, year_i, surname=surname)
+            except UpstreamError:
+                retry = []
+            self._rank_candidates(ranked, retry, title, printed, year_i)
+        if not any(rank[0] > 0 for rank, _work in ranked) and _looks_like_book(title, citation):
+            try:
+                books = self._openlibrary_candidates(title or short, printed, year_i)
+            except UpstreamError:
+                books = []
+            self._rank_candidates(ranked, books, title, printed, year_i)
         if not ranked:
             if failures == len(fetchers):
                 raise UpstreamError("title_search_failed")
-            return ResolvedWork(found=False)
+            return ResolvedWork(found=False, miss_reason=self._miss_reason())
         ranked.sort(key=lambda item: item[0], reverse=True)
         best_rank, best = ranked[0]
         if printed and best_rank[0] == 0:
             # No DOI, and the title hit shares no author. That is not enough
             # to say the citation's authors or year are wrong.
-            return ResolvedWork(found=False)
+            return ResolvedWork(found=False, miss_reason=self._miss_reason() or "no_author_overlap")
         return best
+
+    def _rank_candidates(
+        self,
+        ranked: list[tuple[tuple, ResolvedWork]],
+        found: list[ResolvedWork],
+        title: str,
+        printed: list[str],
+        year: int | None,
+    ) -> None:
+        for candidate in found:
+            rank = _candidate_rank(title, printed, year, candidate)
+            if rank is not None:
+                ranked.append((rank, candidate))
+
+    def _note(self, source: str, reason: str) -> None:
+        note = f"{source}:{reason}"
+        if note not in self._lookup_notes:
+            self._lookup_notes.append(note)
+
+    def _miss_reason(self) -> str:
+        if not self._lookup_notes:
+            return "lookup_miss"
+        return "; ".join(self._lookup_notes)
 
     def _request_json(self, url: str, params: dict, code: str) -> dict | None:
         """JSON object, or None when this source has nothing to compare.
 
-        404 and other 4xx responses are empty results. 429, 5xx, and network
-        errors are outages.
+        404 is a true empty result. 400, 410, 414, and 422 are rejected
+        requests and are recorded separately. 429, 5xx, and network errors
+        are outages.
         """
         response = self._get_with_retry(
             url,
@@ -379,7 +419,11 @@ class CrossrefResolver(WorkResolver):
             follow_redirects=True,
             timeout=20.0,
         )
-        if response.status_code in {400, 404, 410, 414, 422}:
+        if response.status_code in {400, 410, 414, 422}:
+            self._note(code, f"request_rejected_{response.status_code}")
+            return None
+        if response.status_code == 404:
+            self._note(code, "not_found")
             return None
         if response.status_code == 429 or response.status_code >= 500:
             raise UpstreamError(code)
@@ -401,12 +445,22 @@ class CrossrefResolver(WorkResolver):
         for item in items:
             if isinstance(item, dict):
                 found.append(work_from_crossref(item, self.retraction_dois))
+        if not found:
+            self._note("crossref_failed", "empty_result")
         return found
 
-    def _openalex_candidates(self, title: str, year: int | None) -> list[ResolvedWork]:
+    def _openalex_candidates(
+        self, title: str, year: int | None, surname: str | None = None
+    ) -> list[ResolvedWork]:
         params = {"search": title, "per-page": "5"}
+        filters: list[str] = []
         if year is not None:
-            params["filter"] = f"publication_year:{year}"
+            filters.append(f"publication_year:{year}")
+        if surname:
+            quoted = f'"{surname}"' if " " in surname else surname
+            filters.append(f"raw_author_name.search:{quoted}")
+        if filters:
+            params["filter"] = ",".join(filters)
         payload = self._request_json("https://api.openalex.org/works", params, "openalex_failed")
         if not payload:
             return []
@@ -414,6 +468,8 @@ class CrossrefResolver(WorkResolver):
         for item in payload.get("results") or []:
             if isinstance(item, dict):
                 found.append(work_from_openalex(item, self.retraction_dois))
+        if not found:
+            self._note("openalex_failed", "empty_result")
         return found
 
     def _europepmc_candidates(self, title: str) -> list[ResolvedWork]:
@@ -430,7 +486,78 @@ class CrossrefResolver(WorkResolver):
         for item in results:
             if isinstance(item, dict):
                 found.append(_work_from_europepmc(item))
+        if not found:
+            self._note("europepmc_search_failed", "empty_result")
         return found
+
+    def _openlibrary_candidates(
+        self, title: str, authors: list[str], year: int | None
+    ) -> list[ResolvedWork]:
+        params = {"title": title, "limit": "5"}
+        surname = _author_surname(authors)
+        if surname:
+            params["author"] = surname
+        payload = self._request_json("https://openlibrary.org/search.json", params, "openlibrary_failed")
+        if not payload:
+            return []
+        found: list[ResolvedWork] = []
+        for item in payload.get("docs") or []:
+            if isinstance(item, dict):
+                found.append(_work_from_openlibrary(item, year))
+        if not found:
+            self._note("openlibrary_failed", "empty_result")
+        return found
+
+    def _europepmc_by_doi(self, doi: str) -> ResolvedWork | None:
+        quoted = doi.replace('"', " ")
+        try:
+            payload = self._request_json(
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                {"query": f'DOI:"{quoted}"', "format": "json", "pageSize": "1", "resultType": "lite"},
+                "europepmc_search_failed",
+            )
+        except UpstreamError:
+            return None
+        if not payload:
+            return None
+        results = ((payload.get("resultList") or {}).get("result") or []) if isinstance(payload.get("resultList"), dict) else []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            work = _work_from_europepmc(item)
+            if work.doi and norm_doi(work.doi) == norm_doi(doi):
+                return work
+        return None
+
+    def _with_europepmc_year(self, work: ResolvedWork, extraction: dict) -> ResolvedWork:
+        """Accept the Europe PMC year when Crossref's years omit the printed year.
+
+        The DOI and title must already match. The year is never read from the
+        DOI string.
+        """
+        if not work.found or not work.doi:
+            return work
+        title = extraction.get("title") if isinstance(extraction.get("title"), str) else ""
+        if title.strip() and work.title and not best_title_match(title, work)[0]:
+            return work
+        year = extraction.get("year")
+        if isinstance(year, str) and year.strip().isdigit():
+            year = int(year.strip())
+        if not isinstance(year, int):
+            return work
+        known = [int(item) for item in work.years if item is not None]
+        if work.year is not None and int(work.year) not in known:
+            known.append(int(work.year))
+        if year in known:
+            return work
+        extra = self._europepmc_by_doi(work.doi)
+        if extra is None or extra.year is None:
+            return work
+        years = list(known)
+        if int(extra.year) not in years:
+            years.append(int(extra.year))
+        work.years = years
+        return work
 
 
 def _work_from_europepmc(item: dict) -> ResolvedWork:
@@ -451,6 +578,62 @@ def _work_from_europepmc(item: dict) -> ResolvedWork:
         year=year,
         retracted=str(item.get("isRetracted") or "").upper() == "Y",
         source="europepmc",
+        years=[year] if year is not None else [],
+    )
+
+
+def _author_surname(authors: list[str]) -> str:
+    for name in authors:
+        surname = family_name(name)
+        if surname:
+            return surname
+    return ""
+
+
+def _looks_like_book(title: str, citation: str | None) -> bool:
+    haystack = f"{title or ''} {citation or ''}".casefold()
+    return any(
+        hint in haystack
+        for hint in ("university press", " press", "publisher", " isbn", "handbook")
+    )
+
+
+def _openlibrary_years(doc: dict) -> list[int]:
+    found: list[int] = []
+    raw_years = doc.get("publish_year")
+    values = raw_years if isinstance(raw_years, list) else [raw_years]
+    first = doc.get("first_publish_year")
+    values = list(values) + [first]
+    for value in values:
+        year = None
+        if isinstance(value, int) and not isinstance(value, bool):
+            year = value
+        elif isinstance(value, str) and value.strip().isdigit():
+            year = int(value.strip())
+        if year is not None and year not in found:
+            found.append(year)
+    return found
+
+
+def _work_from_openlibrary(doc: dict, printed_year: int | None = None) -> ResolvedWork:
+    title = doc.get("title")
+    shown = title.strip() if isinstance(title, str) else ""
+    authors = [name.strip() for name in (doc.get("author_name") or []) if isinstance(name, str) and name.strip()]
+    years = _openlibrary_years(doc)
+    year = None
+    if printed_year is not None and printed_year in years:
+        year = printed_year
+    elif years:
+        year = years[0]
+    return ResolvedWork(
+        found=bool(shown),
+        doi=None,
+        title=shown or None,
+        authors=authors,
+        year=year,
+        source="openlibrary",
+        years=years,
+        kind="book",
     )
 
 

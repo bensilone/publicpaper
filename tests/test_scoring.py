@@ -6,8 +6,11 @@ from publicpapers.scoring import (
     Person,
     Touch,
     cap_young_account_weights,
+    agreement_factor,
     decide,
+    hidden_test_factor,
     new_account_cluster_ids,
+    reliability_factor,
     same_day_groups,
     touch_weight,
 )
@@ -142,7 +145,7 @@ def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
         test_total=3,
         clustered=False,
     )
-    assert fresh < 0.3
+    assert fresh == 0.7
     uncalibrated = touch_weight(
         github_created_at=OLD,
         now=NOW,
@@ -150,7 +153,7 @@ def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
         test_total=0,
         clustered=False,
     )
-    assert uncalibrated == 0.5
+    assert uncalibrated == 0.75
     inaccurate = touch_weight(
         github_created_at=OLD,
         now=NOW,
@@ -158,7 +161,7 @@ def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
         test_total=4,
         clustered=False,
     )
-    assert inaccurate == 0.25
+    assert inaccurate == 0.625
     assert (
         touch_weight(
             github_created_at=OLD,
@@ -172,18 +175,28 @@ def test_weight_reaches_one_for_an_old_accurate_account_and_not_for_a_new_one():
 
 
 _AGE_BOUNDARIES = (
-    (0.0, 0.2),
-    (29.9, 0.2),
-    (30.0, 0.4),
-    (89.9, 0.4),
-    (90.0, 0.6),
-    (179.9, 0.6),
-    (180.0, 0.8),
-    (364.9, 0.8),
+    (0.0, 0.5),
+    (29.9, 0.5),
+    (30.0, 0.8),
+    (89.9, 0.8),
+    (90.0, 1.0),
+    (179.9, 1.0),
+    (180.0, 1.0),
+    (364.9, 1.0),
     (365.0, 1.0),
     (730.0, 1.0),
     (800.0, 1.0),
 )
+
+
+def _age_factor(age_days, test_correct, test_total):
+    if age_days < 30:
+        if test_total >= 3 and test_correct * 5 >= test_total * 4:
+            return 0.7
+        return 0.5
+    if age_days < 90:
+        return 0.8
+    return 1.0
 
 
 def _weight_at(age_days, *, test_correct, test_total, clustered=False):
@@ -199,20 +212,41 @@ def _weight_at(age_days, *, test_correct, test_total, clustered=False):
 def test_touch_weight_age_tiers_at_boundaries_when_uncalibrated():
     for age_days, age_factor in _AGE_BOUNDARIES:
         weight = _weight_at(age_days, test_correct=0, test_total=0)
-        assert weight == age_factor * 0.5
+        assert weight == age_factor * 0.75
         weight = _weight_at(age_days, test_correct=1, test_total=2)
-        assert weight == age_factor * 0.5
+        assert weight == age_factor * 0.75
 
 
 def test_touch_weight_age_tiers_at_boundaries_when_calibrated():
-    for age_days, age_factor in _AGE_BOUNDARIES:
+    for age_days, _base_age_factor in _AGE_BOUNDARIES:
         perfect = _weight_at(age_days, test_correct=3, test_total=3)
-        assert perfect == min(1.0, age_factor * 1.0)
+        assert perfect == min(1.0, _age_factor(age_days, 3, 3) * 1.0)
         mixed = _weight_at(age_days, test_correct=2, test_total=4)
         accuracy = 0.25 + 0.75 * (2 / 4)
-        assert mixed == min(1.0, age_factor * accuracy)
+        reliability = (accuracy + 1.0) / 2.0
+        assert mixed == min(1.0, _age_factor(age_days, 2, 4) * reliability)
         none_correct = _weight_at(age_days, test_correct=0, test_total=4)
-        assert none_correct == min(1.0, age_factor * 0.25)
+        assert none_correct == min(1.0, _age_factor(age_days, 0, 4) * 0.625)
+
+def test_under_30_day_age_weight_rises_to_0_7_after_three_hidden_items_at_80_percent():
+    from publicpapers.scoring import account_age_factor
+
+    young = NOW - timedelta(days=10)
+    # Exactly 3 items at 80% or better qualifies. 3/3 is 100%.
+    assert account_age_factor(young, NOW, test_correct=3, test_total=3) == 0.7
+    assert _weight_at(10, test_correct=3, test_total=3) == 0.7
+    # Exactly 80% also qualifies.
+    assert account_age_factor(young, NOW, test_correct=4, test_total=5) == 0.7
+    # 2 items, even at 100%, stay at 0.5.
+    assert account_age_factor(young, NOW, test_correct=2, test_total=2) == 0.5
+    assert _weight_at(10, test_correct=2, test_total=2) == 0.5 * 0.75
+    # 79% does not qualify, even with 3 or more items.
+    assert account_age_factor(young, NOW, test_correct=79, test_total=100) == 0.5
+    # 30 days and older ignore the hidden-item boost.
+    month = NOW - timedelta(days=30)
+    assert account_age_factor(month, NOW, test_correct=3, test_total=3) == 0.8
+    ninety = NOW - timedelta(days=90)
+    assert account_age_factor(ninety, NOW, test_correct=0, test_total=0) == 1.0
 
 
 def test_touch_weight_reviewed_abuse_accounts_are_zero_at_every_age_tier():
@@ -220,6 +254,59 @@ def test_touch_weight_reviewed_abuse_accounts_are_zero_at_every_age_tier():
         assert _weight_at(age_days, test_correct=0, test_total=0, clustered=True) == 0.0
         assert _weight_at(age_days, test_correct=3, test_total=3, clustered=True) == 0.0
         assert _weight_at(age_days, test_correct=2, test_total=4, clustered=True) == 0.0
+
+
+def test_no_hidden_tests_gives_reliability_0_75():
+    assert reliability_factor(test_correct=0, test_total=0) == 0.75
+    assert (
+        touch_weight(
+            github_created_at=OLD,
+            now=NOW,
+            test_correct=0,
+            test_total=0,
+            clustered=False,
+        )
+        == 0.75
+    )
+
+
+def test_under_20_items_gives_agreement_factor_of_1():
+    assert agreement_factor(0.1, 19) == 1.0
+    assert agreement_factor(None, 0) == 1.0
+    assert agreement_factor(0.6, 5) == 1.0
+
+
+def test_seventy_percent_agreement_gives_factor_of_1():
+    assert agreement_factor(0.70, 20) == 1.0
+    assert agreement_factor(0.85, 40) == 1.0
+    assert agreement_factor(1.0, 20) == 1.0
+
+
+def test_sixty_percent_agreement_follows_the_formula():
+    assert agreement_factor(0.60, 20) == 0.25 + 0.75 * 0.60
+    assert agreement_factor(0.60, 20) == 0.70
+
+
+def test_reliability_is_the_average_of_hidden_test_and_agreement_factors():
+    hidden = hidden_test_factor(3, 4)
+    agreed = agreement_factor(0.60, 20)
+    assert hidden == 0.25 + 0.75 * (3 / 4)
+    assert agreed == 0.70
+    assert reliability_factor(
+        test_correct=3,
+        test_total=4,
+        agreement_rate=0.60,
+        agreement_items=20,
+    ) == (hidden + agreed) / 2.0
+    assert reliability_factor(
+        test_correct=2,
+        test_total=2,
+        agreement_rate=0.60,
+        agreement_items=20,
+    ) == (0.5 + 0.70) / 2.0
+    # Hidden-test formula stays 0.5 until 3 scored tests.
+    assert hidden_test_factor(1, 2) == 0.5
+    assert hidden_test_factor(3, 3) == 1.0
 
 
 def test_five_new_accounts_do_not_clear_a_clean_pass():

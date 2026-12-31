@@ -73,9 +73,9 @@
 {% endif %}
 <section class="leaderboard-scoring">
   {% if rank_view == "quality" %}
-  <p class="leaderboard-note">Quality ranking scores confirmed checks that agreed with consensus, weighted by the account's consensus agreement rate. Raw submission volume earns no points. Papers confirmed, Layer 2 consensus reviews, and public Discovery outcomes still count. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored).</p>
+  <p class="leaderboard-note">Quality ranking scores confirmed items that agreed with consensus, weighted by the account's agreement factor. The agreement factor is 1.0 until 20 items, 1.0 at 70% agreement or higher, and below 70% is 0.25 + 0.75 times the agreement rate. Raw submission volume earns no points. Papers confirmed, Layer 2 consensus reviews, and public Discovery outcomes still count. Confirmation weight uses one reliability factor: 0.75 with no scored hidden tests, otherwise the average of the hidden-test factor and the agreement factor. Test accuracy is the share of hidden calibration items passed (shown after 3 scored).</p>
   {% else %}
-  <p class="leaderboard-note">Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper, +15 per Layer 2 review, +30 more per Layer 2 review once that study reaches consensus, +20 per accepted open question, +40 per reproduced, extended, or challenged public finding, and +75 per proposed lead that becomes public. Private leads and failed reproductions earn no Discovery points. Test accuracy is the share of hidden calibration checks passed (shown after 3 scored).</p>
+  <p class="leaderboard-note">Score = 1 pt per recorded submission, +10 per confirmed check, +25 per confirmed paper, +15 per Layer 2 review, +30 more per Layer 2 review once that study reaches consensus, +20 per accepted open question, +40 per reproduced, extended, or challenged public finding, and +75 per proposed lead that becomes public. Private leads and failed reproductions earn no Discovery points. Confirmation weight uses one reliability factor: 0.75 with no scored hidden tests, otherwise the average of the hidden-test factor and the agreement factor. Test accuracy is the share of hidden calibration items passed (shown after 3 scored).</p>
   {% endif %}
 </section>
 {% endblock %}

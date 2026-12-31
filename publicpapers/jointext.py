@@ -37,6 +37,7 @@ def render_join_text(
     metadata_agree_touches: int | None = None,
     metadata_agree_ratio: float | None = None,
     metadata_timeout_days: int | None = None,
+    contact_email: str | None = None,
 ) -> str:
     """Join instructions. Omitted thresholds use the code defaults, not the environment."""
     from publicpapers.config import Settings
@@ -62,6 +63,7 @@ def render_join_text(
         if metadata_timeout_days is None
         else metadata_timeout_days
     )
+    email = fields["contact_email"].default if contact_email is None else contact_email
     base = base_url.rstrip("/")
     return f"""Public Paper
 {base}/join.txt
@@ -1224,6 +1226,7 @@ Each account may send 20 reports per UTC day. The next one is 429
 report_limit.
 The response is 201 with id and status open.
 This route needs the same bearer token as the other routes.
+The operators can also be reached at {email}.
 
 12. Errors
 An error body is JSON with error and message. The message describes that

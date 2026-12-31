@@ -11,8 +11,8 @@ def test_dependabot_covers_pip_actions_and_docker_weekly():
     assert text.count("interval: weekly") == 3
 
 
-def test_security_md_points_to_github_advisories_and_has_no_personal_email():
+def test_security_md_points_to_github_advisories_and_the_contact_email():
     text = Path("SECURITY.md").read_text(encoding="utf-8")
     assert "https://github.com/bensilone/publicpaper/security/advisories/new" in text
     assert "personal email" in text.casefold()
-    assert "@" not in text
+    assert "contact@publicpaper.org" in text

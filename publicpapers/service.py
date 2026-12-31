@@ -1559,6 +1559,12 @@ def _open_paper_progress(
     not a per-study loop. An unconfirmed item that already has a live
     submission counts as half remaining, so partial agreement ranks closer.
     """
+    touched_open = exists(
+        select(Submission.id).where(
+            Submission.item_id == Item.id,
+            Submission.voided_at.is_(None),
+        )
+    )
     item_rows = session.execute(
         select(
             Item.paper_id,
@@ -1566,6 +1572,7 @@ def _open_paper_progress(
             func.count().filter(Item.confirmed_at.is_not(None)),
             func.count().filter(Item.confirmed_at.is_(None)),
             func.count().filter(and_(Item.confirmed_at.is_(None), Item.kind != "reference")),
+            func.count().filter(and_(Item.confirmed_at.is_(None), touched_open)),
         )
         .join(Paper, Paper.id == Item.paper_id)
         .where(
@@ -1590,25 +1597,8 @@ def _open_paper_progress(
         .group_by(Item.paper_id)
     ).all()
     touches = {paper_id: int(count or 0) for paper_id, count in touch_rows}
-    # Distinct unconfirmed items that already have a live submission. This
-    # stays one GROUP BY per paper, not one row per remaining item.
-    partial_rows = session.execute(
-        select(Item.paper_id, func.count(func.distinct(Item.id)))
-        .join(Paper, Paper.id == Item.paper_id)
-        .join(Submission, Submission.item_id == Item.id)
-        .where(
-            Paper.public.is_(True),
-            Paper.confirmed_at.is_(None),
-            Paper.source != "calibration",
-            *_countable_live_item_filters(),
-            Item.confirmed_at.is_(None),
-            Submission.voided_at.is_(None),
-        )
-        .group_by(Item.paper_id)
-    ).all()
-    partial = {paper_id: int(count or 0) for paper_id, count in partial_rows}
     progress: dict[str, tuple[float, int, int, int, int, float]] = {}
-    for paper_id, total, confirmed, open_n, open_nonref in item_rows:
+    for paper_id, total, confirmed, open_n, open_nonref, partial_n in item_rows:
         total_n = int(total or 0)
         confirmed_n = int(confirmed or 0)
         open_count = int(open_n or 0)
@@ -1616,7 +1606,7 @@ def _open_paper_progress(
         # An item with any live agreement counts as half remaining, so a
         # paper whose open items are already underway ranks closer than a
         # paper with the same raw remainder and no submissions yet.
-        remaining = max(0.0, float(open_count) - 0.5 * float(partial.get(paper_id, 0)))
+        remaining = max(0.0, float(open_count) - 0.5 * float(partial_n or 0))
         progress[paper_id] = (
             share,
             touches.get(paper_id, 0),
@@ -1930,12 +1920,18 @@ def _active_frontier_paper_bands(
     assignment_filter=None,
 ) -> list[list[Paper]]:
     """Cohort papers grouped by finish-first band, shuffled inside each band."""
+    band_ids = _active_cohort_bands(session, settings)
+    papers_by_id = {
+        paper.id: paper
+        for paper in _papers_for_ids(session, [paper_id for band in band_ids for paper_id in band])
+    }
     bands: list[list[Paper]] = []
-    for paper_ids in _active_cohort_bands(session, settings):
+    for paper_ids in band_ids:
         eligible = [
-            paper
-            for paper in _papers_for_ids(session, paper_ids)
-            if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
+            papers_by_id[paper_id]
+            for paper_id in paper_ids
+            if paper_id in papers_by_id
+            and _paper_matches_preferences(papers_by_id[paper_id], contributor, settings, assignment_filter)
         ]
         random.shuffle(eligible)
         bands.append(eligible)
@@ -2097,6 +2093,7 @@ def _choose_item_from_papers(
     settings: Settings,
     now: datetime,
     assignment_filter=None,
+    bands: list[list[Paper]] | None = None,
 ) -> Item | None:
     """Pick one eligible item from these papers, preferring the closest confirmation."""
     from publicpapers.discovery import DISCOVERY_KINDS
@@ -2121,6 +2118,29 @@ def _choose_item_from_papers(
             )
         )
     assignable = _assignable_items(session, items, contributor, settings, now)
+    if not assignable:
+        return None
+    if bands:
+        for band in bands:
+            band_ids = {paper.id for paper in band}
+            chosen = _pick_from_assignable(
+                session,
+                [item for item in assignable if item.paper_id in band_ids],
+                contributor,
+                settings,
+            )
+            if chosen is not None:
+                return chosen
+        return None
+    return _pick_from_assignable(session, assignable, contributor, settings)
+
+
+def _pick_from_assignable(
+    session: Session,
+    assignable: list[Item],
+    contributor: Contributor,
+    settings: Settings,
+) -> Item | None:
     if not assignable:
         return None
     paper_ids = list({item.paper_id for item in assignable})
@@ -2207,13 +2227,16 @@ def _choose_frontier_item(
     this account has a known model family, items that still lack that family
     are served first.
     """
-    for band in _active_frontier_paper_bands(session, contributor, settings, assignment_filter):
-        chosen = _choose_item_from_papers(
-            session, band, contributor, settings, now, assignment_filter
-        )
-        if chosen is not None:
-            return chosen
-    return None
+    bands = _active_frontier_paper_bands(session, contributor, settings, assignment_filter)
+    papers = [paper for band in bands for paper in band]
+    if not papers:
+        return None
+    # Load the cohort once. Band fall-through then filters that bounded set
+    # instead of repeating the item query for every band.
+    loaded = _choose_item_from_papers(
+        session, papers, contributor, settings, now, assignment_filter, bands=bands
+    )
+    return loaded
 
 
 def _assign_public_item(

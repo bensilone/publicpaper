@@ -10,8 +10,11 @@ stored reference titles cut at 60 characters. `--apply` re-checks them.
 confirmed reference flags that would change under the note and false-flag
 rules. `--apply` re-evaluates only those items.
 `python -m publicpapers submissions recompute-sig-stars --dry-run` finds
-sig_stars submissions with non-ASCII asterisk markers and reports how many
-server labels would change. It writes nothing.
+sig_stars submissions with non-ASCII asterisk markers or stored legend
+thresholds of at least 1, and reports how many server labels would change.
+Default is --dry-run, which writes nothing. `--apply` rewrites those stored
+server labels in small batches and queues the affected items for consensus
+recompute.
 """
 
 from __future__ import annotations
@@ -107,8 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     stars = sub.add_parser(
         "recompute-sig-stars",
         help=(
-            "Find sig_stars submissions with non-ASCII asterisk markers and "
-            "recompute their server labels. Writes nothing."
+            "Find sig_stars submissions with non-ASCII asterisk markers or "
+            "stored legend thresholds of at least 1, and recompute their "
+            "server labels. Default is --dry-run."
         ),
     )
     stars.add_argument(
@@ -117,9 +121,30 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         help="Print label changes and confirmed flags, and write nothing.",
     )
+    stars.add_argument(
+        "--apply",
+        action="store_true",
+        help="Rewrite stored server labels and queue affected items for consensus.",
+    )
+    stars.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Submissions per committed batch when applying (default 50).",
+    )
+    stars.add_argument(
+        "--sleep",
+        type=float,
+        default=0.2,
+        help="Seconds to pause between committed batches (default 0.2).",
+    )
     args = parser.parse_args(argv)
     if args.cmd == "recompute-sig-stars":
-        return recompute_sig_stars(dry_run=True)
+        return recompute_sig_stars(
+            dry_run=not bool(args.apply),
+            batch_size=int(args.batch_size),
+            sleep_seconds=float(args.sleep),
+        )
     settings = get_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -275,30 +300,59 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def recompute_sig_stars(*, dry_run: bool = True) -> int:
-    """Report sig_stars label changes after asterisk normalization. Writes nothing."""
-    from publicpapers.sig_stars_recompute import preview_sig_stars_recompute
+def recompute_sig_stars(
+    *,
+    dry_run: bool = True,
+    batch_size: int = 50,
+    sleep_seconds: float = 0.2,
+) -> int:
+    """Report or rewrite sig_stars labels after marker and legend repairs."""
+    from publicpapers.sig_stars_recompute import apply_sig_stars_recompute, preview_sig_stars_recompute
 
     settings = get_settings()
     engine = make_engine(settings.database_url)
     session = make_session_factory(engine)()
     try:
-        if engine.dialect.name == "postgresql":
-            from sqlalchemy import text
+        if dry_run:
+            if engine.dialect.name == "postgresql":
+                from sqlalchemy import text
 
-            session.execute(text("SET TRANSACTION READ ONLY"))
-        result = preview_sig_stars_recompute(session)
-        session.rollback()
+                session.execute(text("SET TRANSACTION READ ONLY"))
+            result = preview_sig_stars_recompute(session)
+            session.rollback()
+        else:
+            if batch_size < 1:
+                print("--batch-size must be at least 1", flush=True)
+                return 2
+
+            def progress(batches, done, total, changed):
+                print(
+                    f"recompute-sig-stars batch={batches} submissions={done}/{total} changed={changed}",
+                    flush=True,
+                )
+
+            result = apply_sig_stars_recompute(
+                session,
+                batch_size=batch_size,
+                sleep_seconds=sleep_seconds,
+                progress=progress,
+            )
     finally:
         session.close()
-    mode = "dry-run" if dry_run else "dry-run"
+    mode = "dry-run" if dry_run else "wrote"
+    extra = "" if dry_run else (
+        f" rewritten={result.get('rewritten', 0)}"
+        f" queued_items={result.get('queued_items', 0)}"
+        f" batches={result.get('batches', 0)}"
+    )
     print(
         f"recompute-sig-stars {mode} "
         f"matched={result['matched']} "
         f"changed={result['changed']} "
         f"skipped={result['skipped']} "
         f"affected_items={result['affected_items']} "
-        f"confirmed_flag_items={len(result['confirmed_flag_items'])}",
+        f"confirmed_flag_items={len(result['confirmed_flag_items'])}"
+        f"{extra}",
         flush=True,
     )
     for row in result["changes"]:
@@ -313,5 +367,10 @@ def recompute_sig_stars(*, dry_run: bool = True) -> int:
             print(f"confirmed_flag item={row['item_id']} label={row['label']}", flush=True)
     else:
         print("no affected item is currently confirmed as a flag", flush=True)
-    print("dry-run wrote nothing", flush=True)
+    if dry_run:
+        print("dry-run wrote nothing", flush=True)
+        print(
+            "Apply later with: python -m publicpapers submissions recompute-sig-stars --apply",
+            flush=True,
+        )
     return 0

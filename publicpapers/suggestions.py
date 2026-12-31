@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from publicpapers.config import Settings
 from publicpapers.fields import FIELDS
 from publicpapers.models import (
+    ClusterFlag,
     Contributor,
     CorpusPaper,
     Item,
@@ -29,7 +30,13 @@ from publicpapers.models import (
     Paper,
 )
 from publicpapers.identity import account_created_at
-from publicpapers.scoring import Person, new_account_cluster_ids, touch_weight
+from publicpapers.scoring import (
+    Person,
+    Touch,
+    cap_young_account_weights,
+    touch_weight,
+    young_account_ids,
+)
 
 METADATA_CHECK_KIND = "metadata_check"
 SUGGESTION_KINDS = ("wrong_field", "wrong_kind", "garbled_text", "duplicate", "retracted")
@@ -530,7 +537,7 @@ def metadata_vote_weight(session: Session, settings: Settings, contributor: Cont
     """Finding touch weight, or 0.5 after a weak suggestion record.
 
     Below the acceptance floor the account cannot suggest. That check is
-    separate. A clustered account still has weight 0 from touch_weight;
+    separate. A reviewed-abuse account still has weight 0 from touch_weight;
     this function does not zero clusters itself. Callers pass the finding
     weight in, then cap it.
     """
@@ -573,31 +580,54 @@ def _weighted_sides(session: Session, settings: Settings, suggestion: MetadataSu
         if contributor is not None:
             voters.append(contributor)
     service = _service()
-    clustered = new_account_cluster_ids(
-        [
+    reviewed = set()
+    for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == suggestion.paper_id)):
+        if flag.reason == "new_account_cluster" and flag.reviewed_abuse:
+            reviewed.update(flag.contributor_ids or [])
+    by_id = {contributor.id: contributor for contributor in voters}
+    pending: list[tuple[str, str, float]] = []
+    people: list[Person] = []
+    for vote in latest.values():
+        contributor = by_id.get(vote.contributor_id)
+        if contributor is None or contributor.id in reviewed:
+            continue
+        weight = metadata_vote_weight(session, settings, contributor, now)
+        if weight <= 0:
+            continue
+        pending.append((contributor.id, vote.vote, weight))
+        people.append(
             Person(
                 contributor.id,
                 account_created_at(contributor),
                 service.as_utc(contributor.created_at),
             )
-            for contributor in voters
-        ],
+        )
+    young_ids = young_account_ids(
+        people,
         now=now,
-        min_accounts=settings.cluster_min_accounts,
         new_account_age=timedelta(days=settings.new_account_days),
     )
-    by_id = {contributor.id: contributor for contributor in voters}
-    for vote in latest.values():
-        contributor = by_id.get(vote.contributor_id)
-        if contributor is None or contributor.id in clustered:
-            continue
-        weight = metadata_vote_weight(session, settings, contributor, now)
-        if weight <= 0:
-            continue
-        if vote.vote == "agree":
-            agrees.append(weight)
-        elif vote.vote == "disagree":
-            disagrees.append(weight)
+    capped = cap_young_account_weights(
+        [
+            Touch(
+                contributor_id=contributor_id,
+                fingerprint="metadata",
+                label=vote,
+                weight=weight,
+                quote="",
+                evidence={},
+                created_at=now,
+            )
+            for contributor_id, vote, weight in pending
+        ],
+        young_ids,
+        settings.young_account_item_weight_cap,
+    )
+    for touch in capped:
+        if touch.label == "agree":
+            agrees.append(touch.weight)
+        elif touch.label == "disagree":
+            disagrees.append(touch.weight)
     return agrees, disagrees
 
 

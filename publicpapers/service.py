@@ -92,7 +92,16 @@ from publicpapers.models import (
 from publicpapers.checks.references import norm_doi
 from publicpapers.resolver import WorkResolver
 from publicpapers.identity import account_created_at, avatar_href, display_login, profile_href
-from publicpapers.scoring import Person, Touch, decide, new_account_cluster_ids, same_day_groups, touch_weight
+from publicpapers.scoring import (
+    Person,
+    Touch,
+    cap_young_account_weights,
+    decide,
+    new_account_cluster_ids,
+    same_day_groups,
+    touch_weight,
+    young_account_ids,
+)
 from publicpapers.suggestions import METADATA_CHECK_KIND, suggester_blocked_item_ids, voted_check_item_ids
 from publicpapers.storage import Storage
 from publicpapers.topics import SUBCATEGORIES, resolve_topic_name
@@ -2813,22 +2822,39 @@ def _record_cluster(
     for flag in flags:
         if flag.reason == reason and tuple(sorted(flag.contributor_ids or [])) == key:
             return
-    session.add(
-        ClusterFlag(
-            id=new_id(),
-            paper_id=paper_id,
-            reason=reason,
-            contributor_ids=list(key),
-            created_at=now,
-        )
+    flag = ClusterFlag(
+        id=new_id(),
+        paper_id=paper_id,
+        reason=reason,
+        contributor_ids=list(key),
+        created_at=now,
+        reviewed_abuse=False,
     )
+    session.add(flag)
+    session.flush()
     private_log(
         session,
         storage,
         kind="cluster",
         paper_id=paper_id,
-        payload={"reason": reason, "contributor_ids": list(key)},
+        payload={"reason": reason, "contributor_ids": list(key), "alert_id": flag.id},
     )
+    if reason == "new_account_cluster":
+        logger.warning(
+            "admin_alert kind=new_account_cluster paper_id=%s alert_id=%s accounts=%s",
+            paper_id,
+            flag.id,
+            ",".join(key),
+        )
+
+
+def reviewed_abuse_ids(flags: list[ClusterFlag]) -> set[str]:
+    """Contributor ids on this paper whose cluster an admin marked reviewed abuse."""
+    marked: set[str] = set()
+    for flag in flags:
+        if flag.reason == "new_account_cluster" and flag.reviewed_abuse:
+            marked.update(flag.contributor_ids or [])
+    return marked
 
 
 def zeroed_contributor_ids(
@@ -2876,12 +2902,8 @@ def zeroed_contributor_ids(
         min_accounts=settings.cluster_min_accounts,
     ):
         _record_cluster(session, storage, paper.id, "same_day_github", group, now)
-    sticky: set[str] = set()
-    for flag in session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper.id)):
-        if flag.reason == "new_account_cluster":
-            sticky.update(flag.contributor_ids or [])
-    sticky.update(fresh)
-    return sticky
+    flags = list(session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper.id)))
+    return reviewed_abuse_ids(flags)
 
 
 def _paper_countable_items(session: Session, paper_id: str, *, live_only: bool = False) -> list[Item]:
@@ -3305,6 +3327,24 @@ def _decision_for_submissions(
                 model_family=family,
             )
         )
+    people = [
+        Person(
+            contributor.id,
+            account_created_at(contributor),
+            as_utc(contributor.created_at),
+        )
+        for contributor in contributors.values()
+    ]
+    young_ids = young_account_ids(
+        people,
+        now=now,
+        new_account_age=timedelta(days=settings.new_account_days),
+    )
+    touches = cap_young_account_weights(
+        touches,
+        young_ids,
+        settings.young_account_item_weight_cap,
+    )
     return decide(
         touches,
         clean_weight=settings.clean_pass_weight,
@@ -3397,12 +3437,67 @@ def _zeroed_for_paper(
         min_accounts=settings.cluster_min_accounts,
     ):
         _record_cluster(session, storage, paper.id, "same_day_github", group, now)
-    sticky: set[str] = set()
-    for flag in flags:
-        if flag.reason == "new_account_cluster":
-            sticky.update(flag.contributor_ids or [])
-    sticky.update(fresh)
-    return sticky
+    stored = list(flags)
+    if fresh:
+        stored = list(session.scalars(select(ClusterFlag).where(ClusterFlag.paper_id == paper.id)))
+    return reviewed_abuse_ids(stored)
+
+
+def _cluster_alert_payload(flag: ClusterFlag) -> dict:
+    return {
+        "id": flag.id,
+        "paper_id": flag.paper_id,
+        "reason": flag.reason,
+        "contributor_ids": list(flag.contributor_ids or []),
+        "created_at": as_utc(flag.created_at).isoformat(),
+        "reviewed_abuse": bool(flag.reviewed_abuse),
+        "reviewed_at": as_utc(flag.reviewed_at).isoformat() if flag.reviewed_at else None,
+    }
+
+
+def list_cluster_alerts(session: Session) -> list[dict]:
+    """Stored cluster alert rows for admin review. Newest first."""
+    flags = list(
+        session.scalars(select(ClusterFlag).order_by(ClusterFlag.created_at.desc(), ClusterFlag.id.desc()))
+    )
+    return [_cluster_alert_payload(flag) for flag in flags]
+
+
+def mark_cluster_reviewed_abuse(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    flag_id: str,
+    reviewed_abuse: bool,
+    now: datetime | None = None,
+) -> dict:
+    """Admin marker on a young-account cluster. True zeroes that cluster's work."""
+    now = now or utcnow()
+    flag = session.get(ClusterFlag, flag_id)
+    if flag is None:
+        raise ApiError(404, "cluster_alert_not_found", "That cluster alert was not found.")
+    if flag.reason != "new_account_cluster":
+        raise ApiError(
+            422,
+            "cluster_alert_not_reviewable",
+            "Only a young-account cluster can be marked as reviewed abuse.",
+        )
+    flag.reviewed_abuse = bool(reviewed_abuse)
+    flag.reviewed_at = now if flag.reviewed_abuse else None
+    session.flush()
+    paper = session.get(Paper, flag.paper_id)
+    if paper is not None:
+        items = list(
+            session.scalars(
+                select(Item).where(
+                    Item.paper_id == paper.id,
+                    Item.is_hidden_test.is_(False),
+                )
+            )
+        )
+        for item in items:
+            recompute_item(session, storage, item, settings, now)
+    return _cluster_alert_payload(flag)
 
 
 def _bound_omitted(value: object) -> bool:

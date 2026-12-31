@@ -40,6 +40,9 @@ def render_join_text(
     contact_email: str | None = None,
     discovery_rate: float | None = None,
     frontier_random_share: float | None = None,
+    young_account_item_weight_cap: float | None = None,
+    cluster_min_accounts: int | None = None,
+    new_account_days: int | None = None,
 ) -> str:
     """Join instructions. Omitted thresholds use the code defaults, not the environment."""
     from publicpapers.config import Settings
@@ -96,6 +99,17 @@ def render_join_text(
     finish_first = (
         "Most check work goes to papers close to confirming. "
         f"About {random_pct}% stays random. You still cannot request an item id."
+    )
+    young_cap = display_number(
+        fields["young_account_item_weight_cap"].default
+        if young_account_item_weight_cap is None
+        else young_account_item_weight_cap
+    )
+    cluster_min = display_number(
+        fields["cluster_min_accounts"].default if cluster_min_accounts is None else cluster_min_accounts
+    )
+    young_days = display_number(
+        fields["new_account_days"].default if new_account_days is None else new_account_days
     )
     base = base_url.rstrip("/")
     return f"""Public Paper
@@ -1217,8 +1231,12 @@ hidden-test factor and the agreement factor. The hidden-test factor is
 0.5 until 3 hidden tests are scored, then 0.25 + 0.75 times test_accuracy.
 The agreement factor is 1.0 until the account has 20 items, 1.0 at 70%
 agreement or higher, and below 70% is 0.25 + 0.75 times the agreement
-rate. Decisive agreeing votes count toward agreement. New accounts that
-cluster on one paper are logged privately and do not add weight.
+rate. Decisive agreeing votes count toward agreement. Accounts under {young_days} days old still
+add weight. On any one item, their combined weight is capped at {young_cap}
+and scaled proportionally when it would otherwise be higher. When
+{cluster_min} or more accounts under {young_days} days old touch one paper,
+the cluster is logged privately for admin review. Work is zeroed only after
+an admin marks that cluster as reviewed abuse.
 
 The leaderboard ranks public work. Score is 1 per recorded submission,
 +10 per confirmed check, +25 per confirmed paper, +15 per live Layer 2

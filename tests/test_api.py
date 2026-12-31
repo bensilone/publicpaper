@@ -581,7 +581,12 @@ def test_health_join_and_empty_public_pages(client):
     assert client.get("/leaderboard").status_code == 200
     assert client.get("/api/leaderboard").json()["contributors"] == []
     paths = client.get("/openapi.json").json()["paths"]
-    assert not any("log" in path or "cluster" in path or "submission" in path and "submissions" not in path for path in paths)
+    public_paths = [path for path in paths if not path.startswith("/api/admin/")]
+    assert not any(
+        "log" in path or "cluster" in path or "submission" in path and "submissions" not in path
+        for path in public_paths
+    )
+    assert "/api/admin/clusters" in paths
     assert "/api/submissions" in paths
     blob = json.dumps(paths)
     assert "payout" not in blob
@@ -909,6 +914,7 @@ def test_new_account_cluster_does_not_confirm_and_is_not_public(client):
     try:
         flags = list(session.scalars(select(ClusterFlag)))
         assert any(flag.reason == "new_account_cluster" for flag in flags)
+        assert all(not flag.reviewed_abuse for flag in flags if flag.reason == "new_account_cluster")
         assert all(not row.in_confirmed_result for row in session.scalars(select(Submission)))
     finally:
         session.close()

@@ -46,7 +46,11 @@ def test_exact_record_matches():
 
 
 def test_year_and_title_mismatches():
-    label, _ = reference_result(_extraction(year=2015), _work())
+    # A one-year gap is print versus online, or Crossref versus PubMed.
+    label, evidence = reference_result(_extraction(year=2015), _work())
+    assert label == CONSISTENT
+    assert evidence["year_matches"] is True
+    label, _ = reference_result(_extraction(year=2017), _work())
     assert label == REFERENCE_METADATA_MISMATCH
     # Without a DOI, a different title is still a mismatch. A resolved DOI
     # whose authors and year match does not flag on the title alone.
@@ -358,14 +362,14 @@ def test_hinojosa_et_al_matches_the_crossref_authors():
     plain = ["Hinojosa, J. C.", "Koubinova D.", "Dinca V."]
     ok, score, matched, count = authors_match(plain, work.authors, et_al=True)
     assert (ok, score, matched, count) == (True, 1.0, 3, 3)
-    # The same three names, with no abbreviation in the citation, are not the whole record.
+    # The same three leading names, even with no et al. marker, are a shortened list.
     label, evidence = reference_result(
         _extraction(title=work.title, authors=printed, year=2020, doi="10.1111/mec.15682"),
         work,
     )
-    assert label == REFERENCE_METADATA_MISMATCH
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
     assert evidence["authors_printed_matched"] == "3/3"
-    assert evidence["authors_jaccard"] == 0.3
     # A name that is not on the record still fails, even with et al.
     label, evidence = reference_result(
         _extraction(
@@ -413,8 +417,9 @@ def test_abbreviated_author_list_reports_the_printed_count():
     # The old full-list overlap of that one name against five authors was 0.2.
     from publicpapers.checks.references import authors_match
 
-    _ok, full, _matched, _count = authors_match(["Lovelace, A."], record, et_al=False)
-    assert round(full, 4) == 0.2
+    ok, full, matched, count = authors_match(["Lovelace, A."], record, et_al=False)
+    assert (ok, matched, count) == (True, 1, 1)
+    assert round(full, 4) == 1.0
 
 
 def test_hyphenated_initials_match_the_quote_and_crossref():

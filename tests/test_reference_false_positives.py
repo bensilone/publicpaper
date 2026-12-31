@@ -191,7 +191,7 @@ def test_doi_record_with_one_crossref_author_can_still_match():
     )
     assert label == CONSISTENT
     assert evidence["authors_match"] is True
-    assert evidence["authors_printed_matched"] == "1/6"
+    assert evidence["authors_printed_matched"] == "6/6"
 
     wrong, wrong_evidence = reference_result(
         {

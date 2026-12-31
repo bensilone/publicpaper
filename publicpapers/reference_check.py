@@ -182,6 +182,7 @@ def work_from_check_result(result: dict, retraction_dois: set[str] | None = None
         retracted=retracted,
         source="openalex",
         years=[year_i] if year_i is not None else [],
+        kind=str(work.get("type") or ""),
         identifier_mismatch=doi_identifier_mismatch(result),
     )
 

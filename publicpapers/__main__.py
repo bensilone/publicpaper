@@ -1,6 +1,8 @@
 """Process entrypoint. `serve` runs the API; `intake` and `consensus` are jobs.
 
 `submissions recheck` re-grounds stored submissions. Web startup does not.
+`submissions recheck-reference-notes --dry-run` lists confirmed reference
+flags that would change under the note rules.
 `maintenance run` repairs credits, open questions, and code units.
 """
 

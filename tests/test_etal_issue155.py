@@ -166,12 +166,11 @@ def test_issue_155_example_is_consistent_once_etal_is_kept():
         quote=dropped,
         citation=dropped,
     )
-    assert label == REFERENCE_METADATA_MISMATCH
+    assert label == CONSISTENT
     assert evidence["authors_printed_matched"] == "10/10"
     assert evidence["title_similarity"] == 1.0
     assert evidence["year_matches"] is True
-    assert evidence["authors_match"] is False
-    assert evidence["authors_jaccard"] == 0.4167
+    assert evidence["authors_match"] is True
     label, evidence = reference_result(
         _thno_extraction(),
         work,
@@ -268,7 +267,7 @@ def test_genuine_mismatches_stay_inconsistent():
     )
     assert label == REFERENCE_METADATA_MISMATCH
     assert evidence["title_matches"] is False
-    # Shortened list with no et al. marker is still not the whole record.
+    # Shortened list with no et al. marker still matches when the leading authors match.
     bare = " ".join(_THNO_AUTHORS) + " " + _THNO_TITLE + " 2021"
     label, evidence = reference_result(
         _thno_extraction(),
@@ -276,9 +275,10 @@ def test_genuine_mismatches_stay_inconsistent():
         citation=bare,
         quote=bare,
     )
-    assert label == REFERENCE_METADATA_MISMATCH
+    assert label == CONSISTENT
+    assert evidence["authors_match"] is True
     assert evidence["authors_printed_matched"] == "10/10"
-    assert evidence["authors_jaccard"] == 0.4167
+    assert evidence["authors_jaccard"] == 1.0
 
 
 def _store_mismatch(session, item_id: str, contributor_id: str, quote: str) -> str:

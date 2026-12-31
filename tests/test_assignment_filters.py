@@ -17,7 +17,7 @@ from publicpapers.models import CorpusPaper, Item, Paper
 from publicpapers.service import new_id, utcnow
 from tests.test_api import MEAN_OK, add_paper, auth, make_user
 from tests.test_corpus import ARTICLE
-from tests.test_frontier import _paper_id, _submit
+from tests.test_frontier import _paper_id, _submit, refresh_frontier
 
 
 def _stamp(client, doi: str, **values) -> str:
@@ -320,6 +320,7 @@ def test_filtered_draw_still_prefers_the_active_frontier(client):
     make_user(client, "frontier-seed")
     _submit(client, "frontier-seed", touched[0])
     make_user(client, "frontier-onc")
+    refresh_frontier(client)
     drawn = []
     for _ in range(8):
         response = client.post(

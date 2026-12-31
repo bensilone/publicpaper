@@ -850,6 +850,39 @@ class UptimeSuggestion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AssignmentFrontierState(Base):
+    """One row: frontier generation, stored in-progress count, and capture time."""
+
+    __tablename__ = "assignment_frontier_state"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    in_progress_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    paper_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AssignmentFrontier(Base):
+    """Papers closest to confirming. Assignment reads this table and does not rank."""
+
+    __tablename__ = "assignment_frontier"
+    __table_args__ = (
+        Index("ix_assignment_frontier_generation_band_rank", "generation", "band", "rank"),
+        Index("ix_assignment_frontier_generation_paper", "generation", "paper_id"),
+    )
+
+    paper_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, primary_key=True)
+    band: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    remaining: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    open_items: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    open_nonref: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    needs_second_family: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sample_key: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AssignmentCohortCache(Base):
     """Unused finish-first cache table left in place after the assignment revert.
 

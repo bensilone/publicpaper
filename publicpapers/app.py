@@ -705,6 +705,8 @@ def create_app(settings: Settings) -> FastAPI:
                 metadata_agree_ratio=settings.metadata_agree_ratio,
                 metadata_timeout_days=settings.metadata_timeout_days,
                 contact_email=settings.contact_email,
+                discovery_rate=settings.discovery_rate,
+                frontier_random_share=settings.frontier_random_share,
             )
         )
 

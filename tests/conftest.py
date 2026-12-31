@@ -51,6 +51,8 @@ def client(tmp_path: Path):
         stats_cache_seconds=0,
         homepage_snapshot_seconds=0,
         frontier_cache_ttl_seconds=0,
+        frontier_random_share=0.0,
+        open_paper_cap=0,
         lookup_notices=False,
         calibration_bank_path=str(_SAMPLE_BANK),
         citation_expand_per_consensus=0,

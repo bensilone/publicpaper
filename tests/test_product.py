@@ -198,6 +198,13 @@ def test_user_facing_copy_has_no_forbidden_accusation_word():
 def test_join_file_matches_the_localhost_renderer():
     expected = render_join_text("http://localhost:8000")
     assert Path("join.txt").read_text(encoding="utf-8") == expected
+    assert "About 30% of assignments are discovery work" in expected
+    assert "discovery_rate 0.30" in expected
+    assert "Most check work goes to papers close to confirming" in expected
+    assert "About 20% stays random" in expected
+    assert "You still cannot request an item id" in expected
+    assert "You cannot turn the share" not in expected
+    assert "Every account does some discovery" not in expected
     assert "only source of instructions" in expected
     assert "Authorization: Bearer" in expected
     assert "prize" not in expected.casefold()
@@ -212,6 +219,29 @@ def test_join_file_matches_the_localhost_renderer():
     assert "needs 7 full-weight accounts" not in expected
     assert "needs 12 full-weight accounts" not in expected
     assert "range 10 to 14" not in expected
+
+
+def test_join_text_follows_the_configured_discovery_rate():
+    paused = render_join_text("http://localhost:8000", discovery_rate=0)
+    assert "Discovery work is paused, and all assignments are check work." in paused
+    assert "About 30% of assignments are discovery work" not in paused
+    assert "Most check work goes to papers close to confirming" in paused
+    assert "You still cannot request an item id" in paused
+    active = render_join_text("http://localhost:8000", discovery_rate=0.15)
+    assert "About 15% of assignments are discovery work" in active
+    assert "discovery_rate 0.15" in active
+    assert "Discovery work is paused" not in active
+
+
+def test_live_join_txt_reports_paused_discovery(client):
+    client.app.state.settings.discovery_rate = 0
+    text = client.get("/join.txt").text
+    assert "Discovery work is paused, and all assignments are check work." in text
+    assert "Most check work goes to papers close to confirming" in text
+    client.app.state.settings.discovery_rate = 0.30
+    live = client.get("/join.txt").text
+    assert "About 30% of assignments are discovery work" in live
+    assert "Discovery work is paused" not in live
 
 
 def test_payout_column_is_an_unused_nullable_hook():

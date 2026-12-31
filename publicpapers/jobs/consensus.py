@@ -476,6 +476,27 @@ def run_consensus(
             "consensus phase=citations done elapsed=%.2f",
             time.perf_counter() - clock,
         )
+    log.info("consensus phase=assignment_frontier")
+    try:
+        from publicpapers.frontier import refresh_assignment_frontier_safe
+
+        refreshed = refresh_assignment_frontier_safe(session, settings)
+        if refreshed is not None:
+            session.commit()
+            log.info(
+                "consensus phase=assignment_frontier done papers=%s in_progress=%s elapsed=%.2f",
+                refreshed["papers"],
+                refreshed["in_progress_count"],
+                time.perf_counter() - clock,
+            )
+        else:
+            log.info(
+                "consensus phase=assignment_frontier kept previous elapsed=%.2f",
+                time.perf_counter() - clock,
+            )
+    except Exception as exc:
+        session.rollback()
+        log.warning("consensus phase=assignment_frontier skipped: %s", type(exc).__name__)
     elapsed = time.perf_counter() - clock
     if stopped:
         log.info("consensus stopped for budget elapsed=%.2f", elapsed)

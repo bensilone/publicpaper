@@ -7,7 +7,7 @@ from publicpapers.checks.references import (
     reference_result,
     work_from_crossref,
 )
-from publicpapers.labels import CONSISTENT, REFERENCE_METADATA_MISMATCH, REFERENCE_UNRESOLVED
+from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, REFERENCE_METADATA_MISMATCH
 from publicpapers.resolver import CrossrefResolver
 
 
@@ -55,7 +55,7 @@ def test_missing_space_in_crossref_given_name_still_matches():
             "issued": {"date-parts": [[2000]]},
         }
     )
-    assert work.authors[-1] == "J. Keith Ord"
+    assert work.authors[-1] == "Ord, J. Keith"
     ok, _score, matched, count = authors_match(["Balkin SD", "Ord JK"], work.authors, et_al=False)
     assert (ok, matched, count) == (True, 2, 2)
     label, evidence = reference_result(
@@ -119,8 +119,9 @@ def test_doi_less_book_review_is_unresolved_not_a_mismatch():
         {"check": "reference", "title": BOOK, "authors": ["Snijders TAB", "Bosker RJ"], "year": 2012},
         work,
     )
-    assert label == REFERENCE_UNRESOLVED
+    assert label == NOT_APPLICABLE
     assert evidence["resolved"] is False
+    assert evidence["miss_reason"]
 
 
 def test_doi_less_search_prefers_the_edition_whose_authors_match():

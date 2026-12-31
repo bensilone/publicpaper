@@ -857,16 +857,15 @@ def create_app(settings: Settings) -> FastAPI:
             status = None
         if kind == "":
             kind = None
-        # The unfiltered first page may be cached. A filter, another page, or a
-        # bad value is checked against the database, or rejected with 422.
-        cached = page == 1 and limit == 10 and status is None and kind is None
+        # The unfiltered first page may reuse its payload. Other pages reuse
+        # the matching count for the same short window, then read that page.
         return recent_findings(
             session,
             page=page,
             limit=limit,
             status=status,
             kind=kind,
-            cache_seconds=settings.stats_cache_seconds if cached else 0,
+            cache_seconds=settings.stats_cache_seconds,
         )
 
     @app.get("/findings", response_class=HTMLResponse)

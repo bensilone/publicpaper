@@ -479,11 +479,13 @@ def test_frontier_queries_stay_bounded(client):
         if "group by" in statement.lower() and "papers.confirmed_at" in statement.lower()
     ]
     assert progress_sql == []
-    # SQLAlchemy may emit OFFSET 0 with LIMIT. A pool walk would use a large offset.
+    # SQLAlchemy may emit a bound OFFSET with LIMIT. A pool walk would use a
+    # large literal offset. The frontier paper walk pages with a bound offset.
     for statement in seen:
         upper = statement.upper()
         if "OFFSET" in upper:
-            assert "OFFSET ?" in upper or "OFFSET 0" in upper
+            assert "LIMIT" in upper
+            assert "OFFSET ?" in upper or "OFFSET 0" in upper or "OFFSET %(" in upper
 
 
 def test_frontier_indexes_build_concurrently_without_blocking_writers(client):

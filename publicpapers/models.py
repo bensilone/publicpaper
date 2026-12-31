@@ -898,6 +898,12 @@ class AssignmentFrontierItem(Base):
             "paper_rank",
             "sample_key",
         ),
+        Index(
+            "ix_assignment_frontier_items_generation_paper",
+            "generation",
+            "paper_id",
+            "kind",
+        ),
     )
 
     item_id: Mapped[str] = mapped_column(String(36), primary_key=True)

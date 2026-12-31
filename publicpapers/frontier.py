@@ -356,7 +356,25 @@ def _candidate_rows(session: Session, chosen: list[dict]) -> list[dict]:
                 item["sample_key"],
             )
         )
-        for item in items[:_CANDIDATES_PER_PAPER]:
+        # Keep one item of each open kind so a kind filter still has a row
+        # after the finish-first slots fill with the other kinds.
+        chosen_items: list[dict] = []
+        seen_kinds: set[str] = set()
+        seen_ids: set[str] = set()
+        for item in items:
+            if item["kind"] in seen_kinds:
+                continue
+            chosen_items.append(item)
+            seen_kinds.add(item["kind"])
+            seen_ids.add(item["item_id"])
+        for item in items:
+            if len(chosen_items) >= max(_CANDIDATES_PER_PAPER, len(seen_kinds)):
+                break
+            if item["item_id"] in seen_ids:
+                continue
+            chosen_items.append(item)
+            seen_ids.add(item["item_id"])
+        for item in chosen_items:
             picked.append(
                 {
                     "item_id": item["item_id"],
@@ -552,6 +570,7 @@ def read_frontier_band(
     band: int,
     *,
     limit: int,
+    offset: int = 0,
 ) -> list[str]:
     """One stored band, closest rank first. Bounded indexed read."""
     if not frontier_table_ready(session, settings):
@@ -566,6 +585,7 @@ def read_frontier_band(
             AssignmentFrontier.band == int(band),
         )
         .order_by(AssignmentFrontier.rank)
+        .offset(max(0, int(offset)))
         .limit(max(1, int(limit)))
     )
     return list(rows)
@@ -619,6 +639,36 @@ def read_frontier_candidates(
             .limit(max(1, int(limit)))
         )
     )
+
+
+def read_frontier_candidates_for_papers(
+    session: Session,
+    settings: Settings,
+    paper_ids: list[str],
+    *,
+    kinds: list[str] | None = None,
+) -> list[AssignmentFrontierItem]:
+    """Candidate items for the papers this assignment already selected.
+
+    The read stays on the frontier item index and stops at the stored
+    candidates for those papers. It does not scan the rest of the band.
+    """
+    if not paper_ids or not frontier_table_ready(session, settings):
+        return []
+    state = load_frontier_state(session)
+    if state is None:
+        return []
+    statement = select(AssignmentFrontierItem).where(
+        AssignmentFrontierItem.generation == state.generation,
+        AssignmentFrontierItem.paper_id.in_(paper_ids),
+    )
+    if kinds:
+        statement = statement.where(AssignmentFrontierItem.kind.in_(kinds))
+    statement = statement.order_by(
+        AssignmentFrontierItem.paper_rank,
+        AssignmentFrontierItem.sample_key,
+    ).limit(max(1, len(paper_ids) * _CANDIDATES_PER_PAPER))
+    return list(session.scalars(statement))
 
 
 def should_try_frontier(settings: Settings) -> bool:

@@ -277,6 +277,94 @@ def _one_assignment(base_url: str, worker: int) -> tuple[float, int]:
     return elapsed, status
 
 
+def seed_findings(engine, *, papers: int = 400) -> dict:
+    """Confirm a slice of papers so /api/findings/recent has flagged rows to page."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE papers
+                SET confirmed_at = NOW() - interval '2 days'
+                WHERE id IN (
+                  SELECT id FROM papers
+                  WHERE confirmed_at IS NULL
+                  ORDER BY id
+                  LIMIT :papers
+                )
+                """
+            ),
+            {"papers": papers},
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE items
+                SET confirmed_at = NOW() - interval '1 day',
+                    confirmed_label = CASE
+                      WHEN kind = 'reference' THEN 'reference_unresolved'
+                      ELSE 'inconsistent'
+                    END,
+                    confirmed_evidence = '{"check":"reported_mean"}'::jsonb
+                WHERE paper_id IN (SELECT id FROM papers WHERE confirmed_at IS NOT NULL)
+                  AND confirmed_at IS NULL
+                  AND kind IN ('statistic', 'reference')
+                """
+            )
+        )
+        conn.execute(text("ANALYZE papers"))
+        conn.execute(text("ANALYZE items"))
+        flagged = conn.execute(
+            text(
+                """
+                SELECT count(*) FROM items
+                WHERE confirmed_label IN ('inconsistent', 'reference_unresolved')
+                """
+            )
+        ).scalar()
+    return {"confirmed_papers": papers, "flagged_items": int(flagged or 0)}
+
+
+def _one_findings_page(base_url: str, page: int) -> tuple[float, int]:
+    request = Request(
+        base_url.rstrip("/")
+        + f"/api/findings/recent?status=flagged&limit=50&page={page}",
+        method="GET",
+    )
+    started = time.perf_counter()
+    try:
+        with urlopen(request, timeout=30) as response:
+            response.read()
+            status = response.status
+    except HTTPError as exc:
+        return time.perf_counter() - started, int(exc.code)
+    except URLError:
+        return time.perf_counter() - started, 0
+    return time.perf_counter() - started, status
+
+
+def run_findings_load(base_url: str, *, requests: int, concurrency: int) -> dict:
+    latencies: list[float] = []
+    statuses: dict[int, int] = {}
+    started = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = [
+            pool.submit(_one_findings_page, base_url, (index % 22) + 1)
+            for index in range(requests)
+        ]
+        for future in as_completed(futures):
+            elapsed, status = future.result()
+            latencies.append(elapsed)
+            statuses[status] = statuses.get(status, 0) + 1
+    return {
+        "requests": requests,
+        "concurrency": concurrency,
+        "wall_seconds": round(time.perf_counter() - started, 3),
+        "p50_seconds": round(_percentile(latencies, 0.50), 3),
+        "p95_seconds": round(_percentile(latencies, 0.95), 3),
+        "statuses": statuses,
+    }
+
+
 def run_load(base_url: str, *, requests: int, concurrency: int, workers: int) -> dict:
     # Warm contributor rows so the timed loop is assignment work.
     for index in range(1, workers + 1):
@@ -322,7 +410,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", default=os.environ.get("PUBLICPAPERS_DATABASE_URL", ""))
     parser.add_argument("--base-url", default="")
     parser.add_argument("--seed", action="store_true")
+    parser.add_argument("--seed-findings", action="store_true")
     parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--findings-requests", type=int, default=0)
+    parser.add_argument("--findings-concurrency", type=int, default=10)
     parser.add_argument("--papers", type=int, default=DEFAULT_PAPERS)
     parser.add_argument("--items", type=int, default=DEFAULT_ITEMS)
     parser.add_argument("--submissions", type=int, default=DEFAULT_SUBMISSIONS)
@@ -345,6 +436,10 @@ def main(argv: list[str] | None = None) -> int:
             submissions=args.submissions,
             workers=args.workers,
         )
+    if args.seed_findings:
+        if engine is None:
+            raise SystemExit("--seed-findings needs --database-url or PUBLICPAPERS_DATABASE_URL")
+        report["findings_seed"] = seed_findings(engine)
     if args.refresh:
         if engine is None:
             raise SystemExit("--refresh needs --database-url or PUBLICPAPERS_DATABASE_URL")
@@ -356,6 +451,12 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=args.concurrency,
             workers=args.workers,
         )
+        if args.findings_requests:
+            report["findings"] = run_findings_load(
+                args.base_url,
+                requests=args.findings_requests,
+                concurrency=args.findings_concurrency,
+            )
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 

@@ -604,6 +604,9 @@ def test_findings_recent_rejects_a_bad_query(client):
     page = client.get("/api/findings/recent", params={"page": 0})
     assert page.status_code == 422
     assert page.json()["error"] == "bad_page"
+    deep = client.get("/api/findings/recent", params={"page": 41})
+    assert deep.status_code == 422
+    assert deep.json()["error"] == "bad_page"
     limit = client.get("/api/findings/recent", params={"limit": 51})
     assert limit.status_code == 422
     assert limit.json()["error"] == "bad_page"

@@ -16,9 +16,9 @@ from publicpapers.ledger import (
     backfill_confirmed_checks,
     verify_chain,
 )
-from publicpapers.models import Contribution, Item, Lead, OpenQuestion
+from publicpapers.models import Contribution, Contributor, Item, Lead, Lease, OpenQuestion, Submission
 from publicpapers.service import new_id, utcnow
-from tests.test_api import add_paper, auth, lease_and_submit, make_user
+from tests.test_api import add_paper, auth, confirm_model, lease_and_submit, make_user
 
 PASSAGE = "The study leaves open whether 12 free parameters fit a larger sample."
 QUESTION = "Does a 12-parameter model fit a larger sample?"
@@ -243,13 +243,29 @@ def test_proposer_cannot_reproduce_and_thresholds_publish_or_retire(client):
     for index in range(REPRODUCE_TO_PUBLISH - 1):
         name = f"rep{index}"
         make_user(client, name)
-        assert lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced").status_code == 200
+        assert (
+            lease_and_submit(
+                client, name, reproduction_id, body, CLAIM, label="reproduced", model=confirm_model(index)
+            ).status_code
+            == 200
+        )
         again = lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced")
         assert again.status_code == 409
         assert again.json()["error"] == "already_submitted"
     assert client.get("/api/discoveries").json()["findings"] == []
     make_user(client, "rep-last")
-    assert lease_and_submit(client, "rep-last", reproduction_id, body, CLAIM, label="reproduced").status_code == 200
+    assert (
+        lease_and_submit(
+            client,
+            "rep-last",
+            reproduction_id,
+            body,
+            CLAIM,
+            label="reproduced",
+            model=confirm_model(REPRODUCE_TO_PUBLISH - 1),
+        ).status_code
+        == 200
+    )
     public = client.get("/api/discoveries").json()["findings"]
     assert len(public) == 1
     assert public[0]["claim"] == CLAIM
@@ -265,6 +281,214 @@ def test_proposer_cannot_reproduce_and_thresholds_publish_or_retire(client):
     page = client.get("/new-research")
     assert CLAIM in page.text
     assert 'href="/contributors/author"' in page.text
+
+
+def _private_lead(client, doi: str, prefix: str) -> str:
+    item_id, _paper = _question_item(client, doi=doi)
+    for index in range(AGREE_TO_QUEUE):
+        assert _propose(client, f"{prefix}q{index}", item_id).status_code == 200
+    session = client.app.state.Session()
+    try:
+        discovery_id = session.scalar(select(Item.id).where(Item.kind == "discovery"))
+    finally:
+        session.close()
+    make_user(client, f"{prefix}-author")
+    assert (
+        lease_and_submit(
+            client,
+            f"{prefix}-author",
+            discovery_id,
+            {
+                "check": "discovery",
+                "verdict": "lead",
+                "claim": CLAIM,
+                "reasoning": "Read from the passage.",
+                "materials": [{"doi": doi, "pinned_version": "abc"}],
+                "how_to_check": "Read the pinned record.",
+            },
+            PASSAGE,
+            label="lead",
+        ).status_code
+        == 200
+    )
+    session = client.app.state.Session()
+    try:
+        return session.scalar(select(Item.id).where(Item.kind == "reproduction", Item.text.contains(CLAIM)))
+    finally:
+        session.close()
+
+
+def _reproduce(client, name: str, reproduction_id: str, model: str):
+    make_user(client, name)
+    return lease_and_submit(
+        client,
+        name,
+        reproduction_id,
+        {
+            "check": "reproduction",
+            "verdict": "reproduced",
+            "explanation": "The count matches the passage.",
+        },
+        CLAIM,
+        label="reproduced",
+        model=model,
+    )
+
+
+def test_discovery_publish_defaults_are_four_accounts_and_two_families(monkeypatch):
+    from publicpapers.config import Settings
+
+    monkeypatch.delenv("PUBLICPAPERS_DISCOVERY_REPRODUCE_TO_PUBLISH", raising=False)
+    monkeypatch.delenv("PUBLICPAPERS_DISCOVERY_MIN_MODEL_FAMILIES", raising=False)
+    settings = Settings()
+    assert settings.discovery_reproduce_to_publish == 4
+    assert settings.discovery_min_model_families == 2
+    monkeypatch.setenv("PUBLICPAPERS_DISCOVERY_REPRODUCE_TO_PUBLISH", "6")
+    monkeypatch.setenv("PUBLICPAPERS_DISCOVERY_MIN_MODEL_FAMILIES", "3")
+    overridden = Settings()
+    assert overridden.discovery_reproduce_to_publish == 6
+    assert overridden.discovery_min_model_families == 3
+
+
+def test_four_accounts_two_families_publish_a_lead(client):
+    reproduction_id = _private_lead(client, "10.9/publish-four", "p4")
+    for index in range(3):
+        assert _reproduce(client, f"p4r{index}", reproduction_id, confirm_model(index)).status_code == 200
+    assert client.get("/api/discoveries").json()["findings"] == []
+    assert _reproduce(client, "p4r-last", reproduction_id, confirm_model(3)).status_code == 200
+    findings = client.get("/api/discoveries").json()["findings"]
+    assert len(findings) == 1
+    assert findings[0]["claim"] == CLAIM
+
+
+def test_four_accounts_one_family_does_not_publish(client):
+    reproduction_id = _private_lead(client, "10.9/one-family", "onefam")
+    for index in range(4):
+        assert _reproduce(client, f"onefam{index}", reproduction_id, "claude-sonnet-4").status_code == 200
+    assert client.get("/api/discoveries").json()["findings"] == []
+    session = client.app.state.Session()
+    try:
+        assert session.scalar(select(Lead).where(Lead.claim == CLAIM)).status == "private"
+    finally:
+        session.close()
+
+
+def test_three_accounts_do_not_publish(client):
+    reproduction_id = _private_lead(client, "10.9/three-accounts", "three")
+    for index in range(3):
+        assert _reproduce(client, f"three{index}", reproduction_id, confirm_model(index)).status_code == 200
+    assert client.get("/api/discoveries").json()["findings"] == []
+    session = client.app.state.Session()
+    try:
+        assert session.scalar(select(Lead).where(Lead.claim == CLAIM)).status == "private"
+    finally:
+        session.close()
+
+
+def test_open_challenge_does_not_publish(client):
+    reproduction_id = _private_lead(client, "10.9/open-challenge", "chal")
+    for index in range(3):
+        assert _reproduce(client, f"chalr{index}", reproduction_id, confirm_model(index)).status_code == 200
+    make_user(client, "chal-critic")
+    session = client.app.state.Session()
+    try:
+        lead = session.scalar(select(Lead).where(Lead.relation == "lead"))
+        critic = session.scalar(select(Contributor).where(Contributor.github_login == "chal-critic"))
+        session.add(
+            Lead(
+                id=new_id(),
+                question_id=lead.question_id,
+                paper_id=lead.paper_id,
+                proposer_id=critic.id,
+                relation="challenge",
+                parent_id=lead.id,
+                claim="The printed sample does not support that fit.",
+                reasoning="Read from the passage.",
+                materials=[],
+                how_to_check="Read the passage again.",
+                status="private",
+                created_at=utcnow(),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    assert _reproduce(client, "chalr-last", reproduction_id, confirm_model(3)).status_code == 200
+    assert client.get("/api/discoveries").json()["findings"] == []
+    session = client.app.state.Session()
+    try:
+        lead = session.scalar(select(Lead).where(Lead.relation == "lead"))
+        challenge = session.scalar(select(Lead).where(Lead.relation == "challenge"))
+        assert lead.status == "private"
+        assert challenge.status == "private"
+    finally:
+        session.close()
+
+
+def test_lead_retired_for_failures_does_not_publish(client):
+    from publicpapers.discovery import sync_reproduction_state
+
+    reproduction_id = _private_lead(client, "10.9/retired-block", "ret")
+    fail_body = {
+        "check": "reproduction",
+        "verdict": "failed_to_reproduce",
+        "explanation": "The passage does not support that fit.",
+    }
+    for index in range(FAIL_TO_RETIRE):
+        name = f"retfail{index}"
+        make_user(client, name)
+        assert (
+            lease_and_submit(client, name, reproduction_id, fail_body, CLAIM, label="failed_to_reproduce").status_code
+            == 200
+        )
+    session = client.app.state.Session()
+    try:
+        lead = session.scalar(select(Lead).where(Lead.relation == "lead"))
+        item = session.get(Item, reproduction_id)
+        assert lead.status == "retired"
+        for index in range(4):
+            name = f"retrep{index}"
+            make_user(client, name)
+            person = session.scalar(select(Contributor).where(Contributor.github_login == name))
+            lease = Lease(
+                id=new_id(),
+                contributor_id=person.id,
+                item_id=reproduction_id,
+                created_at=utcnow(),
+                expires_at=utcnow(),
+                submitted_at=utcnow(),
+            )
+            session.add(lease)
+            session.flush()
+            session.add(
+                Submission(
+                    id=new_id(),
+                    contributor_id=person.id,
+                    item_id=reproduction_id,
+                    lease_id=lease.id,
+                    model=confirm_model(index),
+                    quote=CLAIM,
+                    extraction={
+                        "check": "reproduction",
+                        "verdict": "reproduced",
+                        "explanation": "The count matches the passage.",
+                    },
+                    bot_label="reproduced",
+                    server_label="reproduced",
+                    server_evidence={"check": "reproduction", "verdict": "reproduced"},
+                    fingerprint=f"retired-{index}",
+                    created_at=utcnow(),
+                    touched_at=utcnow(),
+                )
+            )
+        session.flush()
+        sync_reproduction_state(session, item, client.app.state.settings)
+        session.commit()
+        lead = session.scalar(select(Lead).where(Lead.relation == "lead"))
+        assert lead.status == "retired"
+    finally:
+        session.close()
+    assert client.get("/api/discoveries").json()["findings"] == []
 
 
 def test_five_failures_retire_a_lead_privately(client):
@@ -1035,7 +1259,12 @@ def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
     for index in range(REPRODUCE_TO_PUBLISH - 1):
         name = f"aqr{index}"
         make_user(client, name)
-        assert lease_and_submit(client, name, reproduction_id, body, CLAIM, label="reproduced").status_code == 200
+        assert (
+            lease_and_submit(
+                client, name, reproduction_id, body, CLAIM, label="reproduced", model=confirm_model(index)
+            ).status_code
+            == 200
+        )
     assert client.get("/api/discoveries").json()["findings"] == []
     make_user(client, "aq-last")
     parked = lease_and_submit(
@@ -1056,7 +1285,15 @@ def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
     assert mismatched.json()["error"] == "bad_label"
     assert "not_applicable" in mismatched.json()["message"]
     make_user(client, "aq-seventh")
-    seventh = lease_and_submit(client, "aq-seventh", reproduction_id, body, CLAIM, label="reproduced")
+    seventh = lease_and_submit(
+        client,
+        "aq-seventh",
+        reproduction_id,
+        body,
+        CLAIM,
+        label="reproduced",
+        model=confirm_model(REPRODUCE_TO_PUBLISH - 1),
+    )
     assert seventh.status_code == 200, seventh.text
     published = client.get("/api/discoveries").json()["findings"]
     assert len(published) == 1
@@ -1070,7 +1307,7 @@ def test_amending_a_reproduction_label_updates_publish_state(client, caplog):
             select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")
         )
         item = session.get(Item, reproduction_id)
-        sync_reproduction_state(session, item)
+        sync_reproduction_state(session, item, client.app.state.settings)
         session.commit()
         again = session.scalar(
             select(func.count()).select_from(Contribution).where(Contribution.role == "reproduced")

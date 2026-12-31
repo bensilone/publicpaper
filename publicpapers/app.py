@@ -40,7 +40,7 @@ from publicpapers.homepage import (
     warm_homepage_snapshot,
 )
 from publicpapers.device_auth import poll_device_flow, start_device_flow
-from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
+from publicpapers.discovery import FAIL_TO_RETIRE
 from publicpapers.jointext import agent_prompt, display_number, render_join_text
 from publicpapers.labels import LABEL_DETAIL, is_citation_note, is_flag, is_substantive_flag, label_text
 from publicpapers.logsetup import configure_logging
@@ -1216,7 +1216,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "metadata_agree_touches": display_number(settings.metadata_agree_touches),
                 "metadata_agree_percent": percent,
                 "metadata_timeout_days": display_number(settings.metadata_timeout_days),
-                "reproduce_to_publish": REPRODUCE_TO_PUBLISH,
+                "reproduce_to_publish": display_number(settings.discovery_reproduce_to_publish),
+                "discovery_min_model_families": display_number(settings.discovery_min_model_families),
                 "fail_to_retire": FAIL_TO_RETIRE,
                 "min_filter_pool_size": display_number(settings.min_filter_pool_size),
                 "max_parallel_leases": display_number(settings.max_parallel_leases),
@@ -2595,6 +2596,7 @@ def create_app(settings: Settings) -> FastAPI:
             contributor,
             submission_id,
             body.label,
+            settings,
         )
 
     @app.get("/api/submissions/{submission_id}")

@@ -3,14 +3,18 @@
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select, text
+from sqlalchemy.dialects import postgresql, sqlite
 
 from publicpapers.config import Settings
 from publicpapers.models import Contributor, Item, Paper, SiteReport, Submission
 from publicpapers.service import (
     WITHDRAW_VOID_PREFIX,
+    _item_is_assignable,
+    blocking_submitted_item_ids,
     new_id,
     restore_voided_submissions,
+    submission_blocks_assignment_row,
     utcnow,
     void_submission,
 )
@@ -352,3 +356,357 @@ def test_enabled_join_documents_withdraw(client):
     join = client.get("/join.txt").text
     assert "POST http://localhost:8000/api/submissions/<submission_id>/withdraw" in join
     assert "items" in join
+
+
+def _refresh_frontier(client) -> None:
+    from publicpapers.frontier import refresh_assignment_frontier
+
+    session = client.app.state.Session()
+    try:
+        refresh_assignment_frontier(session, client.app.state.settings)
+        session.commit()
+    finally:
+        session.close()
+
+
+def _assign(client, name: str):
+    _refresh_frontier(client)
+    return client.post("/api/assignments", headers=auth(name), json={})
+
+
+def _contributor(session, name: str) -> Contributor:
+    row = session.scalar(select(Contributor).where(Contributor.github_login == name))
+    assert row is not None
+    return row
+
+
+def test_blocking_row_rule_matches_the_previous_sql_predicate():
+    assert submission_blocks_assignment_row(None, None) is True
+    assert submission_blocks_assignment_row(None, "withdrawn: ignored") is True
+    assert submission_blocks_assignment_row(utcnow(), None) is True
+    assert submission_blocks_assignment_row(utcnow(), "admin: kept") is True
+    assert submission_blocks_assignment_row(utcnow(), "quote_not_in_source") is True
+    assert submission_blocks_assignment_row(utcnow(), "item reopened for full resubmission") is True
+    assert submission_blocks_assignment_row(utcnow(), f"{WITHDRAW_VOID_PREFIX} {REASON}") is False
+
+
+def test_self_withdraw_allows_the_same_account_to_be_assigned_again(client):
+    _enable(client)
+    item_id = add_paper(client, doi="10.1/withdraw-reassign", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    make_user(client, "withdraw-reassign")
+    posted = lease_and_submit(
+        client,
+        "withdraw-reassign",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        MEAN_OK,
+    )
+    assert posted.status_code == 200, posted.text
+    blocked = _assign(client, "withdraw-reassign")
+    assert blocked.status_code == 404
+    assert blocked.json()["error"] == "no_items"
+    withdrawn = _withdraw(client, "withdraw-reassign", posted.json()["submission_id"])
+    assert withdrawn.status_code == 200, withdrawn.text
+    again = _assign(client, "withdraw-reassign")
+    assert again.status_code == 200, again.text
+    assert again.json()["item"]["id"] == item_id
+
+
+def test_operator_and_other_voids_still_block_assignment(client):
+    item_id = add_paper(client, doi="10.1/void-blocks", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    make_user(client, "void-blocks")
+    posted = lease_and_submit(
+        client,
+        "void-blocks",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        MEAN_OK,
+    )
+    submission_id = posted.json()["submission_id"]
+    session = client.app.state.Session()
+    try:
+        void_submission(
+            session,
+            client.app.state.storage,
+            client.app.state.settings,
+            submission_id,
+            "operator kept the audit row",
+        )
+        session.commit()
+        contributor = _contributor(session, "void-blocks")
+        item = session.get(Item, item_id)
+        assert item is not None
+        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert _item_is_assignable(session, item, contributor, client.app.state.settings, utcnow()) is False
+    finally:
+        session.close()
+    blocked = _assign(client, "void-blocks")
+    assert blocked.status_code == 404
+    assert blocked.json()["error"] == "no_items"
+    session = client.app.state.Session()
+    try:
+        contributor = _contributor(session, "void-blocks")
+        row = session.get(Submission, submission_id)
+        row.void_reason = "quote_not_in_source"
+        session.commit()
+        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        row.void_reason = None
+        session.commit()
+        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        row.voided_at = None
+        row.void_reason = None
+        session.commit()
+        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+    finally:
+        session.close()
+
+
+def test_withdrawn_then_resubmitted_row_still_blocks(client):
+    _enable(client)
+    item_id = add_paper(client, doi="10.1/withdraw-resubmit-block", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    make_user(client, "withdraw-resubmit-block")
+    first = lease_and_submit(
+        client,
+        "withdraw-resubmit-block",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        MEAN_OK,
+    )
+    assert _withdraw(client, "withdraw-resubmit-block", first.json()["submission_id"]).status_code == 200
+    second = lease_and_submit(
+        client,
+        "withdraw-resubmit-block",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        MEAN_OK,
+    )
+    assert second.status_code == 200, second.text
+    session = client.app.state.Session()
+    try:
+        contributor = _contributor(session, "withdraw-resubmit-block")
+        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+    finally:
+        session.close()
+    blocked = _assign(client, "withdraw-resubmit-block")
+    assert blocked.status_code == 404
+    assert blocked.json()["error"] == "no_items"
+
+
+def test_assignment_lookup_keeps_the_void_filter_off_the_submissions_probe(client):
+    """The contributor/item lookup stays index-friendly.
+
+    Assignment used to put
+    ``voided_at IS NULL OR void_reason IS NULL OR void_reason NOT LIKE 'withdrawn:%'``
+    on the submissions anti-join. Postgres then seq-scanned submissions.
+    The lookup now reads contributor_id (and item_id) only. Self-withdrawn
+    rows are dropped from that small result in Python.
+    """
+    item_id = add_paper(client, doi="10.1/withdraw-plan", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    make_user(client, "withdraw-plan-seed")
+    posted = lease_and_submit(
+        client,
+        "withdraw-plan-seed",
+        item_id,
+        {"check": "grim", "mean": "5.20", "n": 10},
+        MEAN_OK,
+    )
+    assert posted.status_code == 200, posted.text
+    make_user(client, "withdraw-plan-reader")
+    engine = client.app.state.engine
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        drawn = _assign(client, "withdraw-plan-reader")
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    assert drawn.status_code == 200, drawn.text
+    submission_sql = [statement for statement in seen if "submissions" in statement.lower()]
+    assert submission_sql
+    lookup_sql = [
+        statement
+        for statement in submission_sql
+        if "voided_at" in statement.lower() and "void_reason" in statement.lower()
+    ]
+    assert lookup_sql
+    for statement in lookup_sql:
+        lowered = statement.lower()
+        where = lowered.split("where", 1)[-1]
+        assert "void_reason" not in where, statement
+        assert "withdrawn:" not in where, statement
+        assert "contributor_id" in where, statement
+
+    probe = select(
+        Submission.item_id,
+        Submission.voided_at,
+        Submission.void_reason,
+    ).where(Submission.contributor_id == "contributor")
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = str(probe.compile(dialect=dialect)).lower()
+        where = compiled.split("where", 1)[-1]
+        assert "contributor_id" in where
+        assert "void_reason" not in where
+        assert "voided_at" not in where
+
+
+def test_postgres_blocking_lookup_uses_contributor_item_index(client):
+    import pytest
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("contributor/item plan is a postgres check")
+    from publicpapers.db import init_db
+
+    init_db(engine, corpus_indexes=False)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO papers (
+                  id, title, authors, year, field, source, public, content_hash,
+                  storage_key, byte_size, retracted, created_at
+                ) VALUES (
+                  'p-void-plan', 'Plan paper', '[]'::json, 2020, 'biology', 'pmc_oa',
+                  true, 'sha256:void-plan', '', 1, false, NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO contributors (
+                  id, github_id, github_login, created_at, fields, kinds, recency,
+                  test_correct, test_total
+                ) VALUES
+                  ('c-void-noise', 'noise', 'void-noise', NOW(), '[]'::json, '[]'::json, 'any', 0, 0),
+                  ('c-void-target', 'target', 'void-target', NOW(), '[]'::json, '[]'::json, 'any', 0, 0)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO items (
+                  id, paper_id, kind, position, text, is_hidden_test, supporter_count,
+                  needs_text_repair, sample_key
+                )
+                SELECT
+                  lpad(i::text, 36, 'i'),
+                  'p-void-plan',
+                  'statistic',
+                  i,
+                  'mean 5.20 n 10',
+                  false,
+                  0,
+                  false,
+                  i
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO leases (
+                  id, contributor_id, item_id, created_at, expires_at, submitted_at
+                )
+                SELECT
+                  lpad(i::text, 36, 'l'),
+                  'c-void-noise',
+                  lpad(i::text, 36, 'i'),
+                  NOW(),
+                  NOW() + interval '30 minutes',
+                  NOW()
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO submissions (
+                  id, contributor_id, item_id, lease_id, model, quote, extraction,
+                  bot_label, server_label, server_evidence, fingerprint,
+                  in_confirmed_result, created_at, voided_at, void_reason
+                )
+                SELECT
+                  lpad(i::text, 36, 's'),
+                  'c-void-noise',
+                  lpad(i::text, 36, 'i'),
+                  lpad(i::text, 36, 'l'),
+                  'test-model',
+                  'mean 5.20 n 10',
+                  '{}'::json,
+                  'consistent',
+                  'consistent',
+                  '{}'::json,
+                  lpad(i::text, 64, 'f'),
+                  false,
+                  NOW(),
+                  CASE WHEN i % 17 = 0 THEN NOW() ELSE NULL END,
+                  CASE WHEN i % 17 = 0 THEN 'withdrawn: plan' ELSE NULL END
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO leases (
+                  id, contributor_id, item_id, created_at, expires_at, submitted_at
+                ) VALUES (
+                  'l-void-target', 'c-void-target', lpad('1', 36, 'i'),
+                  NOW(), NOW() + interval '30 minutes', NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO submissions (
+                  id, contributor_id, item_id, lease_id, model, quote, extraction,
+                  bot_label, server_label, server_evidence, fingerprint,
+                  in_confirmed_result, created_at, voided_at, void_reason
+                ) VALUES (
+                  's-void-target', 'c-void-target', lpad('1', 36, 'i'), 'l-void-target',
+                  'test-model', 'mean 5.20 n 10', '{}'::json, 'consistent', 'consistent',
+                  '{}'::json, 'target-fingerprint', false, NOW(), NOW(), 'withdrawn: plan'
+                )
+                """
+            )
+        )
+        conn.execute(text("ANALYZE submissions"))
+        names = {
+            row[0]
+            for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'submissions'"))
+        }
+        assert "ix_submissions_contributor_item_void" in names
+        plan = "\n".join(
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    EXPLAIN
+                    SELECT item_id, voided_at, void_reason
+                    FROM submissions
+                    WHERE contributor_id = 'c-void-target'
+                    """
+                )
+            )
+        )
+    assert "Seq Scan on submissions" not in plan, plan
+    assert any(
+        name in plan
+        for name in (
+            "ix_submissions_contributor_item_void",
+            "ix_submissions_contributor_item",
+            "ix_submissions_contributor_id",
+            "ix_submissions_contributor_created",
+        )
+    ), plan
+

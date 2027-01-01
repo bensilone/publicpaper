@@ -1053,6 +1053,15 @@ def _run_ddl(engine, statement: str) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
+# Assignment loads one contributor's item ids, then filters self-withdrawn
+# rows in Python. INCLUDE lets that lookup stay on the index. SQLite has no
+# INCLUDE, and ix_submissions_contributor_item already covers the same keys.
+_SUBMISSION_VOID_COVERING_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item_void "
+    "ON submissions (contributor_id, item_id) INCLUDE (voided_at, void_reason)"
+)
+
+
 _CORPUS_PAPER_ID_INDEX = """
 CREATE INDEX IF NOT EXISTS ix_corpus_papers_paper_id
 ON corpus_papers (paper_id)
@@ -1094,6 +1103,10 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             if match and _index_exists(conn, match.group(1), engine.dialect.name):
                 continue
             pending.append(statement)
+        if engine.dialect.name == "postgresql" and "submissions" in set(inspect(engine).get_table_names()):
+            match = _INDEX_NAME.search(_SUBMISSION_VOID_COVERING_INDEX)
+            if match and not _index_exists(conn, match.group(1), engine.dialect.name):
+                pending.append(_SUBMISSION_VOID_COVERING_INDEX)
     for statement in pending:
         _run_ddl(engine, statement)
 

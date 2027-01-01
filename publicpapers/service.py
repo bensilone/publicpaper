@@ -1251,25 +1251,56 @@ def _submitted_ids(contributor: Contributor):
     return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
 
 
-def submission_blocks_assignment():
+def submission_blocks_assignment_row(voided_at, void_reason: str | None) -> bool:
     """A live row, or a void that is not a self-withdraw, still blocks a new lease.
 
     Self-withdrawn rows stay for audit. The same account may be assigned the
     item again when the usual lease rules allow it. Operator voids and other
-    sticky voids still occupy the item for that account.
+    sticky voids still occupy the item for that account. A void with no
+    reason still blocks, matching the earlier SQL predicate.
     """
-    return or_(
-        Submission.voided_at.is_(None),
-        Submission.void_reason.is_(None),
-        ~Submission.void_reason.startswith(WITHDRAW_VOID_PREFIX),
-    )
+    if voided_at is None or void_reason is None:
+        return True
+    return not void_reason.startswith(WITHDRAW_VOID_PREFIX)
 
 
-def _blocking_submitted_ids(contributor: Contributor):
-    return select(Submission.item_id).where(
-        Submission.contributor_id == contributor.id,
-        submission_blocks_assignment(),
-    )
+def blocking_submitted_item_ids(
+    session: Session,
+    contributor_id: str,
+    item_ids: list[str] | None = None,
+) -> set[str]:
+    """Item ids this account cannot be assigned again.
+
+    The lookup filters on contributor_id, and on item_id when a bounded list
+    is already in hand. Void columns are read from that small result and
+    self-withdrawn rows are dropped in Python. Assignment anti-joins and
+    NOT IN clauses then use the blocked ids only, so Postgres can stay on
+    ix_submissions_contributor_item or the covering void index.
+    """
+    if item_ids is not None and not item_ids:
+        return set()
+    blocked: set[str] = set()
+    chunks: list[list[str] | None]
+    if item_ids is None:
+        chunks = [None]
+    else:
+        chunks = list(_id_chunks(list(dict.fromkeys(item_ids))))
+    for chunk in chunks:
+        statement = select(
+            Submission.item_id,
+            Submission.voided_at,
+            Submission.void_reason,
+        ).where(Submission.contributor_id == contributor_id)
+        if chunk is not None:
+            statement = statement.where(Submission.item_id.in_(chunk))
+        for item_id, voided_at, void_reason in session.execute(statement):
+            if submission_blocks_assignment_row(voided_at, void_reason):
+                blocked.add(item_id)
+    return blocked
+
+
+def _blocking_submitted_ids(session: Session, contributor: Contributor) -> set[str]:
+    return blocking_submitted_item_ids(session, contributor.id)
 
 
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
@@ -1328,6 +1359,7 @@ def _active_leases(session: Session, item_id: str, now: datetime) -> int:
 
 
 def _eligible_filters(
+    session: Session,
     contributor: Contributor,
     settings: Settings,
     now: datetime,
@@ -1349,11 +1381,13 @@ def _eligible_filters(
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_(None),
         Item.retired_at.is_(None),
-        Item.id.not_in(_blocking_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
         Item.id.not_in(_held_item_ids(contributor, now)),
         Item.id.not_in(busy),
     ]
+    blocking = _blocking_submitted_ids(session, contributor)
+    if blocking:
+        filters.append(Item.id.not_in(blocking))
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
         filters.append(Paper.field.in_(fields))
@@ -1395,7 +1429,7 @@ def _choose_item_on_paper(
     # A newly opened paper can carry discovery units. Those stay on the
     # discovery_rate branch and are not confirmation work.
     filters = [
-        *_eligible_filters(contributor, settings, now, assignment_filter),
+        *_eligible_filters(session, contributor, settings, now, assignment_filter),
         Item.paper_id == paper.id,
         Item.kind.not_in(DISCOVERY_KINDS),
     ]
@@ -1938,16 +1972,8 @@ def _assignable_items(
     released: set[str] = set()
     held: set[str] = set()
     lease_counts: dict[str, int] = {}
+    submitted.update(blocking_submitted_item_ids(session, contributor.id, item_ids))
     for chunk in _id_chunks(item_ids):
-        submitted.update(
-            session.scalars(
-                select(Submission.item_id).where(
-                    Submission.contributor_id == contributor.id,
-                    Submission.item_id.in_(chunk),
-                    submission_blocks_assignment(),
-                )
-            )
-        )
         released.update(
             session.scalars(
                 select(Lease.item_id).where(
@@ -2270,14 +2296,7 @@ def _item_is_assignable(
         return False
     if item.confirmed_at is not None and not item.is_hidden_test:
         return False
-    submitted = session.scalar(
-        select(Submission.id).where(
-            Submission.contributor_id == contributor.id,
-            Submission.item_id == item.id,
-            submission_blocks_assignment(),
-        )
-    )
-    if submitted is not None:
+    if item.id in blocking_submitted_item_ids(session, contributor.id, [item.id]):
         return False
     if item.id in suggester_blocked_item_ids(session, contributor.id):
         return False

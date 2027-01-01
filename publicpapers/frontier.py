@@ -667,16 +667,14 @@ def read_frontier_candidates_for_papers(
     if kinds:
         statement = statement.where(AssignmentFrontierItem.kind.in_(kinds))
     if contributor_id:
-        from publicpapers.service import submission_blocks_assignment
+        from publicpapers.service import blocking_submitted_item_ids
 
-        submitted = exists(
-            select(Submission.id).where(
-                Submission.contributor_id == contributor_id,
-                Submission.item_id == AssignmentFrontierItem.item_id,
-                submission_blocks_assignment(),
-            )
-        )
-        statement = statement.where(~submitted)
+        # Load this contributor's blocking item ids with an indexed lookup,
+        # then keep the void test off the frontier anti-join. Self-withdrawn
+        # rows are dropped from that small result in Python.
+        blocked = blocking_submitted_item_ids(session, contributor_id)
+        if blocked:
+            statement = statement.where(AssignmentFrontierItem.item_id.not_in(blocked))
     statement = statement.order_by(
         AssignmentFrontierItem.paper_rank,
         AssignmentFrontierItem.sample_key,

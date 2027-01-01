@@ -5,6 +5,8 @@
 flags that would change under the note rules.
 `submissions truncation-replay --database-url URL` reports confirmed items
 that would become consistent under a truncation tolerance. It writes nothing.
+`submissions withdraw-replay --database-url URL` estimates confirmation and
+flag changes for operator voids and recent withdrawal requests. It writes nothing.
 `maintenance run` repairs credits, open questions, and code units.
 """
 

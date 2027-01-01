@@ -78,6 +78,7 @@ from publicpapers.service import (
     leaderboard_rows,
     submission_for_contributor,
     submission_outcome,
+    withdraw_own_submission,
     list_confirmed_papers,
     parse_leaderboard_window,
     public_paper,
@@ -185,6 +186,11 @@ class LabelIn(BaseModel):
     label: str
 
 
+class WithdrawIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str
+
+
 class ReleaseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str | None = None
@@ -251,6 +257,8 @@ def _validation_message(path: str) -> str:
         )
     if path.endswith("/label"):
         return "Send JSON with label. The original label is kept. The server outcome does not change."
+    if "/api/submissions/" in path and path.endswith("/withdraw"):
+        return "Send JSON with reason. reason needs at least 10 characters."
     if path == "/api/submissions":
         return (
             "A submission needs JSON with lease_id, model, quote, label, and extraction. "
@@ -718,6 +726,9 @@ def create_app(settings: Settings) -> FastAPI:
                 young_account_item_weight_cap=settings.young_account_item_weight_cap,
                 cluster_min_accounts=settings.cluster_min_accounts,
                 new_account_days=settings.new_account_days,
+                self_withdraw=settings.self_withdraw,
+                self_withdraw_hours=settings.self_withdraw_hours,
+                self_withdraw_limit=settings.self_withdraw_limit,
             )
         )
 
@@ -2638,6 +2649,49 @@ def create_app(settings: Settings) -> FastAPI:
             contributor,
             submission_id,
             body.label,
+        )
+
+    @app.post("/api/submissions/{submission_id}/withdraw")
+    async def api_withdraw_submission(
+        submission_id: str,
+        request: Request,
+        session: Session = Depends(db_session),
+    ):
+        # Off, this path is absent. A missing route is 404 before auth, matching
+        # the service before contributor withdrawal existed.
+        if not settings.self_withdraw:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        token = presented_token(request)
+        contributor = contributor_from_bearer(
+            session,
+            settings,
+            token,
+            dev_created_at=request.headers.get("x-dev-github-created-at"),
+            dev_github_id=request.headers.get("x-dev-github-id"),
+        )
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise ApiError(
+                422,
+                "bad_request",
+                "Send JSON with reason. reason needs at least 10 characters.",
+            ) from exc
+        try:
+            body = WithdrawIn.model_validate(payload)
+        except Exception as exc:
+            raise ApiError(
+                422,
+                "bad_request",
+                "Send JSON with reason. reason needs at least 10 characters.",
+            ) from exc
+        return withdraw_own_submission(
+            session,
+            app.state.storage,
+            settings,
+            contributor,
+            submission_id,
+            body.reason,
         )
 
     @app.get("/api/submissions/{submission_id}")

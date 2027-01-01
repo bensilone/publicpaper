@@ -667,10 +667,13 @@ def read_frontier_candidates_for_papers(
     if kinds:
         statement = statement.where(AssignmentFrontierItem.kind.in_(kinds))
     if contributor_id:
+        from publicpapers.service import submission_blocks_assignment
+
         submitted = exists(
             select(Submission.id).where(
                 Submission.contributor_id == contributor_id,
                 Submission.item_id == AssignmentFrontierItem.item_id,
+                submission_blocks_assignment(),
             )
         )
         statement = statement.where(~submitted)

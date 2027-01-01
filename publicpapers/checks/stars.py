@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.regression import _p_span, _ratio
-from publicpapers.checks.numbers import parse_reported, split_p_operator
+from publicpapers.checks.numbers import canon_decimal, parse_reported, split_p_operator
 from publicpapers.checks.rounding import as_location, as_printed, printed_bin
 from publicpapers.checks.special import student_t_two_tailed
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
@@ -52,8 +52,14 @@ _DAGGER_LOOKALIKES = str.maketrans(
     }
 )
 _STAR_RUN = re.compile(r"\*{1,4}|†{1,3}|‡")
-_ALPHA = re.compile(r"(?<![\d.])(?:0?\.\d+|\d+\.\d+)(?!\d)")
+_THRESHOLD = re.compile(
+    r"(?<![\d.])(?:"
+    r"(?P<percent>(?:\d+(?:\.\d+)?)|(?:\.\d+))\s*%"
+    r"|(?P<decimal>0?\.\d+|\d+\.\d+)"
+    r")(?!\d)"
+)
 _LEGEND_SPLIT = re.compile(r"[;,\n]+")
+_RESPECTIVELY = re.compile(r"\brespectively\b", re.IGNORECASE)
 
 
 def replace_asterisk_lookalikes(value: str) -> str:
@@ -91,20 +97,45 @@ def stars_in_quote(stars: str, quote: str) -> bool:
     return appears(stars, quote)
 
 
+def _percent_to_decimal(raw: str) -> str:
+    """Turn a printed percent such as 1% or 5 into a probability string."""
+    text = raw.strip()
+    if text.endswith("%"):
+        text = text[:-1].strip()
+    value = parse_reported(text) / Decimal(100)
+    return canon_decimal(format(value, "f"))
+
+
+def _threshold_token(match: re.Match[str]) -> str:
+    percent = match.group("percent")
+    if percent is not None:
+        return _percent_to_decimal(percent)
+    return match.group("decimal")
+
+
+def _thresholds_in(text: str) -> list[str]:
+    return [_threshold_token(match) for match in _THRESHOLD.finditer(text)]
+
+
 def parse_legend_text(value: str) -> dict[str, str]:
     """Read a printed table note, including a reordered PDF extraction.
 
     Standard notes look like ``* p < 0.1; ** p < 0.05``. Extractors also emit
     ``p ∗ 0.1; < p ∗ ∗ 0.05; < p ∗ ∗ ∗ 0.01``. Both map the same markers.
+    A respectively note such as ``*, and ** indicate significance at the 1%
+    and 5% levels, respectively`` maps ``*`` to 0.01 and ``**`` to 0.05.
     """
     folded = collapse_star_spaces(replace_asterisk_lookalikes(value))
+    respectively = _parse_respectively_legend(folded)
+    if respectively:
+        return respectively
     mapped: dict[str, str] = {}
     chunks = [chunk.strip() for chunk in _LEGEND_SPLIT.split(folded) if chunk.strip()]
     if not chunks:
         chunks = [folded]
     for chunk in chunks:
         markers = _STAR_RUN.findall(chunk)
-        alphas = _ALPHA.findall(chunk)
+        alphas = _thresholds_in(chunk)
         if len(markers) == 1 and len(alphas) == 1:
             mapped[markers[0]] = alphas[0]
             continue
@@ -114,12 +145,110 @@ def parse_legend_text(value: str) -> dict[str, str]:
     if mapped:
         return mapped
     # One undivided note: pair each marker with the next threshold.
-    markers = list(_STAR_RUN.finditer(folded))
-    alphas = list(_ALPHA.finditer(folded))
-    if markers and len(markers) == len(alphas):
-        for marker, alpha in zip(markers, alphas, strict=True):
-            mapped[marker.group(0)] = alpha.group(0)
+    found = list(_STAR_RUN.finditer(folded))
+    alphas = _thresholds_in(folded)
+    if found and len(found) == len(alphas):
+        for marker, alpha in zip(found, alphas, strict=True):
+            mapped[marker.group(0)] = alpha
     return mapped
+
+
+def _parse_respectively_legend(folded: str) -> dict[str, str]:
+    """Pair markers with thresholds in a note that ends with respectively."""
+    if _RESPECTIVELY.search(folded) is None:
+        return {}
+    markers = _STAR_RUN.findall(folded)
+    alphas = _thresholds_in(folded)
+    if not markers or len(markers) != len(alphas):
+        return {}
+    mapped: dict[str, str] = {}
+    for marker, alpha in zip(markers, alphas, strict=True):
+        mapped[marker] = alpha
+    return mapped
+
+
+def as_legend_threshold(value: object, *, repair_stored: bool = False) -> str:
+    """A significance cutoff as a probability.
+
+    Percent strings such as ``1%`` become ``0.01``. A stored cutoff above 1
+    is the earlier percent-stripping bug, so ``repair_stored`` divides that
+    value by 100. Any remaining value above 1, or a value that is not a
+    number, is rejected.
+    """
+    if isinstance(value, bool) or value in (None, ""):
+        raise ExtractionError(
+            "bad_legend",
+            "Each legend threshold is a probability, such as 0.05 or 5%.",
+        )
+    percent = False
+    if isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ExtractionError(
+                "bad_legend",
+                "Each legend threshold is a probability, such as 0.05 or 5%.",
+            )
+        if text.endswith("%"):
+            percent = True
+            text = text[:-1].strip()
+    else:
+        raise ExtractionError(
+            "bad_legend",
+            "Each legend threshold is a probability, such as 0.05 or 5%.",
+        )
+    try:
+        printed = canon_decimal(text)
+        number = parse_reported(printed)
+    except ExtractionError as exc:
+        raise ExtractionError(
+            "bad_legend",
+            f"Could not parse legend threshold {value!r} as a probability.",
+        ) from exc
+    if percent:
+        number = number / Decimal(100)
+        printed = canon_decimal(format(number, "f"))
+    elif repair_stored and number >= 1:
+        # Stored "1" and "5" are "1%" and "5%" after the percent sign was stripped.
+        number = number / Decimal(100)
+        printed = canon_decimal(format(number, "f"))
+    if number > 1:
+        raise ExtractionError(
+            "bad_legend",
+            "Each legend threshold must be a probability of at most 1, "
+            "such as 0.05 or 5%.",
+        )
+    if number < 0:
+        raise ExtractionError(
+            "bad_legend",
+            "Each legend threshold must be a probability of at most 1, "
+            "such as 0.05 or 5%.",
+        )
+    return printed
+
+
+def legend_alpha_in_quote(alpha: str, quote: str) -> bool:
+    """True when the quote prints the decimal cutoff or the same value as a percent."""
+    from publicpapers.grounding import appears
+
+    token = str(alpha or "").strip()
+    if not token:
+        return False
+    if appears(token, quote):
+        return True
+    try:
+        value = parse_reported(token)
+    except ExtractionError:
+        return False
+    if value <= 0 or value > 1:
+        return False
+    percent = value * Decimal(100)
+    printed = format(percent, "f").rstrip("0").rstrip(".")
+    if not printed:
+        return False
+    pattern = rf"(?<![\d.])0*{re.escape(printed)}\s*%"
+    return re.search(pattern, quote) is not None
 
 
 def _stars(value: object) -> str:
@@ -133,7 +262,7 @@ def _stars(value: object) -> str:
     return token
 
 
-def _legend_pairs_from_mapping(value: dict) -> list[tuple[str, str]]:
+def _legend_pairs_from_mapping(value: dict, *, repair_stored: bool = False) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     seen: dict[str, str] = {}
     for marker, alpha in value.items():
@@ -142,7 +271,7 @@ def _legend_pairs_from_mapping(value: dict) -> list[tuple[str, str]]:
         key = normalize_marker(marker)
         if not key:
             raise ExtractionError("bad_legend", "Each legend key is a marker such as * or **.")
-        printed = as_printed(alpha, "legend")
+        printed = as_legend_threshold(alpha, repair_stored=repair_stored)
         previous = seen.get(key)
         if previous is not None and previous != printed:
             raise ExtractionError(
@@ -161,6 +290,7 @@ def _legend(value: object) -> list[tuple[str, str]]:
         return []
     # A stored submission keeps the normalized list. Reading it again has to
     # succeed, or startup cannot restore a void that still grounds.
+    repair_stored = isinstance(value, list)
     if isinstance(value, list):
         mapped: dict[str, object] = {}
         for row in value:
@@ -187,7 +317,7 @@ def _legend(value: object) -> list[tuple[str, str]]:
             "bad_legend",
             "legend maps each marker in the table note to its printed threshold, such as {\"*\": \"0.05\"}.",
         )
-    return _legend_pairs_from_mapping(value)
+    return _legend_pairs_from_mapping(value, repair_stored=repair_stored)
 
 
 def normalize_stars(data: dict, item_kind: str | None) -> dict:
@@ -238,6 +368,8 @@ def _printed_p_span(printed: str) -> tuple[float, float] | None:
 def _marker_for(p: float, legend: list[tuple[str, str]]) -> str:
     for marker, alpha in legend:
         threshold = float(printed_bin(alpha)[0] + printed_bin(alpha)[1]) / 2.0
+        if threshold > 1:
+            continue
         if p < threshold:
             return marker
     return ""
@@ -296,11 +428,12 @@ def _r_probabilities(r: str, n: str) -> tuple[float, float] | None:
 
 
 def _normalized_legend(extraction: dict) -> list[tuple[str, str]]:
-    rows = extraction.get("legend") or []
-    if isinstance(rows, (dict, str)):
-        return _legend(rows)
-    legend = [(normalize_marker(str(row["marker"])), str(row["alpha"])) for row in rows]
-    legend.sort(key=lambda item: printed_bin(item[1])[0])
+    try:
+        legend = _legend(extraction.get("legend") or [])
+    except ExtractionError:
+        return []
+    if any(parse_reported(alpha) > 1 for _marker, alpha in legend):
+        return []
     return legend
 
 
@@ -359,6 +492,12 @@ def stars_result(extraction: dict) -> tuple[str, dict]:
     samples = [p_low, p_high]
     for _marker, alpha in legend:
         threshold = float(printed_bin(alpha)[0] + printed_bin(alpha)[1]) / 2.0
+        if threshold > 1:
+            return NOT_APPLICABLE, {
+                "check": "sig_stars",
+                "reason": "legend_threshold_invalid",
+                "summary": "A legend threshold was greater than 1, so the marker was not compared.",
+            }
         if p_low < threshold < p_high:
             samples.append(threshold - 1e-15)
             samples.append(min(p_high, threshold))

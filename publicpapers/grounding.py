@@ -49,14 +49,41 @@ def _grouped_digits(digits: str) -> str:
     return sep.join(re.escape(group) for group in groups)
 
 
+def _without_leading_zeros(canonical: str) -> str:
+    """Drop leading zeros so 00 and 08.94 match the same figures as 0 and 8.94.
+
+    Zeros after the decimal stay, so 5.20 is still distinct from 5.2. A lone
+    zero, including 00, stays 0.
+    """
+    sign = ""
+    body = canonical
+    if body.startswith("+"):
+        body = body[1:]
+    elif body.startswith("-"):
+        sign = "-"
+        body = body[1:]
+    if body.startswith("."):
+        return sign + body
+    if "." in body:
+        integer, frac = body.split(".", 1)
+        if integer.isdigit() and frac.isdigit():
+            return sign + (integer.lstrip("0") or "0") + "." + frac
+        return canonical
+    if body.isdigit():
+        return sign + (body.lstrip("0") or "0")
+    return canonical
+
+
 def _number_pattern(canonical: str) -> str | None:
     """Match a printed number without taking digits from a neighboring field.
 
     1050 matches 1050, 1,050, and 1 050. 5.2 does not match 5.20. 22 does not
-    match the final digits of 0.22. A negative value matches a leading minus
-    with optional space after it, including a Unicode minus that fold_text
+    match the final digits of 0.22. Leading zeros on either side are ignored,
+    so 0 matches 00 and 8.94 matches 08.94. A negative value matches a leading
+    minus with optional space after it, including a Unicode minus that fold_text
     has already turned into ASCII '-'.
     """
+    canonical = _without_leading_zeros(canonical)
     body = canonical
     sign = ""
     if body.startswith("+"):
@@ -70,16 +97,16 @@ def _number_pattern(canonical: str) -> str | None:
         frac = body[1:]
         if not frac.isdigit():
             return None
-        core = rf"(?:0?\.{re.escape(frac)})"
+        core = rf"(?:0*\.{re.escape(frac)})"
     elif "." in body:
         integer, frac = body.split(".", 1)
         if not integer.isdigit() or not frac.isdigit():
             return None
-        core = _grouped_digits(integer) + r"\." + re.escape(frac)
+        core = r"0*" + _grouped_digits(integer) + r"\." + re.escape(frac)
         if integer == "0":
             core = rf"(?:{core}|\.{re.escape(frac)})"
     elif body.isdigit():
-        core = _grouped_digits(body)
+        core = r"0+" if body == "0" else r"0*" + _grouped_digits(body)
     else:
         return None
     # A sentence may end "0.001." The dot is a full stop, not another decimal.
@@ -577,9 +604,15 @@ def _ground_recompute(kind: str, extraction: dict, quote: str, *, check_files: b
             _operator, number = split_p_operator(p_value)
             fields.append(("p", number))
         legend = list(extraction.get("legend") or [])
-        if legend and all(appears(str(row.get("alpha") or ""), quote) for row in legend):
+        from publicpapers.checks.stars import legend_alpha_in_quote
+
+        if legend and all(legend_alpha_in_quote(str(row.get("alpha") or ""), quote) for row in legend):
             for row in legend:
-                fields.append(("legend", row.get("alpha")))
+                alpha = row.get("alpha")
+                # A converted percent such as 0.01 may be printed as 1%. The
+                # decimal span check would miss that printed form.
+                if appears(str(alpha or ""), quote):
+                    fields.append(("legend", alpha))
         else:
             # A legend that is not in this quote is not used. The check then
             # has nothing to compare the marker with.

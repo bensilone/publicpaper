@@ -13,6 +13,11 @@ corrections. A second run changes nothing.
 not_applicable and statistical test-name normalization, and lists every
 currently confirmed item that would lose confirmation. The apply path
 writes those fingerprints and recomputes consensus in small batches.
+
+`repair-incomplete` defaults to a dry run. It rebuilds untouched incomplete
+items from the stored source, or retires ones that cannot be rebuilt.
+`--apply` writes those changes in small batches. Items that already have
+submissions are left unchanged.
 """
 
 from __future__ import annotations
@@ -100,6 +105,32 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print the items that would be reopened and write nothing.",
     )
+    incomplete = sub.add_parser(
+        "repair-incomplete",
+        help="Rebuild or retire stored items whose text is incomplete. Dry-run by default.",
+    )
+    incomplete.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write rebuilds and retirements. Without this flag the command writes nothing.",
+    )
+    incomplete.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the counts that would change and write nothing. This is the default.",
+    )
+    incomplete.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Items per committed batch when writing corrections (default 50).",
+    )
+    incomplete.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Scan at most this many items. 0 means no limit.",
+    )
     args = parser.parse_args(argv)
     if args.cmd == "repair-encoding":
         return repair_encoding()
@@ -117,8 +148,51 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.cmd == "pvalue-flags":
         return pvalue_flags(args)
+    if args.cmd == "repair-incomplete":
+        return repair_incomplete(
+            apply=bool(args.apply) and not bool(args.dry_run),
+            batch_size=int(args.batch_size),
+            limit=int(args.limit) or None,
+        )
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def repair_incomplete(*, apply: bool, batch_size: int = 50, limit: int | None = None) -> int:
+    from publicpapers.incomplete_repair import repair_incomplete_items
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    dry_run = not apply
+    try:
+        if dry_run and engine.dialect.name == "postgresql":
+            from sqlalchemy import text
+
+            session.execute(text("SET TRANSACTION READ ONLY"))
+        result = repair_incomplete_items(
+            session,
+            storage,
+            dry_run=dry_run,
+            batch_size=batch_size,
+            limit=limit,
+        )
+        if dry_run:
+            session.rollback()
+    finally:
+        session.close()
+    mode = "dry-run" if dry_run else "wrote"
+    reasons = ",".join(f"{key}={value}" for key, value in sorted(result.reasons.items())) or "-"
+    print(
+        f"repair-incomplete {mode} scanned={result.scanned} incomplete={result.incomplete} "
+        f"rebuilt={result.rebuilt} retired={result.retired} "
+        f"skipped_submitted={result.skipped_submitted} "
+        f"leases_released={result.leases_released} "
+        f"papers_recomputed={result.papers_recomputed} reasons={reasons}",
+        flush=True,
+    )
+    return 0
 
 
 def restore_etal(*, dry_run: bool, batch_size: int = 50, sleep_seconds: float = 1.0) -> int:

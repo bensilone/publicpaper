@@ -77,6 +77,8 @@ def as_printed(value: object, field: str) -> str:
 
 
 def as_location(value: object) -> str:
+    if value in (None, ""):
+        return ""
     if not isinstance(value, str) or len(" ".join(value.split())) < 2:
         raise ExtractionError(
             "bad_location",

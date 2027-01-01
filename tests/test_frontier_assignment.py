@@ -449,7 +449,7 @@ def test_frontier_path_share_stays_near_eighty_percent_with_mixed_preferences(cl
                 client,
                 doi=f"10.9/share-bio-{index}",
                 field="biology",
-                texts=[("statistic", MEAN_OK), ("reference", "Share biology reference.")],
+                texts=[("statistic", MEAN_OK), ("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014.")],
             )
         )
     for field in fields[1:]:
@@ -461,8 +461,8 @@ def test_frontier_path_share_stays_near_eighty_percent_with_mixed_preferences(cl
                     field=field,
                     texts=[
                         ("statistic", MEAN_OK),
-                        ("table", "Share table."),
-                        ("reference", "Share reference."),
+                        ("table", "Table 1. Scores by group\nGroup | Mean\nA | 5.20"),
+                        ("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014."),
                     ],
                 )
             )
@@ -547,7 +547,7 @@ def test_field_filter_reads_frontier_papers_after_the_first_window(client, caplo
         client,
         doi="10.9/window-med",
         field="medicine",
-        texts=[("reference", "Window medicine reference.")],
+        texts=[("reference", "Jane Doe. Sleep and serotonin in healthy adults. 2014.")],
     )
     for item_id in biology_ids + medicine_ids:
         _seed_touch(client, "window-seed", item_id)

@@ -72,7 +72,7 @@ def context_url_for(lease_id: str) -> str:
 
 def empty_context(lease_id: str) -> dict:
     """Same keys for every lease, including hidden tests with no paper context."""
-    return {"lease_id": lease_id, "siblings": [], "excerpts": []}
+    return {"lease_id": lease_id, "siblings": [], "excerpts": [], "item": None}
 
 
 def identity_needles(
@@ -331,6 +331,11 @@ def paper_context_for_lease(
 ) -> dict:
     """Build the scrubbed context payload. Hidden tests get the empty shape."""
     payload = empty_context(lease_id)
+    payload["item"] = {
+        "id": item.id,
+        "kind": item.kind,
+        "text": _displayed_text(item),
+    }
     if item.is_hidden_test or paper is None or paper.source == "calibration" or not paper.public:
         return payload
 

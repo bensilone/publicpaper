@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.rng.sources import fetch_public_url, values_in_payload
-from publicpapers.grounding import appears, location_in_quote, number_spans
+from publicpapers.grounding import appears, item_location_labels, location_grounded, number_spans
 
 
 def ground_rng(extraction: dict, item_text: str, quote: str, *, check_files: bool = True) -> None:
@@ -14,10 +14,18 @@ def ground_rng(extraction: dict, item_text: str, quote: str, *, check_files: boo
     values = extraction.get("values") or []
     if not isinstance(values, list):
         raise ExtractionError("bad_values", "values is a list of printed numbers, in order.")
-    if not location_in_quote(location, quote):
+    if location and not location_grounded(location, quote, item_text):
+        labels = item_location_labels(item_text)
+        named = ", ".join(labels) if labels else "no location label"
         raise ExtractionError(
             "quote_not_in_source",
-            "The quote must include the table or figure label from location.",
+            f"The quote is missing the location label. This item prints {named}.",
+        )
+    if not location and item_location_labels(item_text):
+        labels = item_location_labels(item_text)
+        raise ExtractionError(
+            "quote_not_in_source",
+            f"The quote is missing the location label. This item prints {', '.join(labels)}.",
         )
     if not appears(column, quote):
         raise ExtractionError(

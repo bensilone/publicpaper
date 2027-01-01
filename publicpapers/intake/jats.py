@@ -113,6 +113,8 @@ def sentences(text: str) -> list[str]:
     compact = norm_ws(text)
     if not compact:
         return []
+    # "P < 0. 01" is one number split by markup or a line break, not two sentences.
+    compact = re.sub(r"(?<!\d)(\d{1,2})\.\s+(\d+)", r"\1.\2", compact)
     parts = re.split(r"(?<=[.?!])\s+", compact)
     return [part.strip() for part in parts if part.strip()]
 
@@ -330,7 +332,79 @@ def _skip_table_footnote(
     return _footnote_superscript(_preceding_in_parent(parent, index), _inner_text(child), labels)
 
 
-def _text(element: ET.Element) -> str:
+_XREF_LABEL_TYPES = {"fig", "table", "boxed-text", "disp-formula", "app", "sec", "supplementary-material"}
+
+
+def _id_map(root: ET.Element) -> dict[str, ET.Element]:
+    found: dict[str, ET.Element] = {}
+    for node in root.iter():
+        ident = str(node.attrib.get("id") or "").strip()
+        if ident and ident not in found:
+            found[ident] = node
+    return found
+
+
+def _label_for_rid(rid: str, ids: dict[str, ET.Element] | None) -> str:
+    if not rid or not ids:
+        return ""
+    target = ids.get(rid)
+    if target is None:
+        return ""
+    for child in list(target):
+        if local(child.tag) == "label":
+            text = norm_ws("".join(child.itertext()))
+            if text:
+                return text
+    name = local(target.tag)
+    if name == "fig":
+        return "Figure"
+    if name in {"table-wrap", "table"}:
+        return "Table"
+    return ""
+
+
+def _xref_printed(element: ET.Element, ids: dict[str, ET.Element] | None) -> str:
+    printed = norm_ws("".join(element.itertext()))
+    if printed:
+        return printed
+    ref_type = str(element.attrib.get("ref-type") or "").casefold()
+    if ref_type not in _XREF_LABEL_TYPES and ref_type:
+        return ""
+    return _label_for_rid(str(element.attrib.get("rid") or "").strip(), ids)
+
+
+def _join_text_parts(parts: list[str]) -> str:
+    """Join extracted pieces without splitting a decimal or gluing table counts."""
+    if not parts:
+        return ""
+    out = parts[0]
+    for part in parts[1:]:
+        if not part:
+            continue
+        if not out:
+            out = part
+            continue
+        left, right = out[-1], part[0]
+        if left.isspace() or right.isspace():
+            out += part
+        elif left.isdigit() and right == ".":
+            out += part
+        elif left == "." and right.isdigit() and len(out) >= 2 and out[-2].isdigit():
+            out += part
+        elif left in "([{" or right in ")]},.;:%":
+            out += part
+        else:
+            out += " " + part
+    return out
+
+
+def _drop_empty_parens(text: str) -> str:
+    cleaned = re.sub(r"\(\s*\)", "", text)
+    cleaned = re.sub(r"\[\s*\]", "", cleaned)
+    return norm_ws(cleaned)
+
+
+def _text(element: ET.Element, ids: dict[str, ET.Element] | None = None) -> str:
     """Plain text. Mojibake is repaired before whitespace is collapsed.
 
     A Latin-1 misread of UTF-8 leaves NBSP (U+00A0) and NEL (U+0085) inside
@@ -346,11 +420,15 @@ def _text(element: ET.Element) -> str:
         # citation reads as if every author had been printed.
         if local(node.tag) == "etal" and not (node.text or "").strip():
             parts.append("et al.")
+        if local(node.tag) == "xref":
+            printed = _xref_printed(node, ids)
+            if printed and not norm_ws("".join(node.itertext())):
+                parts.append(printed)
         if node.text:
             parts.append(node.text)
         if node.tail:
             parts.append(node.tail)
-    return norm_ws(repair_text(" ".join(parts)))
+    return _drop_empty_parens(norm_ws(repair_text(_join_text_parts(parts))))
 
 
 def _table_caption_text(element: ET.Element, labels: set[str] | None = None) -> str:
@@ -373,6 +451,9 @@ def _table_caption_text(element: ET.Element, labels: set[str] | None = None) -> 
     return norm_ws(" ".join(parts))
 
 
+_CELL_BLOCKS = {"p", "div", "list", "list-item", "break", "disp-quote", "boxed-text"}
+
+
 def _cell_text(element: ET.Element, labels: set[str] | None = None) -> str:
     """Cell text in document order, without footnote markers glued onto values."""
     chunks: list[str] = []
@@ -381,10 +462,14 @@ def _cell_text(element: ET.Element, labels: set[str] | None = None) -> str:
         if node.text:
             chunks.append(node.text)
         for index, child in enumerate(list(node)):
+            if local(child.tag) in _CELL_BLOCKS and chunks and not str(chunks[-1]).endswith((" ", "\n")):
+                chunks.append(" ")
             if not _skip_table_footnote(node, index, child, labels):
                 walk(child)
             if child.tail:
                 chunks.append(child.tail)
+            elif local(child.tag) in _CELL_BLOCKS:
+                chunks.append(" ")
 
     walk(element)
     return norm_ws("".join(chunks))
@@ -426,6 +511,21 @@ def _table_text(element: ET.Element) -> str:
         ]
         if any(cells):
             lines.append(" | ".join(cells))
+    # OASIS and some publishers store the body as an array rather than HTML rows.
+    if not any("|" in line for line in lines):
+        for array in element.iter():
+            if local(array.tag) != "array":
+                continue
+            for row in array.iter():
+                if local(row.tag) not in {"tr", "row"}:
+                    continue
+                cells = [
+                    _cell_text(cell, labels)
+                    for cell in list(row)
+                    if local(cell.tag) in {"td", "th", "cell", "entry"}
+                ]
+                if any(cells):
+                    lines.append(" | ".join(cells))
     for child in element.iter():
         if local(child.tag) not in {"table-wrap-foot", "fn"}:
             continue
@@ -610,6 +710,39 @@ def _english_trans_title(root: ET.Element) -> str:
     return ""
 
 
+def _table_has_body(text: str) -> bool:
+    """A caption-only table has no row of cells.
+
+    One-column rows have no pipe. A single prose line with printed numbers is
+    still a body. Label plus caption alone is not.
+    """
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if any("|" in line for line in lines):
+        return True
+    if len(lines) <= 1:
+        return bool(re.search(r"\d", text or ""))
+    body = lines[2:] if len(lines) > 2 else []
+    return any(re.search(r"\d", line) for line in body)
+
+
+_TRUNCATED_P = re.compile(r"\b[pP]\s*[<>=≤≥]\s*\d+\.\s*$")
+_MALFORMED_P = re.compile(r"\b[pP]\s*=\s*0\d{3,}\b")
+_PAIRED_P = re.compile(
+    r"\b(?:t|F|z|r|χ|chi)\b.{0,40}?\b[pP]\s*[<>=≤≥]",
+    re.I,
+)
+
+
+def _statistic_snippet_complete(sentence: str) -> bool:
+    """Keep a statistic with its own p-value. Drop truncated or malformed snippets."""
+    text = norm_ws(sentence)
+    if _TRUNCATED_P.search(text) or text.endswith("0.") or text.endswith("P < 0."):
+        return False
+    if _MALFORMED_P.search(text):
+        return False
+    return True
+
+
 def parse_jats(xml: bytes) -> ParsedPaper:
     from publicpapers.textrepair import decode_xml_bytes, repair_text
 
@@ -632,6 +765,7 @@ def parse_jats(xml: bytes) -> ParsedPaper:
             raise ValueError("not_jats")
         root = article
     parents = _parent_map(root)
+    ids = _id_map(root)
     license_text, closed = _closed_license(root)
     meta = _front_matter(root)
     subjects = [
@@ -655,19 +789,24 @@ def parse_jats(xml: bytes) -> ParsedPaper:
     for element in root.iter():
         name = local(element.tag)
         if name == "p" and not _skipped(element, parents):
-            for sentence in sentences(repair_text(_text(element))):
+            for sentence in sentences(repair_text(_text(element, ids))):
                 if len(sentence) > 2000 or sentence in seen:
                     continue
-                if is_statistic_sentence(sentence):
+                if is_statistic_sentence(sentence) and _statistic_snippet_complete(sentence):
                     paper.items.append(ParsedItem("statistic", sentence))
                     seen.add(sentence)
         elif name == "table-wrap" or (name == "table" and not _inside(element, parents, "table-wrap")):
             text = repair_text(_table_text(element))
-            if len(text) >= 20 and re.search(r"\d", text) and text not in seen:
+            if (
+                len(text) >= 20
+                and re.search(r"\d", text)
+                and text not in seen
+                and _table_has_body(text)
+            ):
                 paper.items.append(ParsedItem("table", text))
                 seen.add(text)
         elif name == "ref":
-            text = repair_text(_text(element))
+            text = repair_text(_text(element, ids))
             if text not in seen and reference_is_assignable(text):
                 paper.items.append(ParsedItem("reference", text))
                 seen.add(text)

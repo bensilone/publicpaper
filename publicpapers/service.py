@@ -1257,7 +1257,9 @@ def _hidden_remaining(session: Session, contributor: Contributor, settings: Sett
     kinds = _stored_kinds(contributor)
     if kinds:
         statement = statement.where(Item.kind.in_(kinds))
-    rows = list(session.scalars(statement))
+    from publicpapers.item_quality import item_is_complete
+
+    rows = [item for item in session.scalars(statement) if item_is_complete(item)]
     live_bank = session.scalar(
         select(Item.id).where(
             Item.is_hidden_test.is_(True),
@@ -1371,9 +1373,11 @@ def _choose_item_on_paper(
         Item.paper_id == paper.id,
         Item.kind.not_in(DISCOVERY_KINDS),
     ]
-    items = list(
-        session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters))
-    )
+    items = [
+        item
+        for item in session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters))
+        if _item_is_assignable(session, item, contributor, settings, now)
+    ]
     if not items:
         return None
     return _pick_balanced(items)
@@ -2233,6 +2237,10 @@ def _item_is_assignable(
     settings: Settings,
     now: datetime,
 ) -> bool:
+    from publicpapers.item_quality import item_is_complete
+
+    if not item_is_complete(item):
+        return False
     if item.confirmed_at is not None and not item.is_hidden_test:
         return False
     submitted = session.scalar(
@@ -2651,19 +2659,36 @@ def _raise_lease_cap(open_leases: list[Lease], cap: int) -> None:
 
 def list_open_leases(session: Session, contributor: Contributor, settings: Settings) -> dict:
     """Open leases held by this account. Other accounts' leases are not included."""
+    from publicpapers.context import context_url_for
+
     now = utcnow()
     leases = _open_leases(session, contributor, now)
+    item_ids = [lease.item_id for lease in leases]
+    items: dict[str, Item] = {}
+    if item_ids:
+        # Primary-key lookup. The open-lease cap keeps this list small.
+        for item in session.scalars(select(Item).where(Item.id.in_(item_ids))):
+            items[item.id] = item
+    open_leases = []
+    for lease in leases:
+        row = {
+            "lease_id": lease.id,
+            "item_id": lease.item_id,
+            "expires_at": as_utc(lease.expires_at).isoformat(),
+            "purpose": lease.purpose,
+            "context_url": context_url_for(lease.id),
+        }
+        item = items.get(lease.item_id)
+        if item is not None:
+            row["item"] = {
+                "id": item.id,
+                "kind": item.kind,
+                "text": _displayed_item_text(item),
+            }
+        open_leases.append(row)
     return {
         "max_parallel_leases": _lease_cap(settings),
-        "open_leases": [
-            {
-                "lease_id": lease.id,
-                "item_id": lease.item_id,
-                "expires_at": as_utc(lease.expires_at).isoformat(),
-                "purpose": lease.purpose,
-            }
-            for lease in leases
-        ],
+        "open_leases": open_leases,
     }
 
 
@@ -2710,7 +2735,11 @@ def _choice_still_assignable(
     settings: Settings,
     now: datetime,
 ) -> bool:
+    from publicpapers.item_quality import item_is_complete
+
     if item.retired_at is not None:
+        return False
+    if not item_is_complete(item):
         return False
     if item.confirmed_at is not None and not item.is_hidden_test:
         return False
@@ -2742,7 +2771,9 @@ def assign_item(
     reopen = _unhanded_reopen_lease(session, contributor, now)
     if reopen is not None:
         item = session.get(Item, reopen.item_id)
-        if item is not None and item.retired_at is None:
+        from publicpapers.item_quality import item_is_complete
+
+        if item is not None and item.retired_at is None and item_is_complete(item):
             reopen.handed_at = now
             session.info["effective_assignment_filter"] = assignment_filter
             session.flush()
@@ -3931,7 +3962,7 @@ def _evaluate_rows(
         if not isinstance(payload, dict):
             raise ApiError(422, "bad_extraction", "Each row must be a JSON object. See join.txt.")
         normalized = normalize_extraction(payload, item.kind)
-        assert_grounded(normalized, item.text, quote, item.kind)
+        assert_grounded(normalized, _displayed_item_text(item), quote, item.kind)
         check_name = str(normalized.get("check") or "")
         needs_record = (
             item.kind == "reference"
@@ -5889,7 +5920,13 @@ def _submission_still_valid(submission: Submission, item: Item) -> str | None:
     try:
         for payload in _bundle_extraction(submission.extraction):
             extraction = normalize_extraction(payload, item.kind)
-            assert_grounded(extraction, item.text, submission.quote, item.kind, check_files=False)
+            assert_grounded(
+                extraction,
+                _displayed_item_text(item),
+                submission.quote,
+                item.kind,
+                check_files=False,
+            )
             kind = infer_check(extraction, item.kind)
             if kind == "pvalue":
                 pvalue_result(extraction)

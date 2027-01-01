@@ -479,6 +479,7 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_calibration_bank_active ON calibration_bank_items (active, retired_at)",
     "CREATE INDEX IF NOT EXISTS ix_items_calibration_bank_id ON items (calibration_bank_id)",
+    "CREATE INDEX IF NOT EXISTS ix_api_tokens_expires_at ON api_tokens (expires_at)",
 )
 
 
@@ -989,35 +990,15 @@ def _concurrent_index_sql(statement: str) -> str:
     return _CREATE_INDEX.sub(lambda match: match.group(0) + "CONCURRENTLY ", stripped, count=1)
 
 
-def _index_build_in_progress(conn, name: str) -> bool:
-    """True when another backend is already building this index."""
-    row = conn.execute(
-        text(
-            """
-            SELECT 1
-            FROM pg_stat_progress_create_index AS progress
-            JOIN pg_class AS rel ON rel.oid = progress.index_relid
-            JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
-            WHERE rel.relname = :name
-              AND ns.nspname = current_schema()
-            """
-        ),
-        {"name": name},
-    ).first()
-    return row is not None
-
-
 def _drop_invalid_index(engine, name: str) -> None:
     """Remove a failed concurrent build so the name can be created again.
 
-    An in-progress CREATE INDEX CONCURRENTLY also looks invalid. Dropping
-    that row would cancel the other boot's build.
+    Only the boot that holds the index lock calls this, so an INVALID row
+    is a leftover rather than another instance's in-progress build.
     """
     if engine.dialect.name != "postgresql":
         return
     with engine.connect() as conn:
-        if _index_build_in_progress(conn, name):
-            return
         row = conn.execute(
             text(
                 """
@@ -1047,13 +1028,13 @@ def _run_concurrent_index(engine, statement: str) -> None:
 
     CREATE INDEX CONCURRENTLY cannot run inside a transaction. Writers keep
     going, including POST /api/assignments and the corpus backfill. A second
-    boot that finds the build already running leaves it alone and continues.
+    boot that does not hold the index lock never reaches this path.
     """
     match = _INDEX_NAME.search(statement)
     name = match.group(1) if match else None
     if name:
         with engine.connect() as conn:
-            if _index_exists(conn, name, "postgresql") or _index_build_in_progress(conn, name):
+            if _index_exists(conn, name, "postgresql"):
                 return
         _drop_invalid_index(engine, name)
     concurrent = _concurrent_index_sql(statement)
@@ -1098,6 +1079,9 @@ def _run_ddl(engine, statement: str) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
+# Distinct from the maintenance, ledger, and question-index locks.
+_BOOT_INDEX_LOCK = 7432100444
+
 # Correlated assignment probes read voided_at and void_reason from the index.
 # SQLite has no INCLUDE, and ix_submissions_contributor_item already covers
 # the same keys.
@@ -1138,7 +1122,40 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
     index builds use CREATE INDEX CONCURRENTLY, outside a transaction,
     so assignment writes are not blocked. Each new index is its own
     transaction otherwise, so a wait on one table does not hold locks on the others.
+    A second boot that cannot take the boot index lock skips creation and
+    continues serving.
     """
+    if engine.dialect.name != "postgresql":
+        _create_missing_indexes(engine, corpus_indexes=corpus_indexes)
+        return
+    lock_conn = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    locked = False
+    try:
+        locked = bool(
+            lock_conn.execute(
+                text("SELECT pg_try_advisory_lock(:key)"),
+                {"key": _BOOT_INDEX_LOCK},
+            ).scalar()
+        )
+        if not locked:
+            return
+        _create_missing_indexes(engine, corpus_indexes=corpus_indexes)
+    finally:
+        try:
+            if locked:
+                lock_conn.execute(
+                    text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": _BOOT_INDEX_LOCK},
+                )
+        finally:
+            try:
+                lock_conn.execute(text("RESET lock_timeout"))
+            finally:
+                lock_conn.close()
+
+
+def _create_missing_indexes(engine, *, corpus_indexes: bool = True) -> None:
+    """Check pg_index, drop an INVALID leftover, and build each missing index."""
     pending: list[str] = []
     with engine.connect() as conn:
         for statement in _INDEXES:
@@ -1147,19 +1164,15 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             match = _INDEX_NAME.search(statement)
             if match and _index_exists(conn, match.group(1), engine.dialect.name):
                 continue
-            if (
-                match
-                and engine.dialect.name == "postgresql"
-                and _index_build_in_progress(conn, match.group(1))
-            ):
-                continue
             pending.append(statement)
         if engine.dialect.name == "postgresql" and "submissions" in set(inspect(engine).get_table_names()):
             match = _INDEX_NAME.search(_SUBMISSION_VOID_COVERING_INDEX)
             if match and not _index_exists(conn, match.group(1), engine.dialect.name):
-                if not _index_build_in_progress(conn, match.group(1)):
-                    pending.append(_SUBMISSION_VOID_COVERING_INDEX)
+                pending.append(_SUBMISSION_VOID_COVERING_INDEX)
     for statement in pending:
+        match = _INDEX_NAME.search(statement)
+        if match and engine.dialect.name == "postgresql":
+            _drop_invalid_index(engine, match.group(1))
         _run_ddl(engine, statement)
 
 
@@ -1874,4 +1887,5 @@ def _ensure_api_token_expiry(engine) -> None:
                 ),
                 {"offset": f"+{days} days"},
             )
-        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_api_tokens_expires_at ON api_tokens (expires_at)"))
+        # The expires_at index is created with the other boot indexes, under
+        # the boot index lock, so two instances cannot build it together.

@@ -923,42 +923,61 @@ def test_postgres_assignment_survives_seventy_thousand_submissions(client):
     assert max(seen) < 1000
 
 
-def test_two_boots_can_build_the_covering_index_together(client):
-    import threading
+def test_boot_skips_index_creation_while_another_session_holds_the_lock(client):
+    """A second boot does not build indexes, and does not wait for the lock.
 
+    The holder keeps a session advisory lock. The boot must return with the
+    dropped indexes still missing. After the lock is released, the next boot
+    builds them. No thread timing is involved.
+    """
     import pytest
 
     engine = client.app.state.engine
     if engine.dialect.name != "postgresql":
-        pytest.skip("concurrent boot builds are a postgres check")
-    from publicpapers.db import init_db
+        pytest.skip("boot index locking is a postgres check")
+    from publicpapers.db import _BOOT_INDEX_LOCK, init_db
 
     init_db(engine, corpus_indexes=False)
+    names = (
+        "ix_submissions_contributor_item_void",
+        "ix_items_hidden_active",
+        "ix_leases_contributor_item",
+        "ix_api_tokens_expires_at",
+    )
     with engine.begin() as conn:
-        conn.execute(text("DROP INDEX IF EXISTS ix_submissions_contributor_item_void"))
-        conn.execute(text("DROP INDEX IF EXISTS ix_items_hidden_active"))
-        conn.execute(text("DROP INDEX IF EXISTS ix_leases_contributor_item"))
-    errors: list[BaseException] = []
-
-    def boot():
-        try:
-            init_db(engine, corpus_indexes=False)
-        except BaseException as exc:
-            errors.append(exc)
-
-    workers = [threading.Thread(target=boot) for _ in range(2)]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=30)
-        assert not worker.is_alive()
-    assert errors == []
+        for name in names:
+            conn.execute(text(f'DROP INDEX IF EXISTS "{name}"'))
+    holder = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        held = holder.execute(
+            text("SELECT pg_try_advisory_lock(:key)"),
+            {"key": _BOOT_INDEX_LOCK},
+        ).scalar()
+        assert held is True
+        init_db(engine, corpus_indexes=False)
+        with engine.connect() as conn:
+            for name in names:
+                present = conn.execute(
+                    text(
+                        """
+                        SELECT 1
+                        FROM pg_class AS rel
+                        JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                        WHERE rel.relname = :name
+                        """
+                    ),
+                    {"name": name},
+                ).first()
+                assert present is None, name
+            lock_timeout = conn.execute(text("SHOW lock_timeout")).scalar()
+        assert lock_timeout in {"0", "0ms"}
+    finally:
+        holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _BOOT_INDEX_LOCK})
+        holder.execute(text("RESET lock_timeout"))
+        holder.close()
+    init_db(engine, corpus_indexes=False)
     with engine.connect() as conn:
-        for name in (
-            "ix_submissions_contributor_item_void",
-            "ix_items_hidden_active",
-            "ix_leases_contributor_item",
-        ):
+        for name in names:
             valid = conn.execute(
                 text(
                     """
@@ -970,6 +989,8 @@ def test_two_boots_can_build_the_covering_index_together(client):
                 ),
                 {"name": name},
             ).scalar()
-            assert valid is True
+            assert valid is True, name
+        lock_timeout = conn.execute(text("SHOW lock_timeout")).scalar()
+    assert lock_timeout in {"0", "0ms"}
 
 

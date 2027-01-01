@@ -197,6 +197,60 @@ def _save_watermark(session: Session, name: str, mark, cursor: str | None) -> No
         row.cursor = cursor
 
 
+def run_maintenance_task(engine, factory, task: str, *, budget_seconds: int) -> dict:
+    """Run one maintenance task under the same single-run advisory lock."""
+    started = time.perf_counter()
+    hold = None
+    locked = False
+    result = {
+        "skipped": True,
+        "stopped": False,
+        "credits": 0,
+        "questions": 0,
+        "code_bad": 0,
+        "code_data": 0,
+        "elapsed": 0.0,
+        "done": False,
+    }
+    try:
+        if engine.dialect.name == "postgresql":
+            hold = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+            locked = _try_lock(hold)
+        else:
+            locked = True
+        if not locked:
+            log.info("maintenance skipped: lock held")
+            result["elapsed"] = time.perf_counter() - started
+            return result
+        deadline = started + max(0, int(budget_seconds))
+        if task == "credits":
+            credits, done = _run_credits(factory, deadline)
+            result["credits"] = credits
+            result["done"] = done
+            result["stopped"] = not done
+        elif task == "questions":
+            questions, done = _run_questions(factory, deadline)
+            result["questions"] = questions
+            result["done"] = done
+            result["stopped"] = not done
+        elif task == "code":
+            code_bad, code_data, done = _run_code(factory, deadline)
+            result["code_bad"] = code_bad
+            result["code_data"] = code_data
+            result["done"] = done
+            result["stopped"] = not done
+        else:
+            raise ValueError("unknown maintenance task")
+        result["skipped"] = False
+        result["elapsed"] = time.perf_counter() - started
+        return result
+    finally:
+        if locked and hold is not None:
+            _unlock(hold)
+        if hold is not None:
+            hold.close()
+
+
 def _run_credits(factory, deadline: float) -> tuple[int, bool]:
     from publicpapers.ledger import backfill_confirmed_checks
 
@@ -215,6 +269,7 @@ def _run_credits(factory, deadline: float) -> tuple[int, bool]:
             return added, False
         with factory() as session:
             _prepare(session)
+            session.info["ledger_lock"] = "try"
             query = select(Item.id).where(
                 Item.confirmed_at.is_not(None),
                 Item.is_hidden_test.is_(False),

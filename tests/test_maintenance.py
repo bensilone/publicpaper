@@ -194,14 +194,19 @@ def test_consensus_skips_maintenance_after_420_seconds(client, monkeypatch, capl
     import logging
 
     from publicpapers.jobs.consensus import run_consensus
+    from publicpapers.jobs.maintenance import DEFAULT_BUDGET_SECONDS
 
     called = {"n": 0}
+    real = __import__("publicpapers.jobs.maintenance", fromlist=["run_maintenance_task"]).run_maintenance_task
 
-    def watch(*_args, **_kwargs):
+    def watch(*args, **kwargs):
         called["n"] += 1
-        raise AssertionError("maintenance ran after the consensus budget")
+        budget = kwargs.get("budget_seconds")
+        if budget is not None:
+            assert budget <= max(DEFAULT_BUDGET_SECONDS, 15)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr("publicpapers.jobs.maintenance.run_maintenance", watch)
+    monkeypatch.setattr("publicpapers.jobs.maintenance.run_maintenance_task", watch)
     monkeypatch.setattr("publicpapers.jobs.maintenance.CONSENSUS_SKIP_AFTER_SECONDS", -1)
     caplog.set_level(logging.INFO, logger="publicpapers.consensus")
     session = client.app.state.Session()
@@ -210,8 +215,9 @@ def test_consensus_skips_maintenance_after_420_seconds(client, monkeypatch, capl
     finally:
         session.close()
     assert result["full"] is True
-    assert called["n"] == 0
-    assert "consensus phase=maintenance skipped" in caplog.text
+    assert called["n"] >= 1
+    assert "consensus phase=credits" in caplog.text
+    assert "consensus phase=maintenance done" in caplog.text
 
 
 def test_maintenance_failure_does_not_fail_consensus(client, monkeypatch, caplog):
@@ -224,6 +230,7 @@ def test_maintenance_failure_does_not_fail_consensus(client, monkeypatch, caplog
         raise RuntimeError("maintenance boom")
 
     monkeypatch.setattr("publicpapers.jobs.maintenance.run_maintenance", boom)
+    monkeypatch.setattr("publicpapers.jobs.maintenance.run_maintenance_task", boom)
     caplog.set_level(logging.WARNING, logger="publicpapers.consensus")
     session = client.app.state.Session()
     try:

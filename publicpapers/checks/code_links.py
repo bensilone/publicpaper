@@ -1565,6 +1565,7 @@ def recheck_code_links(
     limit: int = RECHECK_BATCH,
     delay: float = RECHECK_DELAY_SECONDS,
     token: str = "",
+    deadline: float | None = None,
 ) -> dict:
     """Re-list stored links. HTTP runs with no database transaction or lock open.
 
@@ -1606,6 +1607,9 @@ def recheck_code_links(
     try:
         for index, (row_id, url, version, attempts) in enumerate(snapshots):
             if stopped:
+                break
+            if deadline is not None and time.perf_counter() >= deadline:
+                stopped = True
                 break
             if index and delay > 0:
                 time.sleep(delay)

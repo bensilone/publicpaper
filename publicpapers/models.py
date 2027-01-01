@@ -267,6 +267,34 @@ class Contribution(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PendingCredit(Base):
+    """A confirmed-check credit snapshotted at decision time.
+
+    Consensus and submissions commit these rows with the decision, then a
+    later transaction appends them to the ledger. A later demotion does not
+    erase the snapshot.
+    """
+
+    __tablename__ = "pending_credits"
+    __table_args__ = (
+        UniqueConstraint(
+            "contributor_id",
+            "role",
+            "target_type",
+            "item_id",
+            name="uq_pending_credits",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contributor_id: Mapped[str] = mapped_column(ForeignKey("contributors.id"), index=True)
+    item_id: Mapped[str] = mapped_column(String(36), index=True)
+    role: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(32))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class OpenQuestion(Base):
     """A question enters the queue only after independent agents agree."""
 

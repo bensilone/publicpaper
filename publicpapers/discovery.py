@@ -1545,6 +1545,8 @@ def refill_question_pool(
     storage=None,
     settings=None,
     promote_per_field: int = 30,
+    deadline: float | None = None,
+    limit: int | None = None,
 ) -> int:
     """Open one question unit per paper, up to `target`, topped up by field.
 
@@ -1593,8 +1595,13 @@ def refill_question_pool(
     open_now = dict(before)
     reads = {"left": QUESTION_POOL_STORAGE_READS}
     supply_started = time.perf_counter()
+    added_limit = None if limit is None else max(0, int(limit))
     if promote_per_field > 0:
         for field in FIELDS:
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
+            if added_limit is not None and sum(added_by.values()) >= added_limit:
+                break
             if open_now.get(field, 0) >= quota or sum(open_now.values()) >= target:
                 continue
             for row in _corpus_supply_rows(session, field, probe, max(promote_per_field * 4, promote_per_field)):
@@ -1663,7 +1670,13 @@ def refill_question_pool(
     logger.info("question_pool phase=candidates elapsed=%.2f", time.perf_counter() - rank_started)
 
     def _take(field: str) -> bool:
+        if deadline is not None and time.perf_counter() >= deadline:
+            return False
+        if added_limit is not None and sum(added_by.values()) >= added_limit:
+            return False
         while buckets[field]:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return False
             paper = buckets[field].pop(0)
             passage = passage_for_paper(session, paper, storage, reads=reads)
             if not passage:
@@ -1682,6 +1695,10 @@ def refill_question_pool(
     def _fill(below_quota: bool) -> None:
         progressed = True
         while progressed and sum(open_now.values()) < target:
+            if deadline is not None and time.perf_counter() >= deadline:
+                break
+            if added_limit is not None and sum(added_by.values()) >= added_limit:
+                break
             progressed = False
             for field in FIELDS:
                 if below_quota and open_now.get(field, 0) >= quota:

@@ -254,6 +254,8 @@ _INDEXES = (
     # Frontier assignment skips items this contributor already submitted.
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item ON submissions (contributor_id, item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+    # Assignment checks one account's leases for a bounded candidate id list.
+    "CREATE INDEX IF NOT EXISTS ix_leases_contributor_item ON leases (contributor_id, item_id)",
     # Near-complete ranking skips references that two accounts marked cannot_process.
     """
     CREATE INDEX IF NOT EXISTS ix_leases_cannot_process_item
@@ -284,6 +286,12 @@ _INDEXES = (
     CREATE INDEX IF NOT EXISTS ix_items_paper_open
     ON items (paper_id, kind)
     WHERE confirmed_at IS NULL AND retired_at IS NULL
+    """,
+    # Assignment offers only live hidden tests. Retired calibration rows stay out.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_hidden_active
+    ON items (id)
+    WHERE is_hidden_test IS TRUE AND retired_at IS NULL
     """,
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
@@ -471,6 +479,7 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_calibration_bank_active ON calibration_bank_items (active, retired_at)",
     "CREATE INDEX IF NOT EXISTS ix_items_calibration_bank_id ON items (calibration_bank_id)",
+    "CREATE INDEX IF NOT EXISTS ix_api_tokens_expires_at ON api_tokens (expires_at)",
 )
 
 
@@ -982,7 +991,11 @@ def _concurrent_index_sql(statement: str) -> str:
 
 
 def _drop_invalid_index(engine, name: str) -> None:
-    """Remove a failed concurrent build so the name can be created again."""
+    """Remove a failed concurrent build so the name can be created again.
+
+    Only the boot that holds the index lock calls this, so an INVALID row
+    is a leftover rather than another instance's in-progress build.
+    """
     if engine.dialect.name != "postgresql":
         return
     with engine.connect() as conn:
@@ -1003,22 +1016,35 @@ def _drop_invalid_index(engine, name: str) -> None:
     if not invalid:
         return
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
+        try:
+            conn.execute(text("SET lock_timeout = '5s'"))
+            conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
+        finally:
+            conn.execute(text("RESET lock_timeout"))
 
 
 def _run_concurrent_index(engine, statement: str) -> None:
     """Build a corpus_papers index without a ShareLock that blocks writers.
 
     CREATE INDEX CONCURRENTLY cannot run inside a transaction. Writers keep
-    going, including POST /api/assignments and the corpus backfill.
+    going, including POST /api/assignments and the corpus backfill. A second
+    boot that does not hold the index lock never reaches this path.
     """
     match = _INDEX_NAME.search(statement)
-    if match:
-        _drop_invalid_index(engine, match.group(1))
+    name = match.group(1) if match else None
+    if name:
+        with engine.connect() as conn:
+            if _index_exists(conn, name, "postgresql"):
+                return
+        _drop_invalid_index(engine, name)
     concurrent = _concurrent_index_sql(statement)
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            conn.execute(text(concurrent))
+            try:
+                conn.execute(text("SET lock_timeout = '5s'"))
+                conn.execute(text(concurrent))
+            finally:
+                conn.execute(text("RESET lock_timeout"))
     except Exception as exc:
         logger.warning("startup ddl deferred: %s", type(exc).__name__)
 
@@ -1053,6 +1079,18 @@ def _run_ddl(engine, statement: str) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
+# Distinct from the maintenance, ledger, and question-index locks.
+_BOOT_INDEX_LOCK = 7432100444
+
+# Correlated assignment probes read voided_at and void_reason from the index.
+# SQLite has no INCLUDE, and ix_submissions_contributor_item already covers
+# the same keys.
+_SUBMISSION_VOID_COVERING_INDEX = (
+    "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item_void "
+    "ON submissions (contributor_id, item_id) INCLUDE (voided_at, void_reason)"
+)
+
+
 _CORPUS_PAPER_ID_INDEX = """
 CREATE INDEX IF NOT EXISTS ix_corpus_papers_paper_id
 ON corpus_papers (paper_id)
@@ -1084,7 +1122,40 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
     index builds use CREATE INDEX CONCURRENTLY, outside a transaction,
     so assignment writes are not blocked. Each new index is its own
     transaction otherwise, so a wait on one table does not hold locks on the others.
+    A second boot that cannot take the boot index lock skips creation and
+    continues serving.
     """
+    if engine.dialect.name != "postgresql":
+        _create_missing_indexes(engine, corpus_indexes=corpus_indexes)
+        return
+    lock_conn = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    locked = False
+    try:
+        locked = bool(
+            lock_conn.execute(
+                text("SELECT pg_try_advisory_lock(:key)"),
+                {"key": _BOOT_INDEX_LOCK},
+            ).scalar()
+        )
+        if not locked:
+            return
+        _create_missing_indexes(engine, corpus_indexes=corpus_indexes)
+    finally:
+        try:
+            if locked:
+                lock_conn.execute(
+                    text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": _BOOT_INDEX_LOCK},
+                )
+        finally:
+            try:
+                lock_conn.execute(text("RESET lock_timeout"))
+            finally:
+                lock_conn.close()
+
+
+def _create_missing_indexes(engine, *, corpus_indexes: bool = True) -> None:
+    """Check pg_index, drop an INVALID leftover, and build each missing index."""
     pending: list[str] = []
     with engine.connect() as conn:
         for statement in _INDEXES:
@@ -1094,7 +1165,14 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             if match and _index_exists(conn, match.group(1), engine.dialect.name):
                 continue
             pending.append(statement)
+        if engine.dialect.name == "postgresql" and "submissions" in set(inspect(engine).get_table_names()):
+            match = _INDEX_NAME.search(_SUBMISSION_VOID_COVERING_INDEX)
+            if match and not _index_exists(conn, match.group(1), engine.dialect.name):
+                pending.append(_SUBMISSION_VOID_COVERING_INDEX)
     for statement in pending:
+        match = _INDEX_NAME.search(statement)
+        if match and engine.dialect.name == "postgresql":
+            _drop_invalid_index(engine, match.group(1))
         _run_ddl(engine, statement)
 
 
@@ -1809,4 +1887,5 @@ def _ensure_api_token_expiry(engine) -> None:
                 ),
                 {"offset": f"+{days} days"},
             )
-        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_api_tokens_expires_at ON api_tokens (expires_at)"))
+        # The expires_at index is created with the other boot indexes, under
+        # the boot index lock, so two instances cannot build it together.

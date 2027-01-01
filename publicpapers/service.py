@@ -1251,12 +1251,25 @@ def _submitted_ids(contributor: Contributor):
     return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
 
 
-def submission_blocks_assignment():
+def submission_blocks_assignment_row(voided_at, void_reason: str | None) -> bool:
     """A live row, or a void that is not a self-withdraw, still blocks a new lease.
 
     Self-withdrawn rows stay for audit. The same account may be assigned the
     item again when the usual lease rules allow it. Operator voids and other
-    sticky voids still occupy the item for that account.
+    sticky voids still occupy the item for that account. A void with no
+    reason still blocks, matching the earlier SQL predicate.
+    """
+    if voided_at is None or void_reason is None:
+        return True
+    return not void_reason.startswith(WITHDRAW_VOID_PREFIX)
+
+
+def submission_blocks_assignment():
+    """SQL form of ``submission_blocks_assignment_row``.
+
+    ``void_reason IS NULL`` stays blocking. ``NOT (voided_at IS NOT NULL AND
+    void_reason LIKE 'withdrawn:%')`` would drop those rows under SQL NULL
+    rules, so the probe keeps the three-way predicate.
     """
     return or_(
         Submission.voided_at.is_(None),
@@ -1265,27 +1278,107 @@ def submission_blocks_assignment():
     )
 
 
-def _blocking_submitted_ids(contributor: Contributor):
-    return select(Submission.item_id).where(
-        Submission.contributor_id == contributor.id,
-        submission_blocks_assignment(),
+def blocking_submission_exists(contributor_id: str, item_id_column):
+    """Correlated probe: this account still has a blocking row for the outer item.
+
+    The lookup is contributor_id plus item_id. Postgres can satisfy it from
+    ix_submissions_contributor_item_void, which includes voided_at and
+    void_reason, so the anti-join does not bind the contributor's item list.
+    """
+    return exists(
+        select(Submission.id).where(
+            Submission.contributor_id == contributor_id,
+            Submission.item_id == item_id_column,
+            submission_blocks_assignment(),
+        )
     )
 
 
+def blocking_submitted_item_ids(
+    session: Session,
+    contributor_id: str,
+    item_ids: list[str] | None = None,
+) -> set[str]:
+    """Blocking item ids for a bounded candidate list.
+
+    Callers must pass the candidate ids already in hand. Assignment never
+    loads every submission for the account and binds that list into NOT IN.
+    """
+    if not item_ids:
+        return set()
+    blocked: set[str] = set()
+    for chunk in _id_chunks(list(dict.fromkeys(item_ids))):
+        statement = select(
+            Submission.item_id,
+            Submission.voided_at,
+            Submission.void_reason,
+        ).where(
+            Submission.contributor_id == contributor_id,
+            Submission.item_id.in_(chunk),
+        )
+        for item_id, voided_at, void_reason in session.execute(statement):
+            if submission_blocks_assignment_row(voided_at, void_reason):
+                blocked.add(item_id)
+    return blocked
+
+
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
+    """Active hidden tests this account has not already taken.
+
+    The item read uses the partial index on live hidden tests. Submission,
+    release, and hold checks then run only for those ids.
+    """
     statement = select(Item).where(
         Item.is_hidden_test.is_(True),
         Item.retired_at.is_(None),
-        Item.id.not_in(_submitted_ids(contributor)),
-        Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
-        Item.id.not_in(_held_item_ids(contributor, now)),
     )
     kinds = _stored_kinds(contributor)
     if kinds:
         statement = statement.where(Item.kind.in_(kinds))
     from publicpapers.item_quality import item_is_complete
 
-    rows = [item for item in session.scalars(statement) if item_is_complete(item)]
+    candidates = [item for item in session.scalars(statement) if item_is_complete(item)]
+    item_ids = [item.id for item in candidates]
+    submitted: set[str] = set()
+    released: set[str] = set()
+    held: set[str] = set()
+    if item_ids:
+        for chunk in _id_chunks(item_ids):
+            submitted.update(
+                session.scalars(
+                    select(Submission.item_id).where(
+                        Submission.contributor_id == contributor.id,
+                        Submission.item_id.in_(chunk),
+                    )
+                )
+            )
+            released.update(
+                session.scalars(
+                    select(Lease.item_id).where(
+                        Lease.contributor_id == contributor.id,
+                        Lease.item_id.in_(chunk),
+                        Lease.released_at.is_not(None),
+                        Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+                        or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
+                    )
+                )
+            )
+            held.update(
+                session.scalars(
+                    select(Lease.item_id).where(
+                        Lease.contributor_id == contributor.id,
+                        Lease.item_id.in_(chunk),
+                        Lease.submitted_at.is_(None),
+                        Lease.released_at.is_(None),
+                        Lease.expires_at > now,
+                    )
+                )
+            )
+    rows = [
+        item
+        for item in candidates
+        if item.id not in submitted and item.id not in released and item.id not in held
+    ]
     live_bank = session.scalar(
         select(Item.id).where(
             Item.is_hidden_test.is_(True),
@@ -1328,6 +1421,7 @@ def _active_leases(session: Session, item_id: str, now: datetime) -> int:
 
 
 def _eligible_filters(
+    session: Session,
     contributor: Contributor,
     settings: Settings,
     now: datetime,
@@ -1349,10 +1443,10 @@ def _eligible_filters(
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_(None),
         Item.retired_at.is_(None),
-        Item.id.not_in(_blocking_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
         Item.id.not_in(_held_item_ids(contributor, now)),
         Item.id.not_in(busy),
+        ~blocking_submission_exists(contributor.id, Item.id),
     ]
     fields = list(contributor.fields or [])
     if fields and ANY not in fields:
@@ -1395,15 +1489,18 @@ def _choose_item_on_paper(
     # A newly opened paper can carry discovery units. Those stay on the
     # discovery_rate branch and are not confirmation work.
     filters = [
-        *_eligible_filters(contributor, settings, now, assignment_filter),
+        *_eligible_filters(session, contributor, settings, now, assignment_filter),
         Item.paper_id == paper.id,
         Item.kind.not_in(DISCOVERY_KINDS),
     ]
-    items = [
+    from publicpapers.item_quality import item_is_complete
+
+    candidates = [
         item
         for item in session.scalars(select(Item).join(Paper, Paper.id == Item.paper_id).where(*filters))
-        if _item_is_assignable(session, item, contributor, settings, now)
+        if item_is_complete(item)
     ]
+    items = _assignable_items(session, candidates, contributor, settings, now)
     if not items:
         return None
     return _pick_balanced(items)
@@ -1938,16 +2035,8 @@ def _assignable_items(
     released: set[str] = set()
     held: set[str] = set()
     lease_counts: dict[str, int] = {}
+    submitted.update(blocking_submitted_item_ids(session, contributor.id, item_ids))
     for chunk in _id_chunks(item_ids):
-        submitted.update(
-            session.scalars(
-                select(Submission.item_id).where(
-                    Submission.contributor_id == contributor.id,
-                    Submission.item_id.in_(chunk),
-                    submission_blocks_assignment(),
-                )
-            )
-        )
         released.update(
             session.scalars(
                 select(Lease.item_id).where(
@@ -2270,14 +2359,7 @@ def _item_is_assignable(
         return False
     if item.confirmed_at is not None and not item.is_hidden_test:
         return False
-    submitted = session.scalar(
-        select(Submission.id).where(
-            Submission.contributor_id == contributor.id,
-            Submission.item_id == item.id,
-            submission_blocks_assignment(),
-        )
-    )
-    if submitted is not None:
+    if item.id in blocking_submitted_item_ids(session, contributor.id, [item.id]):
         return False
     if item.id in suggester_blocked_item_ids(session, contributor.id):
         return False

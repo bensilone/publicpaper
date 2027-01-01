@@ -12,6 +12,7 @@ from publicpapers.checks.numbers import parse_reported
 from publicpapers.grounding import assert_grounded, number_spans, quote_in_item
 from publicpapers.incomplete_repair import repair_incomplete_items
 from publicpapers.intake.jats import parse_jats, sentences
+from publicpapers.intake.pipeline import ingest_xml
 from publicpapers.item_quality import incomplete_reason
 from publicpapers.models import Item, Lease, Paper
 from publicpapers.service import utcnow
@@ -383,3 +384,213 @@ def test_location_error_names_the_item_label():
         assert "Table 7" in exc.message
     else:
         raise AssertionError("an invented location was accepted")
+
+
+REPAIR_XML = b"""<?xml version="1.0"?>
+<article>
+  <front>
+    <article-meta>
+      <article-id pub-id-type="doi">10.1234/repair.match</article-id>
+      <article-id pub-id-type="pmcid">PMC88001</article-id>
+      <title-group><article-title>Repair matching fixture</article-title></title-group>
+      <pub-date><year>2019</year></pub-date>
+      <license license-type="open-access"><license-p>CC-BY open access</license-p></license>
+    </article-meta>
+  </front>
+  <body>
+    <p>The treated group had a mean score of 5.20 (N = 10) on the integer scale.</p>
+    <table-wrap>
+      <label>Table 1</label>
+      <caption><p>Demographics of the enrolled sample</p></caption>
+      <table>
+        <tr><th>Arm</th><th>n</th></tr>
+        <tr><td>control</td><td>40</td></tr>
+      </table>
+    </table-wrap>
+    <table-wrap>
+      <label>Table 2</label>
+      <caption><p>Vaccine effectiveness by age group</p></caption>
+      <table>
+        <tr><th>Age</th><th>VE</th></tr>
+        <tr><td>18-64</td><td>0.72</td></tr>
+      </table>
+    </table-wrap>
+    <table-wrap>
+      <label>Table 3</label>
+      <caption><p>Adverse events after vaccination</p></caption>
+      <table>
+        <tr><th>Event</th><th>n</th></tr>
+        <tr><td>fever</td><td>6</td></tr>
+      </table>
+    </table-wrap>
+    <table-wrap>
+      <label>Table 4</label>
+      <caption><p>Follow-up completion by site</p></caption>
+      <table>
+        <tr><th>Site</th><th>n</th></tr>
+        <tr><td>north</td><td>22</td></tr>
+      </table>
+    </table-wrap>
+  </body>
+  <back>
+    <ref-list>
+      <ref id="r1">
+        <element-citation>
+          <person-group>
+            <name><surname>Bushman</surname><given-names>Brad</given-names></name>
+            <name><surname>Wang</surname><given-names>Morgan</given-names></name>
+          </person-group>
+          <article-title>Vote counting procedures in meta-analysis</article-title>
+          <year>2009</year>
+        </element-citation>
+      </ref>
+      <ref id="r2">
+        <element-citation>
+          <person-group>
+            <name><surname>Cramer</surname><given-names>Harald</given-names></name>
+          </person-group>
+          <article-title>Mathematical methods of statistics</article-title>
+          <year>1946</year>
+        </element-citation>
+      </ref>
+      <ref id="r3">
+        <element-citation>
+          <person-group>
+            <name><surname>Higgins</surname><given-names>Julian</given-names></name>
+          </person-group>
+          <article-title>Measuring inconsistency in meta-analyses</article-title>
+          <year>2003</year>
+        </element-citation>
+      </ref>
+      <ref id="r4">
+        <element-citation>
+          <person-group>
+            <name><surname>DerSimonian</surname><given-names>Rebecca</given-names></name>
+          </person-group>
+          <article-title>Meta-analysis in clinical trials</article-title>
+          <year>1986</year>
+        </element-citation>
+      </ref>
+      <ref id="r5">
+        <element-citation>
+          <person-group>
+            <name><surname>Cohen</surname><given-names>Jacob</given-names></name>
+          </person-group>
+          <article-title>Statistical power analysis for the behavioral sciences</article-title>
+          <year>1988</year>
+        </element-citation>
+      </ref>
+      <ref id="r6">
+        <element-citation>
+          <person-group>
+            <name><surname>Rosenthal</surname><given-names>Robert</given-names></name>
+          </person-group>
+          <article-title>Meta-analytic procedures for social research</article-title>
+          <year>1991</year>
+        </element-citation>
+      </ref>
+    </ref-list>
+  </back>
+</article>
+"""
+
+
+def _ingest_repair_paper(client, xml: bytes = REPAIR_XML):
+    session = client.app.state.Session()
+    try:
+        paper = ingest_xml(session, client.app.state.storage, pmcid="PMC88001", xml=xml)
+        session.commit()
+        items = list(
+            session.scalars(select(Item).where(Item.paper_id == paper.id).order_by(Item.position))
+        )
+        return paper.id, items
+    finally:
+        session.close()
+
+
+def test_repair_matches_replacements_by_content_not_cross_kind_position(client):
+    paper_id, items = _ingest_repair_paper(client)
+    kinds = [item.kind for item in items]
+    assert kinds.count("table") == 4
+    assert kinds.count("reference") == 6
+    table2 = next(item for item in items if item.kind == "table" and "Vaccine effectiveness" in item.text)
+    bushman = next(item for item in items if item.kind == "reference" and "Bushman" in item.text)
+    table1 = next(item for item in items if item.kind == "table" and "Demographics" in item.text)
+    cramer = next(item for item in items if item.kind == "reference" and "Cramer" in item.text)
+    # position counts across kinds, so it is not the index among items of the same kind.
+    table_index = [item.id for item in items if item.kind == "table"].index(table2.id)
+    ref_index = [item.id for item in items if item.kind == "reference"].index(bushman.id)
+    assert table2.position != table_index
+    assert bushman.position != ref_index
+    assert table2.position < kinds.count("table")
+    assert bushman.position < kinds.count("reference")
+
+    session = client.app.state.Session()
+    try:
+        stored_table = session.get(Item, table2.id)
+        stored_ref = session.get(Item, bushman.id)
+        stored_table.text = "Table 2\nVaccine effectiveness by age group"
+        stored_ref.text = "Bushman BJ, Wang MC. 2009."
+        session.commit()
+        dry = repair_incomplete_items(session, client.app.state.storage, dry_run=True)
+        assert dry.rebuilt == 2
+        preview = {row.item_id: row for row in dry.rebuilds}
+        assert "Vaccine effectiveness" in preview[table2.id].new_text
+        assert "Demographics" not in preview[table2.id].new_text
+        assert "Bushman" in preview[bushman.id].new_text
+        assert "Cramer" not in preview[bushman.id].new_text
+        assert preview[table2.id].old_text.startswith("Table 2")
+        session.expire_all()
+        assert session.get(Item, table2.id).text.startswith("Table 2\nVaccine")
+        applied = repair_incomplete_items(session, client.app.state.storage, dry_run=False)
+        assert applied.rebuilt == 2
+        session.expire_all()
+        rebuilt_table = session.get(Item, table2.id)
+        rebuilt_ref = session.get(Item, bushman.id)
+        assert "0.72" in rebuilt_table.text
+        assert "Vaccine effectiveness" in rebuilt_table.text
+        assert rebuilt_table.text != session.get(Item, table1.id).text
+        assert "Bushman" in rebuilt_ref.text
+        assert "meta-analysis" in rebuilt_ref.text
+        assert rebuilt_ref.text != session.get(Item, cramer.id).text
+        live = [
+            row.text
+            for row in session.scalars(
+                select(Item).where(Item.paper_id == paper_id, Item.retired_at.is_(None))
+            )
+        ]
+        assert len(live) == len(set(live))
+    finally:
+        session.close()
+
+
+def test_repair_refuses_a_rebuild_that_would_duplicate_a_live_item(client):
+    paper_id, items = _ingest_repair_paper(
+        client,
+        REPAIR_XML.replace(b"PMC88001", b"PMC88002").replace(b"10.1234/repair.match", b"10.1234/repair.dup"),
+    )
+    bushman = next(item for item in items if item.kind == "reference" and "Bushman" in item.text)
+    session = client.app.state.Session()
+    try:
+        stored = session.get(Item, bushman.id)
+        full = stored.text
+        stored.text = "Bushman BJ, Wang MC. 2009."
+        session.add(
+            Item(
+                id="dup-bushman-item-00000000000001",
+                paper_id=paper_id,
+                kind="reference",
+                position=99,
+                text=full,
+                is_hidden_test=False,
+            )
+        )
+        session.commit()
+        result = repair_incomplete_items(session, client.app.state.storage, dry_run=False)
+        session.expire_all()
+        stored = session.get(Item, bushman.id)
+        assert stored.text != full
+        assert stored.retired_at is not None
+        assert result.rebuilt == 0
+    finally:
+        session.close()

@@ -436,7 +436,7 @@ def test_operator_and_other_voids_still_block_assignment(client):
         contributor = _contributor(session, "void-blocks")
         item = session.get(Item, item_id)
         assert item is not None
-        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert item_id in blocking_submitted_item_ids(session, contributor.id, [item_id])
         assert _item_is_assignable(session, item, contributor, client.app.state.settings, utcnow()) is False
     finally:
         session.close()
@@ -449,14 +449,14 @@ def test_operator_and_other_voids_still_block_assignment(client):
         row = session.get(Submission, submission_id)
         row.void_reason = "quote_not_in_source"
         session.commit()
-        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert item_id in blocking_submitted_item_ids(session, contributor.id, [item_id])
         row.void_reason = None
         session.commit()
-        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert item_id in blocking_submitted_item_ids(session, contributor.id, [item_id])
         row.voided_at = None
         row.void_reason = None
         session.commit()
-        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert item_id in blocking_submitted_item_ids(session, contributor.id, [item_id])
     finally:
         session.close()
 
@@ -484,7 +484,7 @@ def test_withdrawn_then_resubmitted_row_still_blocks(client):
     session = client.app.state.Session()
     try:
         contributor = _contributor(session, "withdraw-resubmit-block")
-        assert item_id in blocking_submitted_item_ids(session, contributor.id)
+        assert item_id in blocking_submitted_item_ids(session, contributor.id, [item_id])
     finally:
         session.close()
     blocked = _assign(client, "withdraw-resubmit-block")
@@ -492,15 +492,29 @@ def test_withdrawn_then_resubmitted_row_still_blocks(client):
     assert blocked.json()["error"] == "no_items"
 
 
-def test_assignment_lookup_keeps_the_void_filter_off_the_submissions_probe(client):
-    """The contributor/item lookup stays index-friendly.
+def _bound_param_count(parameters) -> int:
+    if parameters is None:
+        return 0
+    if isinstance(parameters, dict):
+        return len(parameters)
+    if isinstance(parameters, (list, tuple)):
+        if parameters and isinstance(parameters[0], (list, tuple, dict)):
+            return max(_bound_param_count(row) for row in parameters)
+        return len(parameters)
+    return 1
 
-    Assignment used to put
-    ``voided_at IS NULL OR void_reason IS NULL OR void_reason NOT LIKE 'withdrawn:%'``
-    on the submissions anti-join. Postgres then seq-scanned submissions.
-    The lookup now reads contributor_id (and item_id) only. Self-withdrawn
-    rows are dropped from that small result in Python.
+
+def test_assignment_exclusion_stays_in_sql_and_does_not_bind_the_item_list(client):
+    """Frontier and paper eligibility probe submissions; they do not bind every id.
+
+    A contributor with tens of thousands of submissions cannot put that list
+    into NOT IN (...). The anti-join stays a correlated EXISTS on
+    contributor_id and item_id, and the void test rides on the covering index.
     """
+    from publicpapers.frontier import read_frontier_candidates_for_papers
+    from publicpapers.models import AssignmentFrontierItem
+    from publicpapers.service import blocking_submission_exists
+
     item_id = add_paper(client, doi="10.1/withdraw-plan", field="biology", texts=[("statistic", MEAN_OK)])[0]
     make_user(client, "withdraw-plan-seed")
     posted = lease_and_submit(
@@ -513,10 +527,10 @@ def test_assignment_lookup_keeps_the_void_filter_off_the_submissions_probe(clien
     assert posted.status_code == 200, posted.text
     make_user(client, "withdraw-plan-reader")
     engine = client.app.state.engine
-    seen: list[str] = []
+    seen: list[tuple[str, int]] = []
 
     def before(conn, cursor, statement, parameters, context, executemany):
-        seen.append(statement)
+        seen.append((statement, _bound_param_count(parameters)))
 
     event.listen(engine, "before_cursor_execute", before)
     try:
@@ -524,32 +538,29 @@ def test_assignment_lookup_keeps_the_void_filter_off_the_submissions_probe(clien
     finally:
         event.remove(engine, "before_cursor_execute", before)
     assert drawn.status_code == 200, drawn.text
-    submission_sql = [statement for statement in seen if "submissions" in statement.lower()]
+    assert seen
+    assert max(count for _statement, count in seen) < 100
+    submission_sql = [statement for statement, _count in seen if "submissions" in statement.lower()]
     assert submission_sql
-    lookup_sql = [
+    exists_sql = [
         statement
         for statement in submission_sql
-        if "voided_at" in statement.lower() and "void_reason" in statement.lower()
+        if "exists" in statement.lower() and "contributor_id" in statement.lower()
     ]
-    assert lookup_sql
-    for statement in lookup_sql:
+    assert exists_sql
+    for statement in exists_sql:
         lowered = statement.lower()
-        where = lowered.split("where", 1)[-1]
-        assert "void_reason" not in where, statement
-        assert "withdrawn:" not in where, statement
-        assert "contributor_id" in where, statement
+        assert "void_reason" in lowered, statement
+        assert "item_id" in lowered, statement
 
-    probe = select(
-        Submission.item_id,
-        Submission.voided_at,
-        Submission.void_reason,
-    ).where(Submission.contributor_id == "contributor")
+    probe = select(AssignmentFrontierItem.item_id).where(
+        ~blocking_submission_exists("contributor", AssignmentFrontierItem.item_id)
+    )
     for dialect in (sqlite.dialect(), postgresql.dialect()):
         compiled = str(probe.compile(dialect=dialect)).lower()
-        where = compiled.split("where", 1)[-1]
-        assert "contributor_id" in where
-        assert "void_reason" not in where
-        assert "voided_at" not in where
+        assert "exists" in compiled
+        assert "contributor_id" in compiled
+        assert "void_reason" in compiled
 
 
 def test_postgres_blocking_lookup_uses_contributor_item_index(client):
@@ -658,10 +669,15 @@ def test_postgres_blocking_lookup_uses_contributor_item_index(client):
                 """
                 INSERT INTO leases (
                   id, contributor_id, item_id, created_at, expires_at, submitted_at
-                ) VALUES (
-                  'l-void-target', 'c-void-target', lpad('1', 36, 'i'),
-                  NOW(), NOW() + interval '30 minutes', NOW()
                 )
+                SELECT
+                  lpad(i::text, 36, 't'),
+                  'c-void-target',
+                  lpad(i::text, 36, 'i'),
+                  NOW(),
+                  NOW() + interval '30 minutes',
+                  NOW()
+                FROM generate_series(1, 20000) AS s(i)
                 """
             )
         )
@@ -672,41 +688,288 @@ def test_postgres_blocking_lookup_uses_contributor_item_index(client):
                   id, contributor_id, item_id, lease_id, model, quote, extraction,
                   bot_label, server_label, server_evidence, fingerprint,
                   in_confirmed_result, created_at, voided_at, void_reason
+                )
+                SELECT
+                  lpad(i::text, 36, 'v'),
+                  'c-void-target',
+                  lpad(i::text, 36, 'i'),
+                  lpad(i::text, 36, 't'),
+                  'test-model',
+                  'mean 5.20 n 10',
+                  '{}'::json,
+                  'consistent',
+                  'consistent',
+                  '{}'::json,
+                  lpad(i::text, 64, 'g'),
+                  false,
+                  NOW(),
+                  CASE WHEN i = 1 THEN NOW() ELSE NULL END,
+                  CASE WHEN i = 1 THEN 'withdrawn: plan' ELSE NULL END
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO items (
+                  id, paper_id, kind, position, text, is_hidden_test, supporter_count,
+                  needs_text_repair, sample_key
                 ) VALUES (
-                  's-void-target', 'c-void-target', lpad('1', 36, 'i'), 'l-void-target',
-                  'test-model', 'mean 5.20 n 10', '{}'::json, 'consistent', 'consistent',
-                  '{}'::json, 'target-fingerprint', false, NOW(), NOW(), 'withdrawn: plan'
+                  'hidden-void-plan', 'p-void-plan', 'statistic', 0, 'mean 5.20 n 10',
+                  true, 0, false, 1
                 )
                 """
             )
         )
         conn.execute(text("ANALYZE submissions"))
+        conn.execute(text("ANALYZE items"))
         names = {
             row[0]
             for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'submissions'"))
         }
+        item_indexes = {
+            row[0]
+            for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'items'"))
+        }
+        lease_indexes = {
+            row[0]
+            for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'leases'"))
+        }
         assert "ix_submissions_contributor_item_void" in names
+        assert "ix_items_hidden_active" in item_indexes
+        assert "ix_leases_contributor_item" in lease_indexes
         plan = "\n".join(
             row[0]
             for row in conn.execute(
                 text(
                     """
                     EXPLAIN
-                    SELECT item_id, voided_at, void_reason
-                    FROM submissions
-                    WHERE contributor_id = 'c-void-target'
+                    SELECT i.id
+                    FROM items AS i
+                    WHERE i.id = lpad('2', 36, 'i')
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM submissions AS s
+                        WHERE s.contributor_id = 'c-void-target'
+                          AND s.item_id = i.id
+                          AND (
+                            s.voided_at IS NULL
+                            OR s.void_reason IS NULL
+                            OR s.void_reason NOT LIKE 'withdrawn:%'
+                          )
+                      )
+                    """
+                )
+            )
+        )
+        hidden_plan = "\n".join(
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    EXPLAIN
+                    SELECT id
+                    FROM items
+                    WHERE is_hidden_test IS TRUE AND retired_at IS NULL
                     """
                 )
             )
         )
     assert "Seq Scan on submissions" not in plan, plan
-    assert any(
-        name in plan
+    assert "ix_submissions_contributor_item_void" in plan, plan
+    assert "ix_items_hidden_active" in hidden_plan, hidden_plan
+
+
+def test_hidden_remaining_reads_only_active_hidden_items(client):
+    from publicpapers.service import _hidden_remaining
+
+    make_user(client, "hidden-remain")
+    session = client.app.state.Session()
+    try:
+        live = _plant_hidden(session, text=GRIM_TEXT, answer_key=GRIM_KEY)
+        retired = _plant_hidden(session, text=GRIM_TEXT + " retired", answer_key=GRIM_KEY)
+        retired.retired_at = utcnow()
+        session.commit()
+        contributor = _contributor(session, "hidden-remain")
+        remaining = _hidden_remaining(session, contributor, client.app.state.settings, utcnow())
+        remaining_ids = {item.id for item in remaining}
+        assert live.id in remaining_ids
+        assert retired.id not in remaining_ids
+    finally:
+        session.close()
+    posted = lease_and_submit(client, "hidden-remain", live.id, GRIM_KEY, GRIM_TEXT)
+    assert posted.status_code == 200, posted.text
+    session = client.app.state.Session()
+    try:
+        contributor = _contributor(session, "hidden-remain")
+        remaining = _hidden_remaining(session, contributor, client.app.state.settings, utcnow())
+        assert live.id not in {item.id for item in remaining}
+    finally:
+        session.close()
+
+
+def test_postgres_assignment_survives_seventy_thousand_submissions(client):
+    import pytest
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("the 65535 bind limit is a postgres production check")
+    from publicpapers.db import init_db
+
+    init_db(engine, corpus_indexes=False)
+    open_item = add_paper(client, doi="10.1/heavy-open", field="biology", texts=[("statistic", MEAN_OK)])[0]
+    make_user(client, "heavy-assign")
+    session = client.app.state.Session()
+    try:
+        contributor = _contributor(session, "heavy-assign")
+        contributor_id = contributor.id
+    finally:
+        session.close()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO papers (
+                  id, title, authors, year, field, source, public, content_hash,
+                  storage_key, byte_size, retracted, created_at
+                ) VALUES (
+                  'p-heavy-assign', 'Heavy paper', '[]'::json, 2020, 'biology', 'pmc_oa',
+                  true, 'sha256:heavy', '', 1, false, NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO items (
+                  id, paper_id, kind, position, text, is_hidden_test, supporter_count,
+                  needs_text_repair, sample_key
+                )
+                SELECT
+                  lpad(i::text, 36, 'h'),
+                  'p-heavy-assign',
+                  'statistic',
+                  i,
+                  'The treated group had a mean score of 5.20 (N = 10) on the integer scale.',
+                  false,
+                  0,
+                  false,
+                  i
+                FROM generate_series(1, 70010) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO leases (
+                  id, contributor_id, item_id, created_at, expires_at, submitted_at
+                )
+                SELECT
+                  lpad(i::text, 36, 'q'),
+                  :contributor_id,
+                  lpad(i::text, 36, 'h'),
+                  NOW(),
+                  NOW() + interval '30 minutes',
+                  NOW()
+                FROM generate_series(1, 70010) AS s(i)
+                """
+            ),
+            {"contributor_id": contributor_id},
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO submissions (
+                  id, contributor_id, item_id, lease_id, model, quote, extraction,
+                  bot_label, server_label, server_evidence, fingerprint,
+                  in_confirmed_result, created_at
+                )
+                SELECT
+                  lpad(i::text, 36, 'u'),
+                  :contributor_id,
+                  lpad(i::text, 36, 'h'),
+                  lpad(i::text, 36, 'q'),
+                  'test-model',
+                  'mean 5.20 n 10',
+                  '{}'::json,
+                  'consistent',
+                  'consistent',
+                  '{}'::json,
+                  lpad(i::text, 64, 'z'),
+                  false,
+                  NOW()
+                FROM generate_series(1, 70010) AS s(i)
+                """
+            ),
+            {"contributor_id": contributor_id},
+        )
+    client.app.state.settings.frontier_assignment_rate = 0
+    seen: list[int] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(_bound_param_count(parameters))
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        drawn = client.post("/api/assignments", headers=auth("heavy-assign"), json={})
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    assert drawn.status_code == 200, drawn.text
+    assert drawn.json()["item"]["id"] == open_item
+    assert seen
+    assert max(seen) < 1000
+
+
+def test_two_boots_can_build_the_covering_index_together(client):
+    import threading
+
+    import pytest
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("concurrent boot builds are a postgres check")
+    from publicpapers.db import init_db
+
+    init_db(engine, corpus_indexes=False)
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS ix_submissions_contributor_item_void"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_items_hidden_active"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_leases_contributor_item"))
+    errors: list[BaseException] = []
+
+    def boot():
+        try:
+            init_db(engine, corpus_indexes=False)
+        except BaseException as exc:
+            errors.append(exc)
+
+    workers = [threading.Thread(target=boot) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+        assert not worker.is_alive()
+    assert errors == []
+    with engine.connect() as conn:
         for name in (
             "ix_submissions_contributor_item_void",
-            "ix_submissions_contributor_item",
-            "ix_submissions_contributor_id",
-            "ix_submissions_contributor_created",
-        )
-    ), plan
+            "ix_items_hidden_active",
+            "ix_leases_contributor_item",
+        ):
+            valid = conn.execute(
+                text(
+                    """
+                    SELECT idx.indisvalid
+                    FROM pg_class AS rel
+                    JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+                    WHERE rel.relname = :name
+                    """
+                ),
+                {"name": name},
+            ).scalar()
+            assert valid is True
+
 

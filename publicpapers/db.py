@@ -254,6 +254,8 @@ _INDEXES = (
     # Frontier assignment skips items this contributor already submitted.
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item ON submissions (contributor_id, item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
+    # Assignment checks one account's leases for a bounded candidate id list.
+    "CREATE INDEX IF NOT EXISTS ix_leases_contributor_item ON leases (contributor_id, item_id)",
     # Near-complete ranking skips references that two accounts marked cannot_process.
     """
     CREATE INDEX IF NOT EXISTS ix_leases_cannot_process_item
@@ -284,6 +286,12 @@ _INDEXES = (
     CREATE INDEX IF NOT EXISTS ix_items_paper_open
     ON items (paper_id, kind)
     WHERE confirmed_at IS NULL AND retired_at IS NULL
+    """,
+    # Assignment offers only live hidden tests. Retired calibration rows stay out.
+    """
+    CREATE INDEX IF NOT EXISTS ix_items_hidden_active
+    ON items (id)
+    WHERE is_hidden_test IS TRUE AND retired_at IS NULL
     """,
     "CREATE INDEX IF NOT EXISTS ix_code_links_paper ON code_links (paper_id)",
     "CREATE INDEX IF NOT EXISTS ix_contributions_contributor ON contributions (contributor_id)",
@@ -981,11 +989,35 @@ def _concurrent_index_sql(statement: str) -> str:
     return _CREATE_INDEX.sub(lambda match: match.group(0) + "CONCURRENTLY ", stripped, count=1)
 
 
+def _index_build_in_progress(conn, name: str) -> bool:
+    """True when another backend is already building this index."""
+    row = conn.execute(
+        text(
+            """
+            SELECT 1
+            FROM pg_stat_progress_create_index AS progress
+            JOIN pg_class AS rel ON rel.oid = progress.index_relid
+            JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+            WHERE rel.relname = :name
+              AND ns.nspname = current_schema()
+            """
+        ),
+        {"name": name},
+    ).first()
+    return row is not None
+
+
 def _drop_invalid_index(engine, name: str) -> None:
-    """Remove a failed concurrent build so the name can be created again."""
+    """Remove a failed concurrent build so the name can be created again.
+
+    An in-progress CREATE INDEX CONCURRENTLY also looks invalid. Dropping
+    that row would cancel the other boot's build.
+    """
     if engine.dialect.name != "postgresql":
         return
     with engine.connect() as conn:
+        if _index_build_in_progress(conn, name):
+            return
         row = conn.execute(
             text(
                 """
@@ -1003,22 +1035,35 @@ def _drop_invalid_index(engine, name: str) -> None:
     if not invalid:
         return
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
+        try:
+            conn.execute(text("SET lock_timeout = '5s'"))
+            conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
+        finally:
+            conn.execute(text("RESET lock_timeout"))
 
 
 def _run_concurrent_index(engine, statement: str) -> None:
     """Build a corpus_papers index without a ShareLock that blocks writers.
 
     CREATE INDEX CONCURRENTLY cannot run inside a transaction. Writers keep
-    going, including POST /api/assignments and the corpus backfill.
+    going, including POST /api/assignments and the corpus backfill. A second
+    boot that finds the build already running leaves it alone and continues.
     """
     match = _INDEX_NAME.search(statement)
-    if match:
-        _drop_invalid_index(engine, match.group(1))
+    name = match.group(1) if match else None
+    if name:
+        with engine.connect() as conn:
+            if _index_exists(conn, name, "postgresql") or _index_build_in_progress(conn, name):
+                return
+        _drop_invalid_index(engine, name)
     concurrent = _concurrent_index_sql(statement)
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            conn.execute(text(concurrent))
+            try:
+                conn.execute(text("SET lock_timeout = '5s'"))
+                conn.execute(text(concurrent))
+            finally:
+                conn.execute(text("RESET lock_timeout"))
     except Exception as exc:
         logger.warning("startup ddl deferred: %s", type(exc).__name__)
 
@@ -1053,9 +1098,9 @@ def _run_ddl(engine, statement: str) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
-# Assignment loads one contributor's item ids, then filters self-withdrawn
-# rows in Python. INCLUDE lets that lookup stay on the index. SQLite has no
-# INCLUDE, and ix_submissions_contributor_item already covers the same keys.
+# Correlated assignment probes read voided_at and void_reason from the index.
+# SQLite has no INCLUDE, and ix_submissions_contributor_item already covers
+# the same keys.
 _SUBMISSION_VOID_COVERING_INDEX = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item_void "
     "ON submissions (contributor_id, item_id) INCLUDE (voided_at, void_reason)"
@@ -1102,11 +1147,18 @@ def _ensure_indexes(engine, *, corpus_indexes: bool = True) -> None:
             match = _INDEX_NAME.search(statement)
             if match and _index_exists(conn, match.group(1), engine.dialect.name):
                 continue
+            if (
+                match
+                and engine.dialect.name == "postgresql"
+                and _index_build_in_progress(conn, match.group(1))
+            ):
+                continue
             pending.append(statement)
         if engine.dialect.name == "postgresql" and "submissions" in set(inspect(engine).get_table_names()):
             match = _INDEX_NAME.search(_SUBMISSION_VOID_COVERING_INDEX)
             if match and not _index_exists(conn, match.group(1), engine.dialect.name):
-                pending.append(_SUBMISSION_VOID_COVERING_INDEX)
+                if not _index_build_in_progress(conn, match.group(1)):
+                    pending.append(_SUBMISSION_VOID_COVERING_INDEX)
     for statement in pending:
         _run_ddl(engine, statement)
 

@@ -351,6 +351,11 @@ def private_log(
     storage.put_bytes(key, blob, "application/json")
 
 
+def discard_deferred_storage(session: Session) -> None:
+    """Drop private-log uploads that belonged to a rolled-back transaction."""
+    session.info["defer_storage"] = []
+
+
 def flush_deferred_storage(session: Session) -> None:
     """Upload private-log copies after the request transaction commits.
 
@@ -3035,7 +3040,12 @@ def recompute_paper(session: Session, paper: Paper, now: datetime) -> None:
     _mark_paper_results(session, paper)
 
 
-def papers_ready_without_live_items(session: Session) -> list[Paper]:
+def papers_ready_without_live_items(
+    session: Session,
+    *,
+    after_id: str | None = None,
+    limit: int | None = None,
+) -> list[Paper]:
     """Public unconfirmed papers whose countable work is done or retired.
 
     These papers have at least one confirmed countable item and no
@@ -3061,19 +3071,22 @@ def papers_ready_without_live_items(session: Session) -> list[Paper]:
         )
         .distinct()
     )
-    return list(
-        session.scalars(
-            select(Paper)
-            .where(
-                Paper.public.is_(True),
-                Paper.source != "calibration",
-                Paper.confirmed_at.is_(None),
-                Paper.id.in_(confirmed_countable),
-                Paper.id.not_in(open_countable),
-            )
-            .order_by(Paper.id)
+    query = (
+        select(Paper)
+        .where(
+            Paper.public.is_(True),
+            Paper.source != "calibration",
+            Paper.confirmed_at.is_(None),
+            Paper.id.in_(confirmed_countable),
+            Paper.id.not_in(open_countable),
         )
+        .order_by(Paper.id)
     )
+    if after_id:
+        query = query.where(Paper.id > after_id)
+    if limit is not None:
+        query = query.limit(max(0, int(limit)))
+    return list(session.scalars(query))
 
 
 def confirm_papers_without_live_items(
@@ -3081,6 +3094,10 @@ def confirm_papers_without_live_items(
     *,
     dry_run: bool = False,
     now: datetime | None = None,
+    after_id: str | None = None,
+    limit: int | None = None,
+    deadline: float | None = None,
+    progress: dict | None = None,
 ) -> dict:
     """Confirm papers that have no countable live items left.
 
@@ -3088,9 +3105,15 @@ def confirm_papers_without_live_items(
     run confirms nothing new.
     """
     now = now or utcnow()
-    papers = papers_ready_without_live_items(session)
+    papers = papers_ready_without_live_items(session, after_id=after_id, limit=limit)
     confirmed_ids: list[str] = []
+    last_id = after_id or ""
+    finished = True
     for paper in papers:
+        if deadline is not None and time.perf_counter() >= deadline:
+            finished = False
+            break
+        last_id = paper.id
         items = _paper_countable_items(session, paper.id)
         if not paper_ready_to_confirm(items):
             continue
@@ -3098,6 +3121,13 @@ def confirm_papers_without_live_items(
         if dry_run:
             continue
         recompute_paper(session, paper, now)
+    if progress is not None:
+        if not papers:
+            progress["last_id"] = ""
+            progress["finished"] = True
+        else:
+            progress["last_id"] = last_id
+            progress["finished"] = bool(finished and (limit is None or len(papers) < limit))
     return {
         "dry_run": dry_run,
         "matched": len(confirmed_ids),
@@ -3111,6 +3141,8 @@ def recompute_item(
     item: Item,
     settings: Settings,
     now: datetime | None = None,
+    *,
+    queue_credits: bool = False,
 ) -> None:
     if item.is_hidden_test or item.kind == METADATA_CHECK_KIND:
         return
@@ -3133,9 +3165,12 @@ def recompute_item(
         submissions, contributors, zeroed, settings, now, item, qualities=qualities
     )
     _store_decision(item, decision, now)
-    from publicpapers.ledger import credit_confirmed_item
+    from publicpapers.ledger import credit_confirmed_item, queue_confirmed_credits
 
-    credit_confirmed_item(session, item)
+    if queue_credits:
+        queue_confirmed_credits(session, [item])
+    else:
+        credit_confirmed_item(session, item)
     private_log(
         session,
         storage,
@@ -3151,7 +3186,10 @@ def recompute_item(
     recompute_paper(session, paper, now)
 
 
-_DEMOTE_BATCH = 50
+_DEMOTE_BATCH = 5
+_DEMOTE_ITEM_LIMIT = 250
+_DEMOTE_LOCK_TIMEOUT = "500ms"
+_DEMOTE_STATEMENT_TIMEOUT = "10s"
 
 
 def demote_confirmed_below_threshold(
@@ -3163,27 +3201,31 @@ def demote_confirmed_below_threshold(
     deadline: float | None = None,
     progress: dict | None = None,
     since=None,
+    queue_credits: bool = False,
 ) -> dict[str, int]:
     """Drop confirmation that no longer meets the current weights.
 
     The item and its submissions stay. A paper that is no longer fully
     confirmed leaves the public pages and returns to in review. A second run
-    changes nothing. Papers are recomputed in batches of 50. A lock timeout
-    commits nothing for the blocked batch and skips the rest. The consensus
-    job calls this. API startup does not.
+    changes nothing. Papers are recomputed in batches of 5 papers or 250
+    items. Busy papers go on the retry list. The consensus job calls this.
+    API startup does not.
 
     ``after_id`` resumes a keyset walk. ``deadline`` stops between batches
     and records the last finished paper id in ``progress``. ``since`` limits
     the walk to confirmed papers with a submission touched at or after that
     time.
     """
-    from publicpapers.db import is_lock_timeout, set_lock_timeout
+    from publicpapers.db import is_retryable_tx_error, set_lock_timeout, set_statement_timeout
     from publicpapers.labels import CLEAN_LABELS, FLAG_LABELS
+    from publicpapers.ledger import drain_pending_credits_committed
+    from publicpapers.rowlocks import item_counts_for_papers, lock_ready_papers
 
     clean = 0
     flag = 0
     last_id = after_id or ""
     finished = True
+    retry_ids: list[str] = list((progress or {}).get("retry") or [])
     while True:
         if deadline is not None and time.perf_counter() >= deadline:
             finished = False
@@ -3200,37 +3242,72 @@ def demote_confirmed_below_threshold(
                 .where(or_(Submission.touched_at.is_(None), Submission.touched_at >= since))
             )
             filters.append(Item.paper_id.in_(touched))
-        paper_ids = list(
+        window = list(
             session.scalars(
                 select(Item.paper_id)
                 .where(*filters)
                 .distinct()
                 .order_by(Item.paper_id)
-                .limit(_DEMOTE_BATCH)
+                .limit(max(_DEMOTE_BATCH * 4, _DEMOTE_BATCH))
             )
         )
-        if not paper_ids:
+        if not window:
             last_id = ""
             break
+        counts = item_counts_for_papers(session, window)
+        paper_ids: list[str] = []
+        item_total = 0
+        for paper_id in window:
+            count = counts.get(paper_id, 0)
+            if paper_ids and (len(paper_ids) >= _DEMOTE_BATCH or item_total + count > _DEMOTE_ITEM_LIMIT):
+                break
+            paper_ids.append(paper_id)
+            item_total += count
+            if count > _DEMOTE_ITEM_LIMIT:
+                break
         try:
-            set_lock_timeout(session, "5s")
+            set_lock_timeout(session, _DEMOTE_LOCK_TIMEOUT)
+            set_statement_timeout(session, _DEMOTE_STATEMENT_TIMEOUT)
+            ready, busy, partial = lock_ready_papers(session, paper_ids)
+            if partial:
+                session.rollback()
+                set_lock_timeout(session, _DEMOTE_LOCK_TIMEOUT)
+                set_statement_timeout(session, _DEMOTE_STATEMENT_TIMEOUT)
+                ready, busy, partial = lock_ready_papers(
+                    session, [paper_id for paper_id in paper_ids if paper_id not in partial]
+                )
+                busy = list(dict.fromkeys(busy + partial))
+            retry_ids.extend(paper_id for paper_id in busy if paper_id not in retry_ids)
+            if not ready:
+                session.rollback()
+                last_id = paper_ids[-1]
+                if len(window) < max(_DEMOTE_BATCH * 4, _DEMOTE_BATCH) and paper_ids[-1] == window[-1]:
+                    last_id = ""
+                    break
+                continue
             prior = [
                 (item, item.confirmed_label)
                 for item in session.scalars(
                     select(Item).where(
-                        Item.paper_id.in_(paper_ids),
+                        Item.paper_id.in_(ready),
                         Item.confirmed_at.is_not(None),
                         Item.is_hidden_test.is_(False),
                     )
                 )
             ]
-            recompute_papers(session, storage, settings, paper_ids, utcnow())
+            recompute_papers(session, storage, settings, ready, utcnow(), queue_credits=queue_credits)
             session.commit()
+            flush_deferred_storage(session)
+            session.info["defer_storage"] = session.info.get("defer_storage") or []
+            if queue_credits:
+                drain_pending_credits_committed(session)
         except Exception as exc:
-            if is_lock_timeout(exc):
+            if is_retryable_tx_error(exc):
                 session.rollback()
+                discard_deferred_storage(session)
                 logger.warning("demote_confirmed_below_threshold skipped batch: lock timeout")
                 finished = False
+                retry_ids.extend(paper_id for paper_id in paper_ids if paper_id not in retry_ids)
                 last_id = paper_ids[-1]
                 continue
             raise
@@ -3243,14 +3320,62 @@ def demote_confirmed_below_threshold(
             elif label in CLEAN_LABELS:
                 clean += 1
         session.expire_all()
-        if len(paper_ids) < _DEMOTE_BATCH:
+        if paper_ids[-1] == window[-1] and len(window) < max(_DEMOTE_BATCH * 4, _DEMOTE_BATCH):
             last_id = ""
             break
+    if retry_ids and (deadline is None or time.perf_counter() < deadline):
+        remaining_retry: list[str] = []
+        for paper_id in retry_ids:
+            if deadline is not None and time.perf_counter() >= deadline:
+                remaining_retry.append(paper_id)
+                finished = False
+                continue
+            try:
+                set_lock_timeout(session, _DEMOTE_LOCK_TIMEOUT)
+                set_statement_timeout(session, _DEMOTE_STATEMENT_TIMEOUT)
+                ready, busy, partial = lock_ready_papers(session, [paper_id])
+                if partial or busy or not ready:
+                    session.rollback()
+                    remaining_retry.append(paper_id)
+                    continue
+                prior = [
+                    (item, item.confirmed_label)
+                    for item in session.scalars(
+                        select(Item).where(
+                            Item.paper_id == paper_id,
+                            Item.confirmed_at.is_not(None),
+                            Item.is_hidden_test.is_(False),
+                        )
+                    )
+                ]
+                recompute_papers(session, storage, settings, [paper_id], utcnow(), queue_credits=queue_credits)
+                session.commit()
+                flush_deferred_storage(session)
+                if queue_credits:
+                    drain_pending_credits_committed(session)
+                for item, label in prior:
+                    if item.confirmed_at is not None:
+                        continue
+                    if label in FLAG_LABELS:
+                        flag += 1
+                    elif label in CLEAN_LABELS:
+                        clean += 1
+            except Exception as exc:
+                session.rollback()
+                discard_deferred_storage(session)
+                if is_retryable_tx_error(exc):
+                    remaining_retry.append(paper_id)
+                    continue
+                raise
+        retry_ids = remaining_retry
+        if retry_ids:
+            finished = False
     if progress is not None:
         progress["last_id"] = last_id
-        progress["finished"] = finished and not last_id
+        progress["finished"] = finished and not last_id and not retry_ids
         progress["clean"] = clean
         progress["flag"] = flag
+        progress["retry"] = retry_ids
     logger.info("demoted_below_threshold clean=%s flag=%s", clean, flag)
     return {"clean": clean, "flag": flag}
 
@@ -3275,14 +3400,18 @@ def recompute_papers(
     settings: Settings,
     paper_ids: list[str],
     now: datetime,
+    *,
+    queue_credits: bool = False,
 ) -> int:
     """Recompute every public item on these papers. One query per table, not per item.
 
     Cluster membership is still per paper. A private log is written when a new
-    cluster is recorded, not once per item.
+    cluster is recorded, not once per item. ``queue_credits`` snapshots missing
+    confirmed-check credits instead of appending to the ledger.
     """
     if not paper_ids:
         return 0
+    session.info["queued_credits"] = 0
     papers = {
         paper.id: paper
         for paper in session.scalars(select(Paper).where(Paper.id.in_(paper_ids)))
@@ -3364,9 +3493,12 @@ def recompute_papers(
             [row for row in paper_submissions if row.item_id in marked_ids],
             now,
         )
-    from publicpapers.ledger import credit_confirmed_items
+    from publicpapers.ledger import credit_confirmed_items, queue_confirmed_credits
 
-    credit_confirmed_items(session, items)
+    if queue_credits:
+        queue_confirmed_credits(session, items)
+    else:
+        credit_confirmed_items(session, items)
     return counted
 
 
@@ -4090,36 +4222,89 @@ def accept_submission(
     stored = session.get(Submission, submission_id)
     if stored is None:
         raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.")
-    from publicpapers.db import is_lock_timeout
+    from publicpapers.db import is_lock_timeout, is_retryable_tx_error
+    from publicpapers.ledger import drain_pending_credits_committed
+    from publicpapers.rowlocks import lock_paper_then_items
 
+    credited_item_ids: list[str] = []
     try:
         if hidden:
-            touched = session.scalars(
-                select(Item)
-                .join(Submission, Submission.item_id == Item.id)
-                .where(
-                    Submission.contributor_id == contributor_id,
-                    Item.is_hidden_test.is_(False),
+            touched = list(
+                session.scalars(
+                    select(Item)
+                    .join(Submission, Submission.item_id == Item.id)
+                    .where(
+                        Submission.contributor_id == contributor_id,
+                        Item.is_hidden_test.is_(False),
+                    )
+                    .order_by(Item.paper_id, Item.id)
                 )
             )
+            by_paper: dict[str, list[str]] = {}
             seen: set[str] = set()
             for other in touched:
                 if other.id in seen:
                     continue
                 seen.add(other.id)
-                recompute_item(session, storage, other, settings, now)
+                by_paper.setdefault(other.paper_id, []).append(other.id)
+            for paper_id in sorted(by_paper):
+                apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+                item_ids = sorted(by_paper[paper_id])
+                if not lock_paper_then_items(session, paper_id, item_ids):
+                    session.rollback()
+                    discard_deferred_storage(session)
+                    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+                    continue
+                for other_id in item_ids:
+                    fresh = session.get(Item, other_id)
+                    if fresh is not None:
+                        recompute_item(session, storage, fresh, settings, now, queue_credits=True)
+                        credited_item_ids.append(other_id)
+                session.commit()
+                flush_deferred_storage(session)
+                session.info["defer_storage"] = []
+                session.info["ledger_lock"] = "none"
+                apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
         else:
-            fresh_item = session.get(Item, item_id)
-            if fresh_item is not None:
-                recompute_item(session, storage, fresh_item, settings, now)
+            current = session.get(Item, item_id)
+            if current is not None:
+                if not lock_paper_then_items(session, current.paper_id, [current.id]):
+                    session.rollback()
+                    discard_deferred_storage(session)
+                    logger.warning("submission recompute skipped: lock timeout")
+                    invalidate_public_stats()
+                    return stored
+                fresh_item = session.get(Item, item_id)
+                if fresh_item is not None:
+                    session.refresh(fresh_item)
+                    recompute_item(session, storage, fresh_item, settings, now, queue_credits=True)
+                    credited_item_ids.append(item_id)
+            session.commit()
+            flush_deferred_storage(session)
+            session.info["defer_storage"] = []
+            session.info["ledger_lock"] = "none"
     except Exception as exc:
-        if not is_lock_timeout(exc):
+        if not is_lock_timeout(exc) and not is_retryable_tx_error(exc):
             raise
         session.rollback()
+        discard_deferred_storage(session)
         stored = session.get(Submission, submission_id)
         if stored is None:
             raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.") from exc
         logger.warning("submission recompute skipped: lock timeout")
+        invalidate_public_stats()
+        return stored
+    if credited_item_ids:
+        try:
+            drain_pending_credits_committed(session, item_ids=credited_item_ids, max_batches=1)
+        except Exception as exc:
+            session.rollback()
+            discard_deferred_storage(session)
+            if not is_retryable_tx_error(exc):
+                logger.warning("submission credit drain skipped: %s", type(exc).__name__)
+    stored = session.get(Submission, submission_id)
+    if stored is None:
+        raise ApiError(500, "submission_missing", "The submission was recorded and could not be reloaded.")
     invalidate_public_stats()
     return stored
 

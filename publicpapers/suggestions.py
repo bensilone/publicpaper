@@ -460,10 +460,44 @@ def cast_metadata_vote(
     }
 
 
-def resolve_open_suggestions(session: Session, settings: Settings) -> int:
+def resolve_open_suggestions(
+    session: Session,
+    settings: Settings,
+    *,
+    limit: int | None = None,
+    after_id: str | None = None,
+    deadline: float | None = None,
+    progress: dict | None = None,
+) -> int:
     """Apply or reject open suggestions. A second call changes nothing."""
-    rows = list(session.scalars(select(MetadataSuggestion.id).where(MetadataSuggestion.status == "open")))
-    return resolve_suggestions(session, settings, rows)
+    import time
+
+    query = select(MetadataSuggestion.id).where(MetadataSuggestion.status == "open").order_by(MetadataSuggestion.id)
+    if after_id:
+        query = query.where(MetadataSuggestion.id > after_id)
+    if limit is not None:
+        query = query.limit(max(0, int(limit)))
+    rows = list(session.scalars(query))
+    resolved = 0
+    last_id = after_id or ""
+    finished = True
+    batch: list[str] = []
+    for suggestion_id in rows:
+        if deadline is not None and time.perf_counter() >= deadline:
+            finished = False
+            break
+        batch.append(suggestion_id)
+        last_id = suggestion_id
+    if batch:
+        resolved = resolve_suggestions(session, settings, batch)
+    if progress is not None:
+        if not rows:
+            progress["last_id"] = ""
+            progress["finished"] = True
+        else:
+            progress["finished"] = bool(finished and (limit is None or len(rows) < limit))
+            progress["last_id"] = "" if progress["finished"] else last_id
+    return resolved
 
 
 def resolve_suggestions(session: Session, settings: Settings, suggestion_ids: list[str]) -> int:

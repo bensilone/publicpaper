@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper
+from publicpapers.models import Contribution, Item, Lead, OpenQuestion, Paper, PendingCredit
 
 GENESIS = "0" * 64
 # Transaction-scoped. A second concurrent repair skips.
@@ -22,6 +22,8 @@ BACKFILL_LOCK = 7432100143
 # Transaction-scoped. Serializes Contribution.seq allocation on Postgres.
 SEQ_LOCK = 7432100144
 _SEQ_ATTEMPTS = 8
+CREDIT_DRAIN_BATCH = 10
+CREDIT_DRAIN_LOCK_TIMEOUT = "250ms"
 ROLES = (
     "raised_question",
     "proposed_lead",
@@ -128,8 +130,9 @@ def _lock_seq_append(session: Session) -> None:
     """Serialize seq allocation for this transaction on Postgres.
 
     Web requests set ``ledger_lock=none`` and never take this lock. Unique
-    ``contributions.seq`` plus the retry loop keep concurrent inserts honest.
-    The consensus job sets ``ledger_lock=try`` and skips the write when the
+    ``contributions.seq`` plus the retry loop keep concurrent inserts honest
+    during a rolling deployment, when old instances still write directly.
+    The credit drain sets ``ledger_lock=try`` and skips the write when the
     lock is busy. Other callers still wait, bounded by lock_timeout. A caller
     that has not set one gets 3s so boot cannot sit on this lock until Cloud
     Run gives up.
@@ -271,6 +274,199 @@ def _insert_credit(session: Session, **kwargs) -> bool:
     return True
 
 
+def _confirmed_credit_candidates(items: list[Item]) -> tuple[list[tuple[str, Item]], list[str]]:
+    pending: list[tuple[str, Item]] = []
+    item_ids: list[str] = []
+    for item in items:
+        if item is None or item.confirmed_at is None or item.is_hidden_test or not item.confirmed_label:
+            continue
+        item_ids.append(item.id)
+        for contributor_id in item.confirmed_contributor_ids or []:
+            if isinstance(contributor_id, str):
+                pending.append((contributor_id, item))
+    return pending, item_ids
+
+
+def _existing_confirmed_credits(session: Session, item_ids: list[str]) -> set[tuple[str, str]]:
+    if not item_ids:
+        return set()
+    return {
+        (row.contributor_id, row.target_id)
+        for row in session.scalars(
+            select(Contribution).where(
+                Contribution.role == "confirmed_check",
+                Contribution.target_type == "check",
+                Contribution.target_id.in_(item_ids),
+                Contribution.corrects_id.is_(None),
+            )
+        )
+    }
+
+
+def queue_confirmed_credits(session: Session, items: list[Item]) -> int:
+    """Snapshot missing confirmed-check credits. Does not touch the ledger.
+
+    Contributor ids are stored at decision time so a later demotion cannot
+    erase an earned credit. Rows already present in ``contributions`` or
+    ``pending_credits`` are skipped.
+    """
+    pending, item_ids = _confirmed_credit_candidates(items)
+    if not pending:
+        return 0
+    existing = _existing_confirmed_credits(session, item_ids)
+    queued = {
+        (row.contributor_id, row.item_id)
+        for row in session.scalars(
+            select(PendingCredit).where(
+                PendingCredit.role == "confirmed_check",
+                PendingCredit.target_type == "check",
+                PendingCredit.item_id.in_(item_ids),
+            )
+        )
+    }
+    added = 0
+    now = _now().replace(microsecond=0)
+    for contributor_id, item in pending:
+        key = (contributor_id, item.id)
+        if key in existing or key in queued:
+            continue
+        session.add(
+            PendingCredit(
+                id=_new_id(),
+                contributor_id=contributor_id,
+                item_id=item.id,
+                role="confirmed_check",
+                target_type="check",
+                summary=f"Confirmed check {item.kind}",
+                created_at=now,
+            )
+        )
+        queued.add(key)
+        added += 1
+    if added:
+        session.flush()
+    session.info["queued_credits"] = int(session.info.get("queued_credits") or 0) + added
+    return added
+
+
+def _prepare_credit_drain(session: Session) -> bool:
+    """Take the ledger try-lock as the first ledger operation. False when busy."""
+    from publicpapers.db import set_lock_timeout, set_statement_timeout
+
+    bind = session.get_bind()
+    session.info["ledger_lock"] = "try"
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    set_lock_timeout(session, CREDIT_DRAIN_LOCK_TIMEOUT)
+    set_statement_timeout(session, "10s")
+    if not _try_lock_seq_append(session):
+        return False
+    return True
+
+
+def drain_pending_credits(
+    session: Session,
+    *,
+    limit: int = CREDIT_DRAIN_BATCH,
+    item_ids: list[str] | None = None,
+) -> tuple[int, bool]:
+    """Append up to ``limit`` queued credits and delete those pending rows.
+
+    Reads the saved snapshot only. Does not lock papers or items. Returns
+    ``(written, busy)``. ``busy`` is True when the ledger lock was not taken
+    or a ledger conflict rolled the drain back. The caller owns commit and
+    rollback.
+    """
+    if not _prepare_credit_drain(session):
+        return 0, True
+    query = select(PendingCredit).order_by(
+        PendingCredit.created_at,
+        PendingCredit.contributor_id,
+        PendingCredit.item_id,
+        PendingCredit.id,
+    )
+    if item_ids is not None:
+        if not item_ids:
+            return 0, False
+        query = query.where(PendingCredit.item_id.in_(item_ids))
+    rows = list(session.scalars(query.limit(max(1, int(limit)))))
+    if not rows:
+        return 0, False
+    written = 0
+    processed = 0
+    for row in rows:
+        already = session.scalar(
+            select(Contribution.id).where(
+                Contribution.contributor_id == row.contributor_id,
+                Contribution.role == row.role,
+                Contribution.target_type == row.target_type,
+                Contribution.target_id == row.item_id,
+                Contribution.corrects_id.is_(None),
+            )
+        )
+        if already is None:
+            try:
+                inserted = _insert_credit(
+                    session,
+                    contributor_id=row.contributor_id,
+                    role=row.role,
+                    target_type=row.target_type,
+                    target_id=row.item_id,
+                    summary=row.summary,
+                )
+            except SeqLockBusy:
+                return written, True
+            if inserted:
+                written += 1
+        session.delete(row)
+        processed += 1
+    session.flush()
+    session.info["drain_processed"] = processed
+    return written, False
+
+
+def drain_pending_credits_committed(
+    session: Session,
+    *,
+    limit: int = CREDIT_DRAIN_BATCH,
+    item_ids: list[str] | None = None,
+    max_batches: int | None = None,
+) -> tuple[int, bool]:
+    """Drain queued credits in separate committed transactions of ``limit`` rows."""
+    from publicpapers.db import is_retryable_tx_error
+    from publicpapers.service import discard_deferred_storage, flush_deferred_storage
+
+    written = 0
+    batches = 0
+    busy = False
+    pending = session.scalar(select(PendingCredit.id).limit(1))
+    session.commit()
+    if pending is None:
+        return 0, False
+    while True:
+        if max_batches is not None and batches >= max_batches:
+            break
+        try:
+            added, busy = drain_pending_credits(session, limit=limit, item_ids=item_ids)
+            processed = int(session.info.pop("drain_processed", 0) or 0)
+            session.commit()
+            flush_deferred_storage(session)
+            session.info["defer_storage"] = []
+            session.info["ledger_lock"] = "try"
+        except Exception as exc:
+            session.rollback()
+            discard_deferred_storage(session)
+            session.info["ledger_lock"] = "try"
+            if is_retryable_tx_error(exc) or isinstance(exc, SeqLockBusy):
+                return written, True
+            raise
+        written += added
+        batches += 1
+        if busy or processed == 0:
+            break
+    return written, busy
+
+
 def credit_confirmed_item(session: Session, item: Item) -> int:
     """Write confirmed-check credits for one item. Safe to call more than once."""
     return credit_confirmed_items(session, [item] if item is not None else [])
@@ -284,28 +480,10 @@ def credit_confirmed_items(session: Session, items: list[Item]) -> int:
     point queries. Existing credits are loaded for the batch, and only
     missing rows are inserted.
     """
-    pending: list[tuple[str, Item]] = []
-    item_ids: list[str] = []
-    for item in items:
-        if item is None or item.confirmed_at is None or item.is_hidden_test or not item.confirmed_label:
-            continue
-        item_ids.append(item.id)
-        for contributor_id in item.confirmed_contributor_ids or []:
-            if isinstance(contributor_id, str):
-                pending.append((contributor_id, item))
+    pending, item_ids = _confirmed_credit_candidates(items)
     if not pending:
         return 0
-    existing = {
-        (row.contributor_id, row.target_id)
-        for row in session.scalars(
-            select(Contribution).where(
-                Contribution.role == "confirmed_check",
-                Contribution.target_type == "check",
-                Contribution.target_id.in_(item_ids),
-                Contribution.corrects_id.is_(None),
-            )
-        )
-    }
+    existing = _existing_confirmed_credits(session, item_ids)
     added = 0
     for contributor_id, item in pending:
         if (contributor_id, item.id) in existing:
@@ -340,6 +518,9 @@ def backfill_confirmed_checks(
     ``since``, ``limit``, and ``after_id`` bound a maintenance batch.
     """
     if not _backfill_lock(session):
+        return 0
+    session.info["ledger_lock"] = "try"
+    if not _try_lock_seq_append(session):
         return 0
     query = select(Item).where(
         Item.confirmed_at.is_not(None),

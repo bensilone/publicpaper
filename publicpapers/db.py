@@ -831,6 +831,37 @@ def is_lock_timeout(exc: BaseException) -> bool:
     return "lock timeout" in message or "locknotavailable" in message or "55p03" in message
 
 
+def is_deadlock(exc: BaseException) -> bool:
+    """True when Postgres aborted the transaction to break a deadlock."""
+    if _pg_code(exc) == "40P01":
+        return True
+    message = str(exc).casefold()
+    return "deadlock detected" in message or "40p01" in message
+
+
+def is_serialization_failure(exc: BaseException) -> bool:
+    """True when Postgres aborted a serializable or repeatable-read conflict."""
+    if _pg_code(exc) == "40001":
+        return True
+    message = str(exc).casefold()
+    return "could not serialize" in message or "40001" in message
+
+
+def is_retryable_tx_error(exc: BaseException) -> bool:
+    """True when the whole transaction should roll back and may be retried later."""
+    return is_lock_timeout(exc) or is_deadlock(exc) or is_serialization_failure(exc)
+
+
+def pg_sqlstate(exc: BaseException) -> str:
+    return _pg_code(exc)
+
+
+def pg_constraint_name(exc: BaseException) -> str:
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    return str(getattr(diag, "constraint_name", None) or getattr(diag, "table_name", None) or "")
+
+
 def is_statement_timeout(exc: BaseException) -> bool:
     """True when Postgres cancelled a statement that ran past statement_timeout."""
     if _pg_code(exc) == "57014":

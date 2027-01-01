@@ -269,9 +269,9 @@ def test_demote_resumes_from_cursor(client, monkeypatch):
         seen = {"n": 0}
         real_recompute = __import__("publicpapers.service", fromlist=["recompute_papers"]).recompute_papers
 
-        def stop_after_one(session_, storage, settings, paper_ids, now):
+        def stop_after_one(session_, storage, settings, paper_ids, now, **kwargs):
             seen["n"] += 1
-            result = real_recompute(session_, storage, settings, paper_ids, now)
+            result = real_recompute(session_, storage, settings, paper_ids, now, **kwargs)
             if seen["n"] >= 1:
                 monkeypatch.setattr("publicpapers.service.time.perf_counter", lambda: 100.0)
             return result

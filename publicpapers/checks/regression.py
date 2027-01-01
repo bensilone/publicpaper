@@ -11,9 +11,10 @@ import re
 from decimal import Decimal
 
 from publicpapers.checks.errors import ExtractionError
-from publicpapers.checks.numbers import split_p_operator
+from publicpapers.checks.numbers import parse_reported, split_p_operator
 from publicpapers.checks.rounding import as_location, as_printed, meets_printed, printed_bin, quotient_image
 from publicpapers.checks.special import normal_two_tailed, student_t_two_tailed
+from publicpapers.checks.truncation import agrees_with_printed, mark_truncation, point_ratio, truncation_accepts
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
 _Z95 = Decimal("1.96")
@@ -246,6 +247,7 @@ def regression_result(extraction: dict, quote: str | None = None) -> tuple[str, 
     ratio = None if se_image is None or se_image[0] <= 0 else quotient_image(printed_bin(beta), se_image)
     failures: list[str] = []
     checked = 0
+    used_truncation = False
     evidence: dict = {
         "check": "regression_row",
         "beta": beta,
@@ -259,7 +261,21 @@ def regression_result(extraction: dict, quote: str | None = None) -> tuple[str, 
         evidence["se_from_ci"] = True
     if extraction.get("statistic"):
         checked += 1
-        if ratio is None or not meets_printed(ratio[0], ratio[1], extraction["statistic"]):
+        agreed = False
+        if ratio is not None:
+            agreed, truncated = agrees_with_printed(
+                ratio[0],
+                ratio[1],
+                extraction["statistic"],
+                point_ratio(beta, se) if se else None,
+            )
+            used_truncation = used_truncation or truncated
+        # A printed SE can itself be truncated from beta / t. Accept that
+        # identity when the relative gap is inside the tolerance.
+        if not agreed and se and truncation_accepts(se, point_ratio(beta, extraction["statistic"])):
+            agreed = True
+            used_truncation = True
+        if not agreed:
             failures.append(f"{test} is not beta / SE")
         else:
             evidence["statistic"] = extraction["statistic"]
@@ -299,9 +315,20 @@ def regression_result(extraction: dict, quote: str | None = None) -> tuple[str, 
                 b_low, b_high = printed_bin(beta)
                 low_image = (b_low - crit * se_high, b_high - crit * se_low)
                 high_image = (b_low + crit * se_low, b_high + crit * se_high)
-                if not meets_printed(low_image[0], low_image[1], extraction["ci_low"]):
+                beta_point = parse_reported(beta)
+                se_point = parse_reported(se) if se else None
+                low_exact = None if se_point is None else beta_point - crit * se_point
+                high_exact = None if se_point is None else beta_point + crit * se_point
+                low_ok, low_cut = agrees_with_printed(
+                    low_image[0], low_image[1], extraction["ci_low"], low_exact
+                )
+                high_ok, high_cut = agrees_with_printed(
+                    high_image[0], high_image[1], extraction["ci_high"], high_exact
+                )
+                used_truncation = used_truncation or low_cut or high_cut
+                if not low_ok:
                     failures.append("the lower interval bound does not meet beta − critical·SE")
-                if not meets_printed(high_image[0], high_image[1], extraction["ci_high"]):
+                if not high_ok:
                     failures.append("the upper interval bound does not meet beta + critical·SE")
     if checked == 0:
         reason = "df_not_printed" if skip_tail else "nothing to recompute"
@@ -320,4 +347,6 @@ def regression_result(extraction: dict, quote: str | None = None) -> tuple[str, 
         summary = "Recomputed regression row: " + "; ".join(failures) + "."
     evidence["consistent"] = not failures
     evidence["summary"] = summary
+    if not failures and used_truncation:
+        mark_truncation(evidence)
     return (INCONSISTENT if failures else CONSISTENT), evidence

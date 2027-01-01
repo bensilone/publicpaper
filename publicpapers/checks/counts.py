@@ -13,6 +13,7 @@ from decimal import Decimal
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import parse_reported
 from publicpapers.checks.rounding import as_location, as_printed, meets_printed, printed_bin, quotient_image, scale_image, sum_image
+from publicpapers.checks.truncation import agrees_with_printed, mark_truncation, percent_exact
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
 _HUNDRED = Decimal(100)
@@ -129,6 +130,7 @@ def pct_result(extraction: dict) -> tuple[str, dict]:
         return NOT_APPLICABLE, {"check": "pct_count", "reason": "no rows", "summary": "No counts were sent."}
     failures: list[str] = []
     checked = 0
+    used_truncation = False
     if total not in (None, ""):
         for row in rows:
             percent = row.get("percent")
@@ -136,7 +138,13 @@ def pct_result(extraction: dict) -> tuple[str, dict]:
                 continue
             image = _percent_image(row["count"], total)
             checked += 1
-            if image is None or not meets_printed(image[0], image[1], percent):
+            agreed = False
+            if image is not None:
+                agreed, truncated = agrees_with_printed(
+                    image[0], image[1], percent, percent_exact(row["count"], total)
+                )
+                used_truncation = used_truncation or truncated
+            if not agreed:
                 failures.append(f"{percent}% of {total} does not meet count {row['count']}")
         if len(rows) >= 2:
             image = sum_image([_count_span(row["count"]) for row in rows])
@@ -158,12 +166,15 @@ def pct_result(extraction: dict) -> tuple[str, dict]:
     summary = "Recomputed percentages and totals from the printed counts."
     if failures:
         summary = "Recomputed percentages: " + "; ".join(failures) + "."
-    return (INCONSISTENT if failures else CONSISTENT), {
+    evidence = {
         "check": "pct_count",
         "consistent": not failures,
         "total": total,
         "summary": summary,
     }
+    if not failures and used_truncation:
+        mark_truncation(evidence)
+    return (INCONSISTENT if failures else CONSISTENT), evidence
 
 
 def flow_result(extraction: dict) -> tuple[str, dict]:
@@ -176,9 +187,19 @@ def flow_result(extraction: dict) -> tuple[str, dict]:
             "summary": "The extraction has no flow relation or subgroup sum.",
         }
     failures: list[str] = []
+    used_truncation = False
     for relation in relations:
         image = _percent_image(relation["count"], relation["of"])
-        if image is None or not meets_printed(image[0], image[1], relation["percent"]):
+        agreed = False
+        if image is not None:
+            agreed, truncated = agrees_with_printed(
+                image[0],
+                image[1],
+                relation["percent"],
+                percent_exact(relation["count"], relation["of"]),
+            )
+            used_truncation = used_truncation or truncated
+        if not agreed:
             failures.append(
                 f"{relation['count']} is not {relation['percent']}% of {relation['of']}"
             )
@@ -190,8 +211,11 @@ def flow_result(extraction: dict) -> tuple[str, dict]:
     summary = "Recomputed the flow counts from the printed figures."
     if failures:
         summary = "Recomputed flow: " + "; ".join(failures) + "."
-    return (INCONSISTENT if failures else CONSISTENT), {
+    evidence = {
         "check": "flow_count",
         "consistent": not failures,
         "summary": summary,
     }
+    if not failures and used_truncation:
+        mark_truncation(evidence)
+    return (INCONSISTENT if failures else CONSISTENT), evidence

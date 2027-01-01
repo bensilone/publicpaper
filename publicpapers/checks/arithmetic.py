@@ -13,6 +13,7 @@ from decimal import Decimal
 from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.numbers import parse_reported
 from publicpapers.checks.rounding import as_location, as_printed, meets_printed, printed_bin, quotient_image, sum_image
+from publicpapers.checks.truncation import exact_on_printed_scale, mark_truncation, truncation_accepts
 from publicpapers.labels import (
     ACCURACY_OUTSIDE_BOUNDS,
     ARM_SUM_MISMATCH,
@@ -290,6 +291,31 @@ def _iou_image(dice: tuple[Decimal, Decimal]) -> tuple[Decimal, Decimal] | None:
     return convert(low), convert(dice[1])
 
 
+def _as_proportion(raw: str) -> Decimal:
+    value = parse_reported(raw)
+    if (value > 1 and value <= 100) or (value < -1 and value >= -100):
+        return value / _HUNDRED
+    return value
+
+
+def _point_sum(extraction: dict, names: list[str]) -> Decimal | None:
+    total = Decimal(0)
+    for name in names:
+        raw = extraction.get(name)
+        if raw in (None, ""):
+            return None
+        total += parse_reported(raw)
+    return total
+
+
+def _point_rate(extraction: dict, numer: list[str], denom: list[str]) -> Decimal | None:
+    bottom = _point_sum(extraction, denom)
+    top = _point_sum(extraction, numer)
+    if bottom is None or top is None or bottom == 0:
+        return None
+    return top / bottom
+
+
 def _cell(extraction: dict, field: str) -> tuple[Decimal, Decimal] | None:
     raw = extraction.get(field)
     if not raw:
@@ -311,9 +337,22 @@ def diagnostic_result(extraction: dict) -> tuple[str, dict]:
 
     failures: list[tuple[int, str, str]] = []
     checked = 0
+    used_truncation = False
 
     def fail(priority: int, label: str, sentence: str) -> None:
         failures.append((priority, label, sentence))
+
+    def rate_agrees(printed: str, image: tuple[Decimal, Decimal] | str, exact: Decimal | None) -> bool:
+        nonlocal used_truncation
+        if image == "wide":
+            return True
+        if image != "undefined" and isinstance(image, tuple) and _meets(image, _unit_bin(printed)):
+            return True
+        scaled = None if exact is None else exact_on_printed_scale(printed, exact)
+        if truncation_accepts(printed, scaled):
+            used_truncation = True
+            return True
+        return False
 
     for field in ("tp", "fp", "tn", "fn", "n"):
         raw = extraction.get(field)
@@ -369,7 +408,7 @@ def diagnostic_result(extraction: dict) -> tuple[str, dict]:
         checked += 1
         if image == "undefined":
             fail(0, CONFUSION_INFEASIBLE, f"{field} is printed but its denominator is zero")
-        elif image != "wide" and not _meets(image, _unit_bin(printed)):
+        elif not rate_agrees(printed, image, _point_rate(extraction, numer, denom)):
             fail(4, DIAGNOSTIC_MISMATCH, f"{field} {printed} does not match the printed counts")
 
     sens = extraction.get("sens")
@@ -391,8 +430,14 @@ def diagnostic_result(extraction: dict) -> tuple[str, dict]:
         if youden and not _outside(_unit_bin(youden), Decimal(-1), _ONE):
             image = (sens_bin[0] + spec_bin[0] - 1, sens_bin[1] + spec_bin[1] - 1)
             checked += 1
+            youden_exact = exact_on_printed_scale(
+                youden, _as_proportion(sens) + _as_proportion(spec) - 1
+            )
             if not _meets(image, _unit_bin(youden)):
-                fail(3, YOUDEN_MISMATCH, f"youden {youden} does not match sensitivity {sens} and specificity {spec}")
+                if truncation_accepts(youden, youden_exact):
+                    used_truncation = True
+                else:
+                    fail(3, YOUDEN_MISMATCH, f"youden {youden} does not match sensitivity {sens} and specificity {spec}")
         for field, image_of in (("lr_pos", _lr_plus_image), ("lr_neg", _lr_minus_image)):
             printed = extraction.get(field)
             if not printed or _outside(printed_bin(printed), Decimal(0), _WIDE):
@@ -402,7 +447,16 @@ def diagnostic_result(extraction: dict) -> tuple[str, dict]:
                 continue
             checked += 1
             if not _meets(image, printed_bin(printed)):
-                fail(2, LR_MISMATCH, f"{field} {printed} does not match sensitivity {sens} and specificity {spec}")
+                sens_p = _as_proportion(sens)
+                spec_p = _as_proportion(spec)
+                if field == "lr_pos":
+                    lr_exact = None if spec_p == 1 else sens_p / (1 - spec_p)
+                else:
+                    lr_exact = None if spec_p == 0 else (1 - sens_p) / spec_p
+                if truncation_accepts(printed, lr_exact):
+                    used_truncation = True
+                else:
+                    fail(2, LR_MISMATCH, f"{field} {printed} does not match sensitivity {sens} and specificity {spec}")
 
     youden = extraction.get("youden")
     if youden and _outside(_unit_bin(youden), Decimal(-1), _ONE):
@@ -425,6 +479,8 @@ def diagnostic_result(extraction: dict) -> tuple[str, dict]:
         evidence["summary"] = "Recomputed diagnostic counts: " + "; ".join(item[2] for item in failures) + "."
         return _done(label, evidence)
     evidence["summary"] = "Recomputed diagnostic counts from the printed figures."
+    if used_truncation:
+        mark_truncation(evidence)
     return _done(CONSISTENT, evidence)
 
 
@@ -449,10 +505,19 @@ def f1_result(extraction: dict) -> tuple[str, dict]:
         evidence["summary"] = "F1, precision, or recall lies outside 0 to 1."
         return _done(F1_EXCEEDS_HARMONIC_BOUND, evidence)
     image = _harmonic_image(_unit_bin(precision), _unit_bin(recall))
+    used_truncation = False
     if not _meets(image, _unit_bin(score)):
-        evidence["summary"] = f"F1 {score} does not match precision {precision} and recall {recall}."
-        return _done(F1_EXCEEDS_HARMONIC_BOUND, evidence)
+        p = _as_proportion(precision)
+        r = _as_proportion(recall)
+        harmonic = Decimal(0) if p + r == 0 else (2 * p * r) / (p + r)
+        if truncation_accepts(score, exact_on_printed_scale(score, harmonic)):
+            used_truncation = True
+        else:
+            evidence["summary"] = f"F1 {score} does not match precision {precision} and recall {recall}."
+            return _done(F1_EXCEEDS_HARMONIC_BOUND, evidence)
     evidence["summary"] = f"F1 {score} matches precision {precision} and recall {recall}."
+    if used_truncation:
+        mark_truncation(evidence)
     return _done(CONSISTENT, evidence)
 
 
@@ -481,8 +546,17 @@ def segmentation_result(extraction: dict) -> tuple[str, dict]:
         evidence["summary"] = f"IoU {iou} is above Dice {dice}."
         return _done(IOU_EXCEEDS_DICE, evidence)
     image = _iou_image(dice_bin)
+    used_truncation = False
     if image is not None and not _meets(image, iou_bin):
-        evidence["summary"] = f"IoU {iou} does not match Dice {dice}."
-        return _done(IOU_EXCEEDS_DICE, evidence)
+        dice_p = _as_proportion(dice)
+        iou_exact = None if dice_p >= 2 else dice_p / (_TWO - dice_p)
+        scaled = None if iou_exact is None else exact_on_printed_scale(iou, iou_exact)
+        if truncation_accepts(iou, scaled):
+            used_truncation = True
+        else:
+            evidence["summary"] = f"IoU {iou} does not match Dice {dice}."
+            return _done(IOU_EXCEEDS_DICE, evidence)
     evidence["summary"] = f"IoU {iou} matches Dice {dice}."
+    if used_truncation:
+        mark_truncation(evidence)
     return _done(CONSISTENT, evidence)

@@ -15,6 +15,7 @@ from publicpapers.checks.numbers import parse_reported, split_p_operator
 from publicpapers.checks.regression import _p_matches
 from publicpapers.checks.rounding import as_location, as_printed, ln_image, printed_bin
 from publicpapers.checks.special import normal_two_tailed
+from publicpapers.checks.truncation import mark_truncation, truncation_accepts
 from publicpapers.labels import CONSISTENT, INCONSISTENT, NOT_APPLICABLE
 
 _WIDTH = Decimal("3.92")  # 2 × 1.96
@@ -196,8 +197,15 @@ def ratio_result(extraction: dict, quote: str | None = None) -> tuple[str, dict]
             "summary": "A ratio and its interval have to be positive.",
         }
     failures: list[str] = []
+    used_truncation = False
     if not (est_ln[0] < mid[1] and est_ln[1] >= mid[0]):
-        failures.append("the interval is not symmetric around the estimate on the log scale")
+        low_pt = parse_reported(extraction["ci_low"])
+        high_pt = parse_reported(extraction["ci_high"])
+        geomean = (low_pt * high_pt).sqrt() if low_pt > 0 and high_pt > 0 else None
+        if truncation_accepts(estimate, geomean):
+            used_truncation = True
+        else:
+            failures.append("the interval is not symmetric around the estimate on the log scale")
     evidence: dict = {
         "check": "ratio_ci",
         "ratio": extraction.get("ratio") or "OR",
@@ -255,4 +263,6 @@ def ratio_result(extraction: dict, quote: str | None = None) -> tuple[str, dict]
         summary = "Recomputed ratio interval: " + "; ".join(failures) + "."
     evidence["consistent"] = not failures
     evidence["summary"] = summary
+    if not failures and used_truncation:
+        mark_truncation(evidence)
     return (INCONSISTENT if failures else CONSISTENT), evidence

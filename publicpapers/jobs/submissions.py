@@ -15,6 +15,9 @@ thresholds of at least 1, and reports how many server labels would change.
 Default is --dry-run, which writes nothing. `--apply` rewrites those stored
 server labels in small batches and queues the affected items for consensus
 recompute.
+`python -m publicpapers submissions truncation-replay --database-url URL`
+recomputes confirmed flags at truncation tolerances 0.005, 0.01, and 0.02.
+It streams in batches and writes nothing.
 """
 
 from __future__ import annotations
@@ -138,12 +141,35 @@ def main(argv: list[str] | None = None) -> int:
         default=0.2,
         help="Seconds to pause between committed batches (default 0.2).",
     )
+    replay = sub.add_parser(
+        "truncation-replay",
+        help=(
+            "Recompute confirmed inconsistent items at truncation tolerances "
+            "0.005, 0.01, and 0.02. Read-only: writes nothing."
+        ),
+    )
+    replay.add_argument(
+        "--database-url",
+        default="",
+        help="Database URL. Defaults to PUBLICPAPERS_DATABASE_URL.",
+    )
+    replay.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Confirmed items per scan batch (default 50).",
+    )
     args = parser.parse_args(argv)
     if args.cmd == "recompute-sig-stars":
         return recompute_sig_stars(
             dry_run=not bool(args.apply),
             batch_size=int(args.batch_size),
             sleep_seconds=float(args.sleep),
+        )
+    if args.cmd == "truncation-replay":
+        return truncation_replay_command(
+            database_url=str(args.database_url or ""),
+            batch_size=int(args.batch_size),
         )
     settings = get_settings()
     engine = make_engine(settings.database_url)
@@ -298,6 +324,28 @@ def main(argv: list[str] | None = None) -> int:
         session.close()
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def truncation_replay_command(*, database_url: str = "", batch_size: int = 50) -> int:
+    """Read-only truncation replay. Does not create tables or write rows."""
+    from publicpapers.truncation_replay import format_replay_report, replay_truncation
+
+    settings = get_settings()
+    url = (database_url or "").strip() or settings.database_url
+    if batch_size < 1:
+        print("--batch-size must be at least 1", flush=True)
+        return 2
+    engine = make_engine(url)
+    session = make_session_factory(engine)()
+    try:
+        result = replay_truncation(session, batch_size=batch_size)
+        session.rollback()
+    finally:
+        session.close()
+        engine.dispose()
+    print(format_replay_report(result), end="", flush=True)
+    print("truncation-replay wrote nothing", flush=True)
+    return 0
 
 
 def recompute_sig_stars(

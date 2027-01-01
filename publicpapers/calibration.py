@@ -1,10 +1,10 @@
 """Private hidden-test bank.
 
 Live items and answer keys are not stored in this repository. Boot loads the
-bank from the database, or from a configured private file or object when the
-table is empty. A tiny fixture bank lives under tests/ for automated tests.
-The public items that used to ship in this module are burned and should be
-retired after a private bank is seeded.
+bank from the database. A tiny fake fixture bank lives under tests/ for
+automated tests and local development. The public items that used to ship
+in this module are burned and should be retired after a private bank is
+seeded.
 """
 
 from __future__ import annotations
@@ -144,12 +144,15 @@ def import_bank_specs(session: Session, specs: list[dict], *, now: datetime, new
     }
     inserted = 0
     updated = 0
+    inserted_ids: list[str] = []
+    updated_ids: list[str] = []
     for spec in specs:
         row = existing.get(spec["slug"])
         if row is None:
+            row_id = new_id()
             session.add(
                 CalibrationBankItem(
-                    id=new_id(),
+                    id=row_id,
                     slug=spec["slug"],
                     kind=spec["kind"],
                     text=spec["text"],
@@ -164,6 +167,7 @@ def import_bank_specs(session: Session, specs: list[dict], *, now: datetime, new
                 )
             )
             inserted += 1
+            inserted_ids.append(row_id)
             continue
         row.kind = spec["kind"]
         row.text = spec["text"]
@@ -176,8 +180,74 @@ def import_bank_specs(session: Session, specs: list[dict], *, now: datetime, new
         if row.active:
             row.retired_at = None
         updated += 1
+        updated_ids.append(row.id)
     session.flush()
-    return {"inserted": inserted, "updated": updated, "total": inserted + updated}
+    return {
+        "inserted": inserted,
+        "updated": updated,
+        "total": inserted + updated,
+        "inserted_ids": inserted_ids,
+        "updated_ids": updated_ids,
+    }
+
+
+def deactivate_active_bank(session: Session, now: datetime) -> list[str]:
+    """Mark the current active set inactive. Rows stay in history."""
+    deactivated: list[str] = []
+    for row in session.scalars(select(CalibrationBankItem)):
+        if row.active or row.retired_at is None:
+            if row.active and row.retired_at is None:
+                row.active = False
+                row.retired_at = now
+                deactivated.append(row.id)
+            elif row.active:
+                row.active = False
+                deactivated.append(row.id)
+    session.flush()
+    return deactivated
+
+
+def insert_bank_specs(session: Session, specs: list[dict], *, now: datetime, new_id) -> dict:
+    """Insert a new rotation. Existing slugs stay in history and are not overwritten."""
+    existing = set(session.scalars(select(CalibrationBankItem.slug)))
+    inserted_ids: list[str] = []
+    for spec in specs:
+        slug = spec["slug"]
+        if slug in existing:
+            raise ValueError(f"calibration slug already exists: {slug}")
+        row_id = new_id()
+        session.add(
+            CalibrationBankItem(
+                id=row_id,
+                slug=slug,
+                kind=spec["kind"],
+                text=spec["text"],
+                answer_key=spec["answer_key"],
+                template_id=spec.get("template_id"),
+                rotation_id=spec.get("rotation_id") or "",
+                active=bool(spec.get("active", True)),
+                active_from=spec.get("active_from"),
+                active_until=spec.get("active_until"),
+                retired_at=None,
+                created_at=now,
+            )
+        )
+        existing.add(slug)
+        inserted_ids.append(row_id)
+    session.flush()
+    return {"inserted": len(inserted_ids), "inserted_ids": inserted_ids}
+
+
+def rotate_bank_specs(session: Session, specs: list[dict], *, now: datetime, new_id) -> dict:
+    """Deactivate the live set and insert the new set. Does not change scores."""
+    deactivated_ids = deactivate_active_bank(session, now)
+    inserted = insert_bank_specs(session, specs, now=now, new_id=new_id)
+    return {
+        "deactivated": len(deactivated_ids),
+        "deactivated_ids": deactivated_ids,
+        "inserted": inserted["inserted"],
+        "inserted_ids": inserted["inserted_ids"],
+    }
 
 
 def retire_bank_slug(session: Session, slug: str, now: datetime) -> bool:

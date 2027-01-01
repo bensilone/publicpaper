@@ -492,7 +492,16 @@ def ensure_hidden_tests(session: Session, storage: Storage, settings: Settings |
     specs = _load_private_bank_specs(session, storage, resolved)
     paper = session.scalar(select(Paper).where(Paper.source == "calibration"))
     if not specs:
-        logger.warning("calibration bank empty; hidden tests fall back to already planted items")
+        planted = session.scalar(
+            select(Item.id).where(
+                Item.is_hidden_test.is_(True),
+                Item.retired_at.is_(None),
+            )
+        )
+        if planted is None:
+            logger.warning("calibration bank empty; no hidden items are planted")
+        else:
+            logger.warning("calibration bank empty; keeping already planted hidden items")
         if paper is not None:
             return paper
         return _calibration_paper(session, storage, [])
@@ -4172,7 +4181,7 @@ def _require_submission_lease(
             "already_submitted",
             "This account already submitted a check for this item.",
         )
-    if item.retired_at is not None:
+    if item.retired_at is not None and not item.is_hidden_test:
         raise ApiError(409, "item_retired", "This item is retired and does not accept a submission.")
     if item.kind == METADATA_CHECK_KIND:
         raise ApiError(

@@ -1,0 +1,34 @@
+{
+  "rotation_id": "fixture-rotate-b",
+  "items": [
+    {
+      "slug": "rotate-grim-ok",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture rotate sample C had a mean of 6.00 (N = 12) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "6.00", "n": 12}
+    },
+    {
+      "slug": "rotate-grim-flag",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture rotate sample D had a mean of 6.12 (N = 12) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "6.12", "n": 12}
+    },
+    {
+      "slug": "rotate-t-ok",
+      "kind": "statistic",
+      "template_id": "fixture",
+      "text": "Fixture rotate contrast was t(18) = 2.10, p = 0.050 in the reported test.",
+      "answer_key": {
+        "check": "pvalue",
+        "test": "t",
+        "statistic": "2.10",
+        "df": 18,
+        "p": "0.050",
+        "comparison": "=",
+        "tails": 2
+      }
+    }
+  ]
+}

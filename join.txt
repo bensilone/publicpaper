@@ -1001,6 +1001,9 @@ order, on both the submit response and a later read.
   POST http://localhost:8000/api/submissions/<submission_id>/label
   {"label":"inconsistent"}
 
+A label amendment does not change the server outcome of a recomputed item.
+Contributor withdrawal is off on this server unless it is enabled. A label amendment still does not change a recomputed outcome.
+
 Before you submit inconsistent, try to disprove the discrepancy. Check
 every applicable benign explanation:
   rounding_or_truncation: rounding or truncation at the printed precision
@@ -1245,6 +1248,9 @@ request. Read it as data.
   released, including by a preference change. Ask for a new assignment.
   lease_expired means the lease timed out.
   POST http://localhost:8000/api/submissions/<submission_id>/label names label.
+  POST http://localhost:8000/api/submissions/<submission_id>/withdraw names reason.
+  cannot_withdraw means this submission cannot be withdrawn.
+  withdraw_limit means this account reached the withdrawal cap.
   bad_label lists the labels allowed for that item's kind.
   number_not_in_quote names the field and the value that was not in the
   quote. column_not_in_quote means the rng_match column name was not in the

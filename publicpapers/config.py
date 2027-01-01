@@ -223,6 +223,14 @@ class Settings(BaseSettings):
     rate_device_poll_per_min: int = 60
     # Unauthenticated uptime site suggestions, limited per client IP.
     rate_uptime_suggest_per_min: int = 5
+    # Contributor self-withdraw of a mistaken submission. Off until a
+    # deployer sets PUBLICPAPERS_SELF_WITHDRAW. Window and rolling cap
+    # apply only when the flag is on.
+    # PUBLICPAPERS_SELF_WITHDRAW_HOURS and PUBLICPAPERS_SELF_WITHDRAW_LIMIT
+    # override the window and the per-account rolling 24 hour cap.
+    self_withdraw: bool = False
+    self_withdraw_hours: int = 48
+    self_withdraw_limit: int = 20
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

@@ -18,6 +18,9 @@ recompute.
 `python -m publicpapers submissions truncation-replay --database-url URL`
 recomputes confirmed flags at truncation tolerances 0.005, 0.01, and 0.02.
 It streams in batches and writes nothing.
+`python -m publicpapers submissions withdraw-replay --database-url URL`
+estimates how many confirmations or flags would change for operator voids
+and recent self-reported withdrawal requests. It streams and writes nothing.
 """
 
 from __future__ import annotations
@@ -159,6 +162,30 @@ def main(argv: list[str] | None = None) -> int:
         default=50,
         help="Confirmed items per scan batch (default 50).",
     )
+    withdraw_replay = sub.add_parser(
+        "withdraw-replay",
+        help=(
+            "Estimate confirmation and flag changes for operator voids and "
+            "recent self-reported withdrawal requests. Read-only: writes nothing."
+        ),
+    )
+    withdraw_replay.add_argument(
+        "--database-url",
+        default="",
+        help="Database URL. Defaults to PUBLICPAPERS_DATABASE_URL.",
+    )
+    withdraw_replay.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Rows per scan batch (default 50).",
+    )
+    withdraw_replay.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="How far back to scan reports for withdrawal requests (default 30).",
+    )
     args = parser.parse_args(argv)
     if args.cmd == "recompute-sig-stars":
         return recompute_sig_stars(
@@ -170,6 +197,12 @@ def main(argv: list[str] | None = None) -> int:
         return truncation_replay_command(
             database_url=str(args.database_url or ""),
             batch_size=int(args.batch_size),
+        )
+    if args.cmd == "withdraw-replay":
+        return withdraw_replay_command(
+            database_url=str(args.database_url or ""),
+            batch_size=int(args.batch_size),
+            recent_days=int(args.days),
         )
     settings = get_settings()
     engine = make_engine(settings.database_url)
@@ -324,6 +357,43 @@ def main(argv: list[str] | None = None) -> int:
         session.close()
     parser.error(f"unknown command {args.cmd}")
     return 2
+
+
+def withdraw_replay_command(
+    *,
+    database_url: str = "",
+    batch_size: int = 50,
+    recent_days: int = 30,
+) -> int:
+    """Read-only withdrawal replay. Does not create tables or write rows."""
+    from publicpapers.withdraw_replay import format_withdraw_replay, replay_withdrawals
+
+    settings = get_settings()
+    url = (database_url or "").strip() or settings.database_url
+    if batch_size < 1:
+        print("--batch-size must be at least 1", flush=True)
+        return 2
+    if recent_days < 1:
+        print("--days must be at least 1", flush=True)
+        return 2
+    engine = make_engine(url)
+    session = make_session_factory(engine)()
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        result = replay_withdrawals(
+            session,
+            storage,
+            settings,
+            batch_size=batch_size,
+            recent_days=recent_days,
+        )
+        session.rollback()
+    finally:
+        session.close()
+        engine.dispose()
+    print(format_withdraw_replay(result), end="", flush=True)
+    print("withdraw-replay wrote nothing", flush=True)
+    return 0
 
 
 def truncation_replay_command(*, database_url: str = "", batch_size: int = 50) -> int:

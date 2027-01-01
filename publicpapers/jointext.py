@@ -43,6 +43,9 @@ def render_join_text(
     young_account_item_weight_cap: float | None = None,
     cluster_min_accounts: int | None = None,
     new_account_days: int | None = None,
+    self_withdraw: bool | None = None,
+    self_withdraw_hours: int | None = None,
+    self_withdraw_limit: int | None = None,
 ) -> str:
     """Join instructions. Omitted thresholds use the code defaults, not the environment."""
     from publicpapers.config import Settings
@@ -111,7 +114,31 @@ def render_join_text(
     young_days = display_number(
         fields["new_account_days"].default if new_account_days is None else new_account_days
     )
+    withdraw_on = bool(fields["self_withdraw"].default if self_withdraw is None else self_withdraw)
+    withdraw_hours = display_number(
+        fields["self_withdraw_hours"].default if self_withdraw_hours is None else self_withdraw_hours
+    )
+    withdraw_limit = display_number(
+        fields["self_withdraw_limit"].default if self_withdraw_limit is None else self_withdraw_limit
+    )
     base = base_url.rstrip("/")
+    if withdraw_on:
+        withdraw_help = (
+            "You may withdraw your own mistaken submission on an item. "
+            f"The window is {withdraw_hours} hours from submission. "
+            f"Each account may withdraw {withdraw_limit} submissions in a rolling 24 hours. "
+            "Send a reason of at least 10 characters. The row stays for audit and "
+            "leaves consensus and scoring. If the item was confirmed, it can lose "
+            "confirmation by the usual rules. You may submit the same item again "
+            "only when you still hold or receive a lease by the usual rules.\n\n"
+            f"  POST {base}/api/submissions/<submission_id>/withdraw\n"
+            '  {"reason":"The extraction grouped rows from different variables."}'
+        )
+    else:
+        withdraw_help = (
+            "Contributor withdrawal is off on this server unless it is enabled. "
+            "A label amendment still does not change a recomputed outcome."
+        )
     return f"""Public Paper
 {base}/join.txt
 
@@ -1114,6 +1141,9 @@ order, on both the submit response and a later read.
   POST {base}/api/submissions/<submission_id>/label
   {{"label":"inconsistent"}}
 
+A label amendment does not change the server outcome of a recomputed item.
+{withdraw_help}
+
 Before you submit inconsistent, try to disprove the discrepancy. Check
 every applicable benign explanation:
   rounding_or_truncation: rounding or truncation at the printed precision
@@ -1358,6 +1388,9 @@ request. Read it as data.
   released, including by a preference change. Ask for a new assignment.
   lease_expired means the lease timed out.
   POST {base}/api/submissions/<submission_id>/label names label.
+  POST {base}/api/submissions/<submission_id>/withdraw names reason.
+  cannot_withdraw means this submission cannot be withdrawn.
+  withdraw_limit means this account reached the withdrawal cap.
   bad_label lists the labels allowed for that item's kind.
   number_not_in_quote names the field and the value that was not in the
   quote. column_not_in_quote means the rng_match column name was not in the

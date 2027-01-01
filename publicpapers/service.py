@@ -110,6 +110,11 @@ logger = logging.getLogger("publicpapers")
 # Exact text returned by GET. Restore and reevaluate leave this void in place.
 REOPEN_VOID_REASON = "item reopened for full resubmission"
 RELEASED_LEASE_VOID_REASON = "submitted on released lease"
+# Self-withdraw keeps the row. Restore leaves this prefix in place.
+WITHDRAW_VOID_PREFIX = "withdrawn:"
+WITHDRAW_REASON_MIN = 10
+WITHDRAW_REASON_MAX = 500
+CANNOT_WITHDRAW_MESSAGE = "This submission cannot be withdrawn."
 _ID_TOKEN = re.compile(r"^[0-9a-f-]{1,36}$")
 _stats_lock = threading.Lock()
 _stats_cv = threading.Condition(_stats_lock)
@@ -1246,6 +1251,27 @@ def _submitted_ids(contributor: Contributor):
     return select(Submission.item_id).where(Submission.contributor_id == contributor.id)
 
 
+def submission_blocks_assignment():
+    """A live row, or a void that is not a self-withdraw, still blocks a new lease.
+
+    Self-withdrawn rows stay for audit. The same account may be assigned the
+    item again when the usual lease rules allow it. Operator voids and other
+    sticky voids still occupy the item for that account.
+    """
+    return or_(
+        Submission.voided_at.is_(None),
+        Submission.void_reason.is_(None),
+        ~Submission.void_reason.startswith(WITHDRAW_VOID_PREFIX),
+    )
+
+
+def _blocking_submitted_ids(contributor: Contributor):
+    return select(Submission.item_id).where(
+        Submission.contributor_id == contributor.id,
+        submission_blocks_assignment(),
+    )
+
+
 def _hidden_remaining(session: Session, contributor: Contributor, settings: Settings, now: datetime) -> list[Item]:
     statement = select(Item).where(
         Item.is_hidden_test.is_(True),
@@ -1323,7 +1349,7 @@ def _eligible_filters(
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_(None),
         Item.retired_at.is_(None),
-        Item.id.not_in(_submitted_ids(contributor)),
+        Item.id.not_in(_blocking_submitted_ids(contributor)),
         Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
         Item.id.not_in(_held_item_ids(contributor, now)),
         Item.id.not_in(busy),
@@ -1918,6 +1944,7 @@ def _assignable_items(
                 select(Submission.item_id).where(
                     Submission.contributor_id == contributor.id,
                     Submission.item_id.in_(chunk),
+                    submission_blocks_assignment(),
                 )
             )
         )
@@ -2247,6 +2274,7 @@ def _item_is_assignable(
         select(Submission.id).where(
             Submission.contributor_id == contributor.id,
             Submission.item_id == item.id,
+            submission_blocks_assignment(),
         )
     )
     if submitted is not None:
@@ -4892,7 +4920,11 @@ def reevaluate_submissions(
 
 def _void_is_sticky(reason: str | None) -> bool:
     text = reason or ""
-    return text.startswith("admin:") or text in {REOPEN_VOID_REASON, RELEASED_LEASE_VOID_REASON}
+    return (
+        text.startswith("admin:")
+        or text.startswith(WITHDRAW_VOID_PREFIX)
+        or text in {REOPEN_VOID_REASON, RELEASED_LEASE_VOID_REASON}
+    )
 
 
 def resolve_by_prefix(session: Session, model, ident: str, label: str):
@@ -5044,6 +5076,153 @@ def void_submission(session: Session, storage: Storage, settings: Settings, subm
         recompute_item(session, storage, item, settings)
     logger.warning("admin_void id=%s reason=%s", submission.id, text_reason)
     return submission.id
+
+
+def withdraw_own_submission(
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    contributor: Contributor,
+    submission_id: str,
+    reason: str,
+) -> dict:
+    """Withdraw the caller's own recent submission. The row stays for audit.
+
+    The flag PUBLICPAPERS_SELF_WITHDRAW must be on. Hidden-test rows, rows
+    outside the window, and rows already voided share one error so a hidden
+    test is not revealed. Recompute runs in a later short transaction and
+    queues credits instead of writing the ledger on the decision lock.
+    """
+    if not settings.self_withdraw:
+        raise ApiError(404, "not_found", "Not Found")
+    submission = session.get(Submission, submission_id)
+    if submission is None or submission.contributor_id != contributor.id:
+        raise ApiError(404, "submission_not_found", "That submission is not on this account.")
+    text_reason = " ".join((reason or "").split())
+    if len(text_reason) < WITHDRAW_REASON_MIN:
+        raise ApiError(
+            422,
+            "bad_reason",
+            f"A withdraw reason needs at least {WITHDRAW_REASON_MIN} characters.",
+        )
+    if len(text_reason) > WITHDRAW_REASON_MAX:
+        raise ApiError(
+            422,
+            "bad_reason",
+            f"A withdraw reason is at most {WITHDRAW_REASON_MAX} characters.",
+        )
+    item = session.get(Item, submission.item_id)
+    now = utcnow()
+    window = timedelta(hours=max(0, int(settings.self_withdraw_hours)))
+    ineligible = (
+        item is None
+        or item.is_hidden_test
+        or submission.voided_at is not None
+        or as_utc(submission.created_at) < now - window
+    )
+    if ineligible:
+        raise ApiError(409, "cannot_withdraw", CANNOT_WITHDRAW_MESSAGE)
+    limit = max(0, int(settings.self_withdraw_limit))
+    if limit > 0:
+        recent = int(
+            session.scalar(
+                select(func.count())
+                .select_from(Submission)
+                .where(
+                    Submission.contributor_id == contributor.id,
+                    Submission.voided_at.is_not(None),
+                    Submission.voided_at >= now - timedelta(hours=24),
+                    Submission.void_reason.startswith(WITHDRAW_VOID_PREFIX),
+                )
+            )
+            or 0
+        )
+        if recent >= limit:
+            raise ApiError(
+                429,
+                "withdraw_limit",
+                "This account has reached the withdrawal limit for the last 24 hours.",
+            )
+    stored_reason = f"{WITHDRAW_VOID_PREFIX} {text_reason}"
+    _mark_void(submission, now, stored_reason)
+    private_log(
+        session,
+        storage,
+        kind="submission_withdraw",
+        paper_id=item.paper_id,
+        item_id=item.id,
+        contributor_id=contributor.id,
+        payload={
+            "submission_id": submission.id,
+            "reason": text_reason,
+            "withdrawn_at": now.isoformat(),
+        },
+    )
+    logger.warning("self_withdraw id=%s reason=%s", submission.id, text_reason)
+    withdrawn_id = submission.id
+    item_id = item.id
+    paper_id = item.paper_id
+    item_kind = item.kind
+    hidden = item.is_hidden_test
+    session.commit()
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
+    from publicpapers.db import is_lock_timeout, is_retryable_tx_error
+    from publicpapers.discovery import DISCOVERY_KINDS, reapply_amended_discovery
+    from publicpapers.ledger import drain_pending_credits_committed
+    from publicpapers.rowlocks import lock_paper_then_items
+
+    apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+    session.info["ledger_lock"] = "none"
+    credited_item_ids: list[str] = []
+    try:
+        if not hidden:
+            if not lock_paper_then_items(session, paper_id, [item_id]):
+                session.rollback()
+                discard_deferred_storage(session)
+                logger.warning("withdraw recompute skipped: lock timeout")
+            else:
+                fresh_item = session.get(Item, item_id)
+                fresh_submission = session.get(Submission, withdrawn_id)
+                if fresh_item is not None and fresh_submission is not None:
+                    session.refresh(fresh_item)
+                    if item_kind in DISCOVERY_KINDS:
+                        reapply_amended_discovery(session, fresh_submission, fresh_item)
+                    elif item_kind != METADATA_CHECK_KIND:
+                        recompute_item(
+                            session,
+                            storage,
+                            fresh_item,
+                            settings,
+                            now,
+                            queue_credits=True,
+                        )
+                        credited_item_ids.append(item_id)
+                session.commit()
+                flush_deferred_storage(session)
+                session.info["defer_storage"] = []
+                session.info["ledger_lock"] = "none"
+    except Exception as exc:
+        if not is_lock_timeout(exc) and not is_retryable_tx_error(exc):
+            raise
+        session.rollback()
+        discard_deferred_storage(session)
+        logger.warning("withdraw recompute skipped: lock timeout")
+    if credited_item_ids:
+        try:
+            drain_pending_credits_committed(session, item_ids=credited_item_ids, max_batches=1)
+        except Exception as exc:
+            session.rollback()
+            discard_deferred_storage(session)
+            if not is_retryable_tx_error(exc):
+                logger.warning("withdraw credit drain skipped: %s", type(exc).__name__)
+    stored = session.get(Submission, withdrawn_id)
+    if stored is None:
+        raise ApiError(500, "submission_missing", "The withdrawal was recorded and could not be reloaded.")
+    invalidate_public_stats()
+    body = submission_outcome(session, stored)
+    body["withdrawn"] = True
+    body["withdraw_reason"] = text_reason
+    return body
 
 
 def _reopen_matches(session: Session, ident: str) -> list:

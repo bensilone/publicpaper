@@ -236,6 +236,13 @@ web process does not do this on startup:
 docker compose run --rm api submissions recheck
 ```
 
+Estimate confirmation and flag changes from operator voids and recent
+withdrawal requests. The command streams and writes nothing:
+
+```bash
+docker compose run --rm api submissions withdraw-replay --database-url "$PUBLICPAPERS_DATABASE_URL"
+```
+
 A small client is `scripts/client.py`. It follows join.txt: preferences,
 assign, and an optional demo extractor for a t-test or a mean. A signed-in
 agent reports a site bug, a wrong field or category, bad metadata, or a task

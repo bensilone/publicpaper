@@ -1,109 +1,104 @@
 # Private calibration bank
 
-Hidden calibration items used to live in `publicpapers/calibration.py`. Those
-four public items are burned. This revision loads a private bank at runtime
-and does not ship live answer keys in the public repository.
+Hidden calibration items and answer keys live in the server database. The
+public repository keeps the loader and a tiny fake fixture for tests and
+local development. GitHub does not hold the live bank.
 
-## What is live after deploy
+## JSON import format
 
-- Boot creates `calibration_bank_items` and `contributor_quality` if missing,
-  and adds nullable `items.calibration_bank_id`.
-- If the private bank is empty, the service logs a warning and keeps any
-  already planted hidden items so assignment still works.
-- Hidden-test rate stays 0.1. Hidden-test accuracy factor is unchanged.
-- Touch weights use one combined reliability factor. `PUBLICPAPERS_AGREEMENT_WEIGHTING` is unused.
-- The public leaderboard keeps the current score, including 1 point per
-  recorded submission.
-- `/leaderboard?view=quality` and `/api/leaderboard?view=quality` show the
-  quality ranking without changing the default board.
-- Farming signals are monitoring only. They appear on
-  `GET /api/admin/farming` and `python -m publicpapers quality farming`.
-  A log line `farming_signal` is written for each flagged account. No
-  automatic penalty is applied.
+The operator file is a JSON object. Use fake values in any example that
+leaves a trusted machine. Do not commit a live bank.
 
-## Steps Ben must approve
+```json
+{
+  "rotation_id": "fixture-2027-01",
+  "items": [
+    {
+      "slug": "fixture-mean-ok",
+      "kind": "statistic",
+      "text": "Fixture sample A had a mean of 4.00 (N = 8) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "4.00", "n": 8}
+    },
+    {
+      "slug": "fixture-mean-flag",
+      "kind": "statistic",
+      "text": "Fixture sample B had a mean of 4.12 (N = 8) on the integer scale.",
+      "answer_key": {"check": "grim", "mean": "4.12", "n": 8}
+    }
+  ]
+}
+```
 
-These are operator steps. This change does not create buckets, secrets, IAM
-bindings, or Cloud Run job config.
+Required fields on each item: `slug`, `kind`, `text`, and `answer_key`.
+`rotation_id` may sit on the file or on each item. Optional fields:
+`template_id`, `active`, `active_from`, and `active_until`. Slugs must be
+unique across the whole history, including inactive rows.
 
-1. Generate a private bank on a trusted machine, outside this repository:
+A JSON list of item objects is also accepted.
 
-   ```
-   python -m publicpapers calibration generate --out /secure/calibration-bank.json --count 24 --rotation-id 2026-12-a
-   ```
+## Operator commands
 
-   The command prints only a count. Keep the JSON private.
+These commands print counts and ids only. They never print texts or answer
+keys.
 
-2. Import it into the existing Cloud SQL database:
+Import a private file into the database:
 
-   ```
-   python -m publicpapers calibration import --path /secure/calibration-bank.json
-   ```
+```
+python -m publicpapers calibration import --file /secure/calibration-bank.json
+```
 
-   Optional later, still using the existing bucket: set
-   `PUBLICPAPERS_CALIBRATION_BANK_GCS_KEY` to an object key in the current
-   GCS bucket. No new bucket is required. A Secret Manager secret is not
-   required tonight.
+`--path` is accepted as an alias for `--file`.
 
-3. Confirm counts without printing texts or keys:
+Rotate by marking the current set inactive and inserting the new set:
 
-   ```
-   python -m publicpapers calibration status
-   ```
+```
+python -m publicpapers calibration rotate --file /secure/calibration-bank-next.json
+```
 
-   After a hidden-test grading fix, recompute stored scores with:
+Inactive bank rows stay in history. Planted item rows stay in history.
+Existing `test_correct` / `test_total` counts do not change. A contributor
+who already holds an open lease on a rotated item can still submit it, and
+scoring still uses the answer key stored on that planted item.
 
-   ```
-   python -m publicpapers calibration rescore --dry-run
-   python -m publicpapers calibration rescore
-   ```
+Confirm counts:
 
-   The command prints each contributor's before and after
-   `test_correct` / `test_total`. It does not print item texts or answer
-   keys. A second run changes nothing. When a score changes, that
-   account's ordinary submissions are touched so the hourly consensus
-   job recomputes those items. The command does not set confirmed labels.
+```
+python -m publicpapers calibration status
+```
 
-4. Retire the burned public items after the private bank is live:
+Retire the burned public items after a private bank is live:
 
-   ```
-   python -m publicpapers calibration retire-burned
-   ```
+```
+python -m publicpapers calibration retire-burned
+```
 
-   Import already stops serving those burned texts once a private bank is
-   active. The retire command marks them retired so they stay out of later
-   draws. Past `test_correct` / `test_total` values stay as they are.
+## Empty bank at boot
 
-5. Rotate later by generating a new file, importing it, and retiring old
-   slugs with `python -m publicpapers calibration retire <slug>`. Each bank
-   row can carry `active_from` / `active_until`. A contributor is never
-   shown the same hidden item twice.
+Production boot creates `calibration_bank_items` if it is missing. If the
+table has no active rows, boot does not crash and does not load answer keys
+from this repository.
 
-6. Flags, both default off:
+- The process logs `calibration bank empty; keeping already planted hidden items`
+  when live hidden items are already in `items`. Those planted items keep
+  being assigned and scored from the keys already stored on the item rows.
+- The process logs `calibration bank empty; no hidden items are planted`
+  when none are live. The calibration paper is created if missing, and
+  assignment continues with ordinary items only.
 
-   - `PUBLICPAPERS_AGREEMENT_WEIGHTING` is unused. Touch weights always use
-     one reliability factor: 0.75 with no scored hidden tests, otherwise the
-     average of the hidden-test factor and the agreement factor. The
-     hidden-test factor stays 0.5 until 3 tests, then `0.25 + 0.75 * accuracy`.
-     The agreement factor is 1.0 until 20 items, 1.0 at 70% agreement or
-     higher, and below 70% is `0.25 + 0.75 * rate`. Age tiers, the young-account item weight cap, clean-pass 3, flag 4, `min_model_families` 2, and
-     `AGREE_TO_QUEUE` 3 stay as they are.
-   - `PUBLICPAPERS_LEADERBOARD_QUALITY_RANK=1` makes the quality ranking the
-     default board. When on, raw submissions earn 0 points. Score is agreed
-     confirmed items × 10 × agreement factor, plus papers helped, Layer 2
-     consensus reviews, and public Discovery points.
+Boot never falls back to public answer keys.
 
-## Migration
+## Unchanged scoring
 
-Additive only. New tables are created if missing. `items.calibration_bank_id`
-is a nullable column with no default, so Postgres does not rewrite `items`.
-Boot uses `CREATE INDEX IF NOT EXISTS`. On Postgres, the new index on
-`items.calibration_bank_id` follows the existing concurrent index path used
-for `items`. A second boot that finds the objects present locks nothing.
-Alembic revision `20261230_calibration_quality` is a no-op when boot already
-applied the same objects.
+The hidden-test rate stays 0.1. The first `calibration_tests` draws stay as
+they are. `_score_hidden` matching, the accuracy formula, scoring weights,
+thresholds, labels, and consensus stay as they are. The public API never
+returns an answer key and never names an item as a test.
 
-## Tests
+Assignment of live hidden tests still uses
+`ix_items_hidden_active` on `items` where `is_hidden_test IS TRUE AND retired_at IS NULL`.
 
-Automated tests load `tests/fixtures/calibration_sample.json`, a tiny
-non-secret fixture. That file is not the production bank.
+## Tests and local development
+
+Automated tests load `tests/fixtures/calibration_sample.json`. Those values
+are fake. Local development can import that same fixture. It is not the
+production bank.

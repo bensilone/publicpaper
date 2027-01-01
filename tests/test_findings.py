@@ -334,7 +334,7 @@ def test_leaderboard_counts_only_agreeing_touches_and_windows(client):
         in page.text
     )
     assert 'class="leaderboard-note"' in page.text
-    table_at = page.text.find("<table>")
+    table_at = page.text.find('<table class="leaderboard-table">')
     note_at = page.text.find('class="leaderboard-note"')
     assert table_at != -1
     assert note_at > table_at

@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from publicpapers.checks.errors import ExtractionError
+
+# Default Decimal precision is 28. Longer printed values, NaN, and infinities
+# are validation errors, not server errors.
+_MAX_DECIMAL_DIGITS = 28
+_MAX_ABS_EXPONENT = 1000
 
 
 _SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
@@ -55,6 +60,25 @@ def _power_exponent(text: str, *, allow_spaced: bool) -> int | None:
     return int(match.group(4) + match.group(5))
 
 
+def _finite_decimal(raw: str) -> Decimal | None:
+    try:
+        value = Decimal(raw)
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    if not value.is_finite():
+        return None
+    return value
+
+
+def _plain_scientific(value: Decimal) -> str | None:
+    if not value.is_finite():
+        return None
+    try:
+        return format(value, "f")
+    except (InvalidOperation, ValueError, OverflowError):
+        return None
+
+
 def scientific_decimal(raw: str, *, p_value: bool = False) -> str | None:
     """Plain decimal for scientific notation and powers of ten.
 
@@ -67,21 +91,35 @@ def scientific_decimal(raw: str, *, p_value: bool = False) -> str | None:
     coeff = _COEFF_SCI.match(text)
     if coeff is not None:
         exponent = _power_exponent(coeff.group(2).strip(), allow_spaced=True)
-        if exponent is None:
+        if exponent is None or abs(exponent) > _MAX_ABS_EXPONENT:
             return None
-        value = Decimal(coeff.group(1)) * (Decimal(10) ** exponent)
-        return format(value, "f")
+        coefficient = _finite_decimal(coeff.group(1))
+        if coefficient is None:
+            return None
+        try:
+            value = coefficient * (Decimal(10) ** exponent)
+        except (InvalidOperation, ValueError, OverflowError, ArithmeticError):
+            return None
+        return _plain_scientific(value)
     if not p_value and _SPACED_SUBTRACTION.search(text):
         return None
     compact = re.sub(r"\s+", "", text)
     if _SCI_NOTATION.match(compact):
-        value = Decimal(compact)
-        return format(value, "f")
+        value = _finite_decimal(compact)
+        if value is None:
+            return None
+        exponent = value.adjusted() if value != 0 else 0
+        if abs(int(exponent)) > _MAX_ABS_EXPONENT:
+            return None
+        return _plain_scientific(value)
     exponent = _power_exponent(text, allow_spaced=p_value)
-    if exponent is None:
+    if exponent is None or abs(exponent) > _MAX_ABS_EXPONENT:
         return None
-    value = Decimal(10) ** exponent
-    return format(value, "f")
+    try:
+        value = Decimal(10) ** exponent
+    except (InvalidOperation, ValueError, OverflowError, ArithmeticError):
+        return None
+    return _plain_scientific(value)
 
 
 def ascii_number(raw: str, *, p_value: bool = False) -> str:
@@ -110,10 +148,13 @@ def ascii_number(raw: str, *, p_value: bool = False) -> str:
 
 
 _MIDDOT = "·⋅∙"
-_EURO_THOUSANDS = re.compile(r"(?<![\d.])([+-]?\d{1,3}(?:\.\d{3})+),(\d+)(?!\d)")
+# Do not treat an unspaced interval such as 0.257,0.550 as European thousands.
+_EURO_THOUSANDS = re.compile(r"(?<![\d.])([+-]?\d{1,3}(?:\.\d{3})+),(\d+)(?!\d)(?!\.\d)")
 _INDIAN_GROUPING = re.compile(r"(?<![\d,])([+-]?\d{1,2}(?:,\d{2})+,\d{3})(?![\d,])")
 _MIDDOT_DECIMAL = re.compile(rf"(?<![\d.])(\d+)[{_MIDDOT}](\d+)(?!\d)")
 _COMMA_DECIMAL_IN_TEXT = re.compile(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])")
+# 0,339 is a decimal comma. 1,339 stays a thousands separator.
+_LEADING_ZERO_COMMA = re.compile(r"(?<![\d.,])([+-]?0),(\d{3})(?![\d.,])")
 # F (1,40) and t (29,00) print two integers, not a European decimal.
 _PAREN_INT_LIST = re.compile(r"\(\s*\d+(?:\s*,\s*\d+)+\s*\)")
 
@@ -132,7 +173,8 @@ def normalize_international_numbers(text: str) -> str:
 
     def middot(match: re.Match[str]) -> str:
         left, right = match.group(1), match.group(2)
-        if right == "10":
+        # 2·10 stays a times sign. 0·10 is a Lancet-style decimal.
+        if right == "10" and left.lstrip("0") != "":
             return match.group(0)
         return f"{left}.{right}"
 
@@ -147,6 +189,7 @@ def normalize_international_numbers(text: str) -> str:
 
     protected = _PAREN_INT_LIST.sub(hold, text)
     converted = _COMMA_DECIMAL_IN_TEXT.sub(r"\1.\2", protected)
+    converted = _LEADING_ZERO_COMMA.sub(r"\1.\2", converted)
     for index, original in enumerate(held):
         converted = converted.replace(f"\x1f{index}\x1f", original)
     return converted
@@ -186,6 +229,10 @@ def _drop_thousands_commas(text: str) -> str:
             sign, core = core[0], core[1:]
         head = core.split(",", 1)[0]
         if head == "0" and core.count(",") == 1 and "." not in core:
+            # 0,339 is a decimal comma, not a thousands grouping.
+            frac = core.split(",", 1)[1]
+            if len(frac) == 3 and frac.isdigit():
+                return sign + "0." + frac
             return body
         return sign + core.replace(",", "")
 
@@ -198,7 +245,16 @@ def _comma_decimal(text: str) -> str:
     One comma and then one or two digits, with no other separator. A second
     comma, or a period, is left for the thousands rule or rejected.
     """
-    return re.sub(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])", r"\1.\2", text)
+    text = re.sub(r"(?<![\d.,])([+-]?\d+),(\d{1,2})(?![\d.,])", r"\1.\2", text)
+    return re.sub(r"(?<![\d.,])([+-]?0),(\d{3})(?![\d.,])", r"\1.\2", text)
+
+
+def _not_a_decimal(raw: str) -> ExtractionError:
+    return ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.")
+
+
+def _digit_count(text: str) -> int:
+    return sum(1 for char in text if char.isdigit())
 
 
 def decimal_places(raw: str, *, p_value: bool = False) -> int:
@@ -209,28 +265,46 @@ def decimal_places(raw: str, *, p_value: bool = False) -> int:
         return 0
     frac = text.split(".", 1)[1]
     if not frac.isdigit():
-        raise ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.")
+        raise _not_a_decimal(raw)
     return len(frac)
 
 
 def parse_reported(raw: str, *, p_value: bool = False) -> Decimal:
+    if not isinstance(raw, str) or not raw.strip():
+        raise _not_a_decimal(raw if isinstance(raw, str) else "")
     text = ascii_number(raw, p_value=p_value)
     if text.startswith("."):
         text = "0" + text
     if text.startswith("-."):
         text = "-0" + text[1:]
+    if _digit_count(text) > _MAX_DECIMAL_DIGITS:
+        raise _not_a_decimal(raw)
+    # ascii_number expands ordinary e-notation. A leftover exponent is overflow
+    # or malformed input, not a plain decimal that should round to zero.
+    if re.search(r"[eE][+\-]?\d", text):
+        raise _not_a_decimal(raw)
     try:
         value = Decimal(text)
-    except Exception as exc:
-        raise ExtractionError("not_a_decimal", f"Could not parse {raw!r} as a decimal.") from exc
-    places = decimal_places(raw, p_value=p_value)
-    quant = Decimal(10) ** -places if places else Decimal(1)
-    return value.quantize(quant, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, ArithmeticError, Exception) as exc:
+        raise _not_a_decimal(raw) from exc
+    if not value.is_finite():
+        raise _not_a_decimal(raw)
+    try:
+        places = decimal_places(raw, p_value=p_value)
+        quant = Decimal(10) ** -places if places else Decimal(1)
+        return value.quantize(quant, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, ArithmeticError, OverflowError) as exc:
+        raise _not_a_decimal(raw) from exc
 
 
 def round_half_up(value: Decimal, places: int) -> Decimal:
-    quant = Decimal(10) ** -places if places else Decimal(1)
-    return value.quantize(quant, rounding=ROUND_HALF_UP)
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ExtractionError("not_a_decimal", "Could not parse a non-finite value as a decimal.")
+    try:
+        quant = Decimal(10) ** -places if places else Decimal(1)
+        return value.quantize(quant, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, ArithmeticError, OverflowError) as exc:
+        raise ExtractionError("not_a_decimal", "Could not parse that value as a decimal.") from exc
 
 
 def canon_decimal(raw: str, *, p_value: bool = False) -> str:

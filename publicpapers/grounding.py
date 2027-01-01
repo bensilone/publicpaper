@@ -19,8 +19,41 @@ def norm_ws(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+_TYPOGRAPHIC_QUOTES = str.maketrans(
+    {
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u201f": '"',
+        "\u00ab": '"',
+        "\u00bb": '"',
+        "\u2033": '"',
+        "\u301d": '"',
+        "\u301e": '"',
+        "\u301f": '"',
+    }
+)
+
+
+def fold_quote(value: str) -> str:
+    """Harmless quote differences: space, brackets, typographic quotes, tau, minus.
+
+    fold_text already turns compatibility tau and Unicode minuses into one
+    form. Letters, digits, signs, and decimal points stay, so p < 0.05 never
+    matches p > 0.05.
+    """
+    text = fold_text(value or "")
+    text = text.translate(_TYPOGRAPHIC_QUOTES)
+    text = norm_ws(text)
+    text = re.sub(r"\[\s+", "[", text)
+    text = re.sub(r"\s+\]", "]", text)
+    text = re.sub(r"\(\s+", "(", text)
+    text = re.sub(r"\s+\)", ")", text)
+    return text
+
+
 def _folded(value: str) -> str:
-    return norm_ws(fold_text(value))
+    return fold_quote(value)
 
 
 def quote_in_item(quote: str, item_text: str) -> bool:
@@ -29,8 +62,8 @@ def quote_in_item(quote: str, item_text: str) -> bool:
 
     if _folded(quote) in _folded(item_text):
         return True
-    stripped_quote = strip_et_al_markers(quote)
-    stripped_item = strip_et_al_markers(item_text)
+    stripped_quote = fold_quote(strip_et_al_markers(quote))
+    stripped_item = fold_quote(strip_et_al_markers(item_text))
     return bool(stripped_quote) and stripped_quote in stripped_item
 
 
@@ -110,13 +143,21 @@ def _number_pattern(canonical: str) -> str | None:
     else:
         return None
     # A sentence may end "0.001." The dot is a full stop, not another decimal.
-    tail = r"(?!\d|\.\d)" if "." in canonical or canonical.startswith(".") else r"(?!\d)(?!\.\d)"
+    # An exponent marker is part of the printed number, so 2.23 does not match
+    # the coefficient of 2.23e-5.
+    exp = r"(?![eE][+\-]?\d)"
+    tail = (r"(?!\d|\.\d)" if "." in canonical or canonical.startswith(".") else r"(?!\d)(?!\.\d)") + exp
     if sign:
         # Optional space after a unary minus, as in "− 0.86". A range dash
         # stays a range: "1-0.86" and "1 - 0.86" are not the number -0.86.
-        # Group 1 is the signed token so the preceding delimiter stays out of
-        # the occupied span.
-        return rf"(?:^|[^0-9.\s])\s*(-\s*{core}){tail}"
+        # A minus after whitespace with digits attached, as in "5.88 -0.28",
+        # is a negative number. Group 1 is the signed token so the preceding
+        # delimiter stays out of the occupied span.
+        # (?<!\d) keeps 1-3 and 1 - 3 as ranges. A minus after whitespace
+        # with digits attached is negative, including "5.88 -0.28".
+        attached = rf"(?<!\d)(-{core})"
+        spaced = rf"(?:^|[^0-9.\s])\s*(-\s+{core})"
+        return rf"(?:{attached}|{spaced}){tail}"
     return rf"(?<![\d.])[+]?{core}{tail}"
 
 
@@ -151,22 +192,43 @@ _POWER_IN_TEXT_SPACED = re.compile(
     rf"(?<![\d.])(?:(?:\d+(?:\.\d*)?|\.\d+)\s*{_TIMES}\s*)?{_POWER_TAIL_SPACED}"
 )
 _PRINTED_NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?!\d)")
+_E_NOTATION = re.compile(
+    r"(?<![A-Za-z0-9.])([+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+\-−]?\d+)(?![A-Za-z0-9])"
+)
+
+
+def _wanted_decimal(needle: str, *, p_value: bool = False):
+    from decimal import Decimal, InvalidOperation
+
+    from publicpapers.checks.numbers import ascii_number, scientific_decimal
+
+    expanded = scientific_decimal(needle, p_value=p_value)
+    if expanded is not None:
+        try:
+            value = Decimal(expanded)
+        except (InvalidOperation, ValueError):
+            return None
+        return value if value.is_finite() else None
+    try:
+        canonical = ascii_number(needle, p_value=p_value)
+        value = Decimal(canonical)
+    except (InvalidOperation, ValueError, Exception):
+        try:
+            value = Decimal(str(needle).strip())
+        except (InvalidOperation, ValueError):
+            return None
+    return value if value.is_finite() else None
 
 
 def _power_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
     """Spans where the quote prints scientific notation equal to the submitted value."""
-    from decimal import Decimal, InvalidOperation
+    from decimal import Decimal
 
     from publicpapers.checks.numbers import scientific_decimal
 
-    expanded = scientific_decimal(needle, p_value=p_value)
-    if expanded is None:
-        try:
-            wanted = Decimal(needle.strip())
-        except (InvalidOperation, ValueError):
-            return []
-    else:
-        wanted = Decimal(expanded)
+    wanted = _wanted_decimal(needle, p_value=p_value)
+    if wanted is None:
+        return []
     found: list[tuple[int, int]] = []
     haystack = _number_haystack(haystack)
     pattern = _POWER_IN_TEXT_SPACED if p_value else _POWER_IN_TEXT
@@ -174,6 +236,30 @@ def _power_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[t
         printed = scientific_decimal(match.group(0), p_value=p_value)
         if printed is not None and Decimal(printed) == wanted:
             found.append((match.start(), match.end()))
+    return found
+
+
+def _e_notation_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
+    """Match printed e-notation, including a Unicode minus in the exponent."""
+    from decimal import Decimal, InvalidOperation
+
+    from publicpapers.checks.numbers import scientific_decimal
+
+    wanted = _wanted_decimal(needle, p_value=p_value)
+    if wanted is None:
+        return []
+    found: list[tuple[int, int]] = []
+    folded = _number_haystack(haystack)
+    for match in _E_NOTATION.finditer(folded):
+        printed = scientific_decimal(match.group(1), p_value=p_value)
+        if printed is None:
+            continue
+        try:
+            value = Decimal(printed)
+        except (InvalidOperation, ValueError):
+            continue
+        if value == wanted:
+            found.append((match.start(1), match.end(1)))
     return found
 
 
@@ -205,6 +291,10 @@ def _number_haystack(haystack: str) -> str:
 
 _TABLE_LOCATION = re.compile(r"^(?:table|tab\.?)\s+(\d+[a-z]?)$")
 _BARE_TABLE_LINE = re.compile(r"^(\d+[a-z]?)[.:]?$")
+_ITEM_LOCATION = re.compile(
+    r"\b(?:table|tab\.?|figure|fig\.?|appendix|section)\s*[A-Z]?\d+[A-Za-z]?\b",
+    re.I,
+)
 
 
 def _bare_table_header(location: str, haystack: str) -> bool:
@@ -227,26 +317,76 @@ def location_in_quote(location: str, quote: str) -> bool:
     return _bare_table_header(location, quote)
 
 
+def item_location_labels(item_text: str) -> list[str]:
+    """Location labels printed on this item, in document order."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _ITEM_LOCATION.finditer(item_text or ""):
+        label = norm_ws(match.group(0))
+        key = fold_quote(label)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(label)
+    lines = [line.strip() for line in (item_text or "").splitlines() if line.strip()]
+    if lines:
+        bare = _BARE_TABLE_LINE.match(fold_text(lines[0]))
+        if bare is not None:
+            label = f"Table {bare.group(1)}"
+            if fold_quote(label) not in seen:
+                found.append(label)
+    return found
+
+
+def location_grounded(location: str, quote: str, item_text: str) -> bool:
+    """The label is in the quote, or printed on this same item.
+
+    A quote of distant table rows may omit a header that is still on the item.
+    An invented label that is not printed on the item is rejected.
+    """
+    if location and location_in_quote(location, quote):
+        return True
+    if location and quote_in_item(quote, item_text) and location_in_quote(location, item_text):
+        return True
+    return False
+
+
 def number_spans(needle: str, haystack: str, *, p_value: bool = False) -> list[tuple[int, int]]:
     folded = _number_haystack(haystack)
     from publicpapers.checks.numbers import ascii_number
 
+    exponents = _e_notation_spans(needle, haystack, p_value=p_value)
     powers = _power_spans(needle, haystack, p_value=p_value)
-    if powers:
-        return powers
-    canonical = fold_text(ascii_number(needle, p_value=p_value))
+    marked = exponents + [span for span in powers if span not in exponents]
+    try:
+        canonical = fold_text(ascii_number(needle, p_value=p_value))
+    except Exception:
+        canonical = fold_text(needle)
     pattern = _number_pattern(canonical)
+    spans: list[tuple[int, int]] = list(marked)
     if pattern is None:
+        if spans:
+            return spans
         start = folded.find(_folded(needle))
         if start < 0:
             return []
         return [(start, start + len(_folded(needle)))]
-    spans: list[tuple[int, int]] = []
+    occupied = list(spans)
+    e_tokens = [(match.start(), match.end()) for match in _E_NOTATION.finditer(folded)]
     for match in re.finditer(pattern, folded):
-        if match.lastindex:
-            spans.append(match.span(match.lastindex))
-        else:
-            spans.append(match.span())
+        span = match.span(match.lastindex) if match.lastindex else match.span()
+        if any(not (span[1] <= used[0] or span[0] >= used[1]) for used in occupied):
+            continue
+        # A plain 2.23 or 5 is not a match for part of 2.23e-5.
+        if any(not (span[1] <= used[0] or span[0] >= used[1]) for used in e_tokens):
+            continue
+        left = folded[: span[0]]
+        if re.search(r"[A-Za-z][A-Za-z0-9]*$", left):
+            continue
+        tail = folded[span[1] : span[1] + 4]
+        if re.match(r"[eE][+\-]?\d", tail):
+            continue
+        spans.append(span)
     return spans
 
 
@@ -271,6 +411,8 @@ def appears(needle: str, haystack: str, *, p_value: bool = False) -> bool:
     if _number_pattern(canonical) is not None:
         return bool(number_spans(needle, haystack, p_value=p_value))
     if p_value and number_spans(needle, haystack, p_value=True):
+        return True
+    if number_spans(needle, haystack, p_value=p_value):
         return True
     return _folded(text) in _folded(haystack)
 
@@ -434,7 +576,7 @@ def assert_grounded(
         "trial_registry",
         "sheet_pattern",
     }:
-        _ground_recompute(kind, extraction, quote, check_files=check_files)
+        _ground_recompute(kind, extraction, quote, item_text, check_files=check_files)
         return
     if kind == "editorial_notice":
         return
@@ -447,15 +589,40 @@ def assert_grounded(
     )
 
 
-def _ground_recompute(kind: str, extraction: dict, quote: str, *, check_files: bool = True) -> None:
+def _missing_location_error(item_text: str) -> ExtractionError:
+    labels = item_location_labels(item_text)
+    if labels:
+        named = ", ".join(labels)
+        return ExtractionError(
+            "quote_not_in_source",
+            f"The quote is missing the location label. This item prints {named}.",
+        )
+    return ExtractionError(
+        "quote_not_in_source",
+        "The quote is missing the location label. This item does not print a location label.",
+    )
+
+
+def _ground_recompute(
+    kind: str,
+    extraction: dict,
+    quote: str,
+    item_text: str,
+    *,
+    check_files: bool = True,
+) -> None:
     location = extraction.get("location")
+    labels = item_location_labels(item_text)
     if kind == "trial_registry" and location in (None, ""):
         location = None
-    elif not isinstance(location, str) or not location_in_quote(location, quote):
-        raise ExtractionError(
-            "quote_not_in_source",
-            "The quote does not include the location label.",
-        )
+    elif location in (None, ""):
+        # Existing stored items whose text has no location label may omit it.
+        # An invented label is still rejected below.
+        if labels:
+            raise _missing_location_error(item_text)
+        location = None
+    elif not isinstance(location, str) or not location_grounded(location, quote, item_text):
+        raise _missing_location_error(item_text)
     fields: list[tuple[str, object]] = []
     if kind == "pct_count":
         fields.append(("total", extraction.get("total")))

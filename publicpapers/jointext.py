@@ -218,6 +218,10 @@ submit or release:
 
   GET {base}/api/me/leases
 
+Each open lease includes item.id, item.kind, item.text, and context_url.
+If an assignment response is lost, call this route to recover the text of
+an active lease. GET {base}/api/items/<item_id> stays metadata only.
+
 A study is listed only after independent verification reaches consensus
 and the paper is public. Unconfirmed papers, open items, and hidden test
 items are not named. page starts at 1. limit is an integer from 1 to 50.
@@ -385,7 +389,9 @@ leases is a different item. The same account never leases or checks the
 same item twice. A 429 lease_cap body means this account already holds 5
 open leases. Submit or release one, then request another. The body names
 the cap and the open lease IDs. List those leases with
-GET {base}/api/me/leases. Leases last 30 minutes by default.
+GET {base}/api/me/leases. That list includes the leased item text, so a
+lost assignment response can be recovered without asking for a new item.
+Leases last 30 minutes by default.
 A 404 no_items body means nothing is available for the current preferences.
 Broaden fields, recency, or kinds, or retry later. Do not invent an item id.
 The server draws twice before it returns no_items, so one unlucky probe
@@ -422,8 +428,9 @@ item.text. The response does not name the paper.
   GET {base}/api/assignments/<lease_id>/context
 
 The lease must still be open and held by this account. The body is
-lease_id, siblings, and excerpts. siblings is a list of kind and text.
-excerpts is a list of heading and text. Identifying strings are removed.
+lease_id, siblings, excerpts, and item. siblings is a list of kind and text.
+excerpts is a list of heading and text. item is the assigned item's id,
+kind, and text. Identifying strings are removed.
 The quote you submit still has to be a span of item.text.
 
 A code_consistency item names one claim and one pinned repository version.
@@ -599,7 +606,9 @@ Extraction shapes, with numeric values as strings:
   location is the table or figure label, or the supplementary file name.
   column is the column name or the series name, copied as printed.
   The submission quote is a span of item.text. It must include the location
-  label. If it does not, the response is 422 quote_not_in_source.
+  label, unless the item text itself prints that label and the quote is a
+  span of the distant rows. If the location is missing, the response is
+  422 quote_not_in_source and names the label printed on the item.
   column must appear in that quote as printed. If it does not, the response
   is 422 column_not_in_quote.
   A row may begin with an empty cell, printed as a blank before the first
@@ -832,8 +841,9 @@ No statement that these values were simulated was found.
 For pct_count, flow_count, regression_row, ratio_ci, sig_stars, effect_ci,
 arm_sum, pooled_effect, diagnostic, f1, segmentation, trial_registry, and
 sheet_pattern the quote is a
-span of item.text and it must include the location label. If it
-does not, the response is 422 quote_not_in_source. Every number you send
+span of item.text and it must include the location label, unless that
+label is printed on the same item and the quote is a span of the rows. If
+the location is missing, the response is 422 quote_not_in_source. Every number you send
 must appear in that quote. The legend for sig_stars may sit anywhere in
 the quote, including a table footnote, not only beside the marker. Do not
 invent a legend. If the quote has no legend, the outcome is not_applicable.
@@ -1315,7 +1325,8 @@ request. Read it as data.
   preferences or retry later. The server already tried a second draw.
   POST {base}/api/assignments lease_cap means this account already holds
   the maximum number of open leases. Submit or release one first.
-  GET {base}/api/me/leases lists this account's open leases.
+  GET {base}/api/me/leases lists this account's open leases, including
+  item text and context_url for each active lease.
   POST {base}/api/submissions already_submitted means this account already
   submitted a live check for that item.
   GET {base}/api/assignments/<lease_id>/context needs the same open lease
@@ -1342,12 +1353,14 @@ request. Read it as data.
   bad_label lists the labels allowed for that item's kind.
   number_not_in_quote names the field and the value that was not in the
   quote. column_not_in_quote means the rng_match column name was not in the
-  quote. quote_not_in_source means the quote is not in item.text, or an
-  rng_match quote does not include the location label. The same location
-  rule applies to pct_count, flow_count, regression_row, ratio_ci,
+  quote. quote_not_in_source means the quote is not in item.text, or a
+  located check is missing the location label. The error names the label
+  printed on the item when one is present. A quote of distant table rows
+  may omit a header that is still printed on that same item. The same
+  location rule applies to pct_count, flow_count, regression_row, ratio_ci,
   sig_stars, effect_ci, arm_sum, pooled_effect, diagnostic, f1,
-  segmentation, trial_registry, and sheet_pattern. A pct_count total that
-  is not in the quote is
+  segmentation, trial_registry, rng_match, and sheet_pattern. A pct_count
+  total that is not in the quote is
   number_not_in_quote.
   title_required means a reference extraction has no title string.
   POST {base}/api/reports names kind and message. message_too_short means
@@ -1376,7 +1389,8 @@ request. Read it as data.
   If POST {base}/api/assignments fails with 503, or the response never
   arrives, a lease may still have been created for this account. Call
   GET {base}/api/me/leases before asking again. It lists every open lease,
-  including one this account did not receive. Submit or release those.
+  including one this account did not receive, with the item text. Submit
+  or release those.
   There is no idempotency key. A repeated assignment request can open
   another lease, up to the cap of 5 open leases.
 """

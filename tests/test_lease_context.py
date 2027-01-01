@@ -145,7 +145,7 @@ def _dump(payload) -> str:
 def _assert_blind(payload: dict, paper: Paper) -> None:
     blob = _dump(payload)
     folded = blob.casefold()
-    assert set(payload) == {"lease_id", "siblings", "excerpts"}
+    assert set(payload) == {"lease_id", "siblings", "excerpts", "item"}
     for key in FORBIDDEN_KEYS:
         assert key not in payload
         for sibling in payload["siblings"]:
@@ -268,7 +268,10 @@ def test_owner_reads_scrubbed_sibling_tables_and_methods(client):
     assert "2019" in excerpt_text
     assert "N = 10" in excerpt_text
     assert "R01AB123456" not in excerpt_text
-    assert leased_id not in _dump(body)
+    sibling_ids = json.dumps(body["siblings"])
+    assert leased_id not in sibling_ids
+    assert body["item"]["id"] == leased_id
+    assert body["item"]["text"]
 
 
 def test_assignment_includes_context_url_and_join_documents_it(client):
@@ -446,7 +449,7 @@ def test_hidden_test_context_matches_the_public_shape(client):
     response = client.get(f"/api/assignments/{lease_id}/context", headers=auth("hidden-reader"))
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"lease_id", "siblings", "excerpts"}
+    assert set(body) == {"lease_id", "siblings", "excerpts", "item"}
     assert body["lease_id"] == lease_id
     assert body["siblings"] == []
     assert body["excerpts"] == []

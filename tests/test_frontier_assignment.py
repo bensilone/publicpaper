@@ -12,8 +12,8 @@ from publicpapers.frontier import (
     refresh_assignment_frontier,
     refresh_assignment_frontier_safe,
 )
-from publicpapers.models import AssignmentFrontier, AssignmentFrontierState, Item, Lease, Paper
-from publicpapers.service import utcnow
+from publicpapers.models import AssignmentFrontier, AssignmentFrontierState, Contributor, Item, Lease, Paper, Submission
+from publicpapers.service import new_id, utcnow
 from tests.test_api import MEAN_OK, add_paper, auth, make_user
 from tests.test_frontier import _draw, _paper_id, _seed_touch, _submit, refresh_frontier
 
@@ -568,6 +568,92 @@ def test_field_filter_reads_frontier_papers_after_the_first_window(client, caplo
     assert response.status_code == 200, response.text
     assert response.json()["item"]["id"] == medicine_ids[0]
     assert any("assignment_path path=frontier" in record.message for record in caplog.records)
+
+
+def test_frontier_walks_past_papers_this_contributor_already_submitted(client, caplog):
+    import logging
+
+    settings = client.app.state.settings
+    settings.corpus_open_rate = 0
+    settings.frontier_random_share = 0.0
+    settings.active_frontier_size = 25
+    make_user(client, "deep-seed")
+    paper_items: list[list[str]] = []
+    for index in range(30):
+        paper_items.append(
+            add_paper(
+                client,
+                doi=f"10.9/deep-{index}",
+                field="biology",
+                texts=[("statistic", MEAN_OK), ("reference", f"Deep reference {index}.")],
+            )
+        )
+    for items in paper_items:
+        _seed_touch(client, "deep-seed", items[0])
+    refresh_frontier(client)
+    make_user(client, "deep-reader")
+    session = client.app.state.Session()
+    try:
+        ranked = list(
+            session.scalars(
+                select(AssignmentFrontier.paper_id).order_by(
+                    AssignmentFrontier.band, AssignmentFrontier.rank
+                )
+            )
+        )
+        assert len(ranked) >= 26
+        covered = set(ranked[:25])
+        later = set(ranked[25:])
+        reader = session.scalar(select(Contributor).where(Contributor.github_login == "deep-reader"))
+        now = utcnow()
+        for paper_id in covered:
+            for item in session.scalars(select(Item).where(Item.paper_id == paper_id)):
+                lease = Lease(
+                    id=new_id(),
+                    contributor_id=reader.id,
+                    item_id=item.id,
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=30),
+                    submitted_at=now,
+                )
+                session.add(lease)
+                session.flush()
+                session.add(
+                    Submission(
+                        id=new_id(),
+                        contributor_id=reader.id,
+                        item_id=item.id,
+                        lease_id=lease.id,
+                        model="grok-3",
+                        quote="seed",
+                        extraction={"check": "grim"},
+                        bot_label="consistent",
+                        server_label="consistent",
+                        server_evidence={},
+                        fingerprint=item.id,
+                        in_confirmed_result=False,
+                        created_at=now,
+                        touched_at=now,
+                    )
+                )
+        session.commit()
+    finally:
+        session.close()
+    with caplog.at_level(logging.INFO, logger="publicpapers"):
+        response = client.post("/api/assignments", headers=auth("deep-reader"), json={})
+    assert response.status_code == 200, response.text
+    item_id = response.json()["item"]["id"]
+    session = client.app.state.Session()
+    try:
+        paper_id = session.get(Item, item_id).paper_id
+    finally:
+        session.close()
+    assert paper_id in later
+    matched = [record.message for record in caplog.records if record.message.startswith("assignment_path ")]
+    assert matched
+    assert "path=frontier" in matched[-1]
+    depth = int(matched[-1].split("depth=")[1].split()[0])
+    assert depth > 25
 
 
 def test_finish_band_edges():

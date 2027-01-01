@@ -647,11 +647,13 @@ def read_frontier_candidates_for_papers(
     paper_ids: list[str],
     *,
     kinds: list[str] | None = None,
+    contributor_id: str | None = None,
 ) -> list[AssignmentFrontierItem]:
     """Candidate items for the papers this assignment already selected.
 
     The read stays on the frontier item index and stops at the stored
     candidates for those papers. It does not scan the rest of the band.
+    Items this contributor already submitted are left out in the same query.
     """
     if not paper_ids or not frontier_table_ready(session, settings):
         return []
@@ -664,6 +666,14 @@ def read_frontier_candidates_for_papers(
     )
     if kinds:
         statement = statement.where(AssignmentFrontierItem.kind.in_(kinds))
+    if contributor_id:
+        submitted = exists(
+            select(Submission.id).where(
+                Submission.contributor_id == contributor_id,
+                Submission.item_id == AssignmentFrontierItem.item_id,
+            )
+        )
+        statement = statement.where(~submitted)
     statement = statement.order_by(
         AssignmentFrontierItem.paper_rank,
         AssignmentFrontierItem.sample_key,

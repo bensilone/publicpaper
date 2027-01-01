@@ -251,6 +251,8 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_submissions_item_id_touch ON submissions (item_id)",
     # A signed-in account lists its own submissions newest first.
     "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_created ON submissions (contributor_id, created_at)",
+    # Frontier assignment skips items this contributor already submitted.
+    "CREATE INDEX IF NOT EXISTS ix_submissions_contributor_item ON submissions (contributor_id, item_id)",
     "CREATE INDEX IF NOT EXISTS ix_leases_item_open ON leases (item_id, released_at, submitted_at)",
     # Near-complete ranking skips references that two accounts marked cannot_process.
     """

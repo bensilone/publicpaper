@@ -1766,31 +1766,30 @@ def _active_frontier_papers(
     return eligible
 
 
-def _frontier_paper_bands(
+def _iter_frontier_cohorts(
     session: Session,
     contributor: Contributor,
     settings: Settings,
     assignment_filter=None,
-) -> list[tuple[int, list[Paper]]]:
-    """Stored frontier papers grouped by band, shuffled inside each band.
+):
+    """Yield finish-first cohorts of stored frontier papers.
 
-    Preference filters can reject the closest papers. Keep reading the stored
-    band until this account has a full cohort or the stored table ends.
+    The first cohort is the closest matching papers. Later cohorts continue
+    down the stored frontier when this contributor has already finished the
+    earlier ones. Each read stays inside the stored table.
     """
     from publicpapers.frontier import read_frontier_band
 
     size = _frontier_size(settings)
     page = 64
     scan_cap = frontier_table_limit(settings)
-    chosen: list[Paper] = []
-    band_ids: list[tuple[int, list[str]]] = []
     scanned = 0
     for band in range(4):
-        if len(chosen) >= size or scanned >= scan_cap:
+        if scanned >= scan_cap:
             break
         offset = 0
-        taken: list[str] = []
-        while len(chosen) < size and scanned < scan_cap:
+        cohort: list[Paper] = []
+        while scanned < scan_cap:
             paper_ids = read_frontier_band(
                 session,
                 settings,
@@ -1808,21 +1807,17 @@ def _frontier_paper_bands(
                 if _paper_matches_preferences(paper, contributor, settings, assignment_filter)
             }
             for paper_id in paper_ids:
-                if paper_id not in by_id:
+                paper = by_id.get(paper_id)
+                if paper is None:
                     continue
-                chosen.append(by_id[paper_id])
-                taken.append(paper_id)
-                if len(chosen) >= size:
-                    break
-        if taken:
-            band_ids.append((band, taken))
-    by_id = {paper.id: paper for paper in chosen}
-    bands: list[tuple[int, list[Paper]]] = []
-    for band, paper_ids in band_ids:
-        papers = [by_id[paper_id] for paper_id in paper_ids]
-        random.shuffle(papers)
-        bands.append((band, papers))
-    return bands
+                cohort.append(paper)
+                if len(cohort) >= size:
+                    random.shuffle(cohort)
+                    yield band, cohort, scanned
+                    cohort = []
+        if cohort:
+            random.shuffle(cohort)
+            yield band, cohort, scanned
 
 
 def frontier_table_limit(settings: Settings) -> int:
@@ -1992,17 +1987,20 @@ def _choose_frontier_item(
         return None
     family = _contributor_recent_model_family(session, contributor.id)
     kinds = _stored_kinds(contributor)
-    bands = _frontier_paper_bands(session, contributor, settings, assignment_filter)
-    if not bands:
-        session.info["assignment_fallback_reason"] = "no_matching_papers"
-        return None
+    saw_papers = False
     saw_candidates = False
-    for band, band_papers in bands:
+    depth = 0
+    for band, band_papers, depth in _iter_frontier_cohorts(
+        session, contributor, settings, assignment_filter
+    ):
+        saw_papers = True
+        session.info["assignment_depth"] = depth
         candidates = read_frontier_candidates_for_papers(
             session,
             settings,
             [paper.id for paper in band_papers],
             kinds=kinds or None,
+            contributor_id=contributor.id,
         )
         if not candidates:
             continue
@@ -2074,13 +2072,20 @@ def _choose_frontier_item(
         for bucket in buckets:
             chosen = _closest(bucket)
             if chosen:
+                picked = _pick_balanced(chosen)
+                stored = meta.get(picked.id)
                 session.info["assignment_path"] = "frontier"
-                session.info["assignment_band"] = band
+                session.info["assignment_band"] = int(stored.band) if stored is not None else band
+                session.info["assignment_depth"] = depth
                 session.info["assignment_fallback_reason"] = ""
-                return _pick_balanced(chosen)
-    session.info["assignment_fallback_reason"] = (
-        "none_assignable" if saw_candidates else "no_candidates"
-    )
+                return picked
+    session.info["assignment_depth"] = depth
+    if not saw_papers:
+        session.info["assignment_fallback_reason"] = "no_matching_papers"
+    elif saw_candidates:
+        session.info["assignment_fallback_reason"] = "none_assignable"
+    else:
+        session.info["assignment_fallback_reason"] = "no_candidates"
     return None
 
 
@@ -2776,9 +2781,10 @@ def assign_item(
                 session.add(lease)
                 session.flush()
             logger.info(
-                "assignment_path path=%s band=%s reason=%s kind=%s",
+                "assignment_path path=%s band=%s depth=%s reason=%s kind=%s",
                 session.info.get("assignment_path", ""),
                 session.info.get("assignment_band", ""),
+                session.info.get("assignment_depth", ""),
                 session.info.get("assignment_fallback_reason", ""),
                 fresh.kind,
             )

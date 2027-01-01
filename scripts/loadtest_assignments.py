@@ -211,6 +211,111 @@ def seed_database(engine, *, papers: int, items: int, submissions: int, workers:
     return counts
 
 
+def seed_heavy_frontier(engine, *, papers: int = 25) -> dict:
+    """Mark the closest frontier papers as already submitted by each load worker."""
+    with engine.begin() as conn:
+        present = conn.execute(text("SELECT to_regclass('assignment_frontier_state')")).scalar()
+        if not present:
+            return {"papers": 0, "submissions": 0}
+        generation = conn.execute(
+            text("SELECT generation FROM assignment_frontier_state WHERE name = 'current'")
+        ).scalar()
+        item_ids = [
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    SELECT item_id
+                    FROM assignment_frontier_items
+                    WHERE generation = :generation
+                      AND paper_id IN (
+                        SELECT paper_id
+                        FROM assignment_frontier
+                        WHERE generation = :generation
+                        ORDER BY band, rank
+                        LIMIT :papers
+                      )
+                    """
+                ),
+                {"generation": generation, "papers": papers},
+            )
+        ]
+        workers = [
+            row[0]
+            for row in conn.execute(
+                text(
+                    """
+                    SELECT id FROM contributors
+                    WHERE github_login LIKE 'load-%' AND github_login <> 'load-seed'
+                    """
+                )
+            )
+        ]
+        inserted = 0
+        sequence = int(conn.execute(text("SELECT count(*) FROM submissions")).scalar() or 0)
+        for contributor_id in workers:
+            for item_id in item_ids:
+                exists = conn.execute(
+                    text(
+                        """
+                        SELECT 1 FROM submissions
+                        WHERE contributor_id = :contributor_id
+                          AND item_id = :item_id
+                          AND voided_at IS NULL
+                        """
+                    ),
+                    {"contributor_id": contributor_id, "item_id": item_id},
+                ).scalar()
+                if exists:
+                    continue
+                sequence += 1
+                lease_id = f"h{sequence:035d}"
+                submission_id = f"u{sequence:035d}"
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO leases (
+                          id, contributor_id, item_id, created_at, expires_at, submitted_at
+                        ) VALUES (
+                          :lease_id, :contributor_id, :item_id, NOW(),
+                          NOW() + interval '30 minutes', NOW()
+                        )
+                        """
+                    ),
+                    {
+                        "lease_id": lease_id,
+                        "contributor_id": contributor_id,
+                        "item_id": item_id,
+                    },
+                )
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO submissions (
+                          id, contributor_id, item_id, lease_id, model, quote, extraction,
+                          bot_label, server_label, server_evidence, fingerprint,
+                          in_confirmed_result, created_at, touched_at
+                        ) VALUES (
+                          :submission_id, :contributor_id, :item_id, :lease_id, 'grok-3',
+                          'quote', '{"check":"grim"}'::jsonb, 'consistent', 'consistent',
+                          '{}'::jsonb, :fingerprint, false, NOW(), NOW()
+                        )
+                        """
+                    ),
+                    {
+                        "submission_id": submission_id,
+                        "contributor_id": contributor_id,
+                        "item_id": item_id,
+                        "lease_id": lease_id,
+                        "fingerprint": f"{sequence:064d}",
+                    },
+                )
+                inserted += 1
+        conn.execute(text("ANALYZE submissions"))
+        conn.execute(text("ANALYZE leases"))
+    return {"papers": papers, "items": len(item_ids), "workers": len(workers), "submissions": inserted}
+
+
 def refresh_frontier_if_present(engine) -> dict | None:
     from publicpapers.config import Settings
     from publicpapers.db import make_session_factory
@@ -411,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default="")
     parser.add_argument("--seed", action="store_true")
     parser.add_argument("--seed-findings", action="store_true")
+    parser.add_argument("--seed-heavy-frontier", action="store_true")
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--findings-requests", type=int, default=0)
     parser.add_argument("--findings-concurrency", type=int, default=10)
@@ -444,6 +550,10 @@ def main(argv: list[str] | None = None) -> int:
         if engine is None:
             raise SystemExit("--refresh needs --database-url or PUBLICPAPERS_DATABASE_URL")
         report["refresh"] = refresh_frontier_if_present(engine)
+    if args.seed_heavy_frontier:
+        if engine is None:
+            raise SystemExit("--seed-heavy-frontier needs --database-url or PUBLICPAPERS_DATABASE_URL")
+        report["heavy_frontier"] = seed_heavy_frontier(engine)
     if args.base_url:
         report["load"] = run_load(
             args.base_url,

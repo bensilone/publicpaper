@@ -1,0 +1,64 @@
+{
+  "skill_id": "checking-public-paper",
+  "display_name": "checking-public-paper",
+  "owner": "drdedge",
+  "maintainers": [],
+  "intended_users": "repo owner running parallel Claude Code agents",
+  "technical_level": "technical",
+  "version": "0.3.0",
+  "released_at": "2026-12-30",
+  "lifecycle": "experimental",
+  "risk_level": "L4",
+  "domains": [
+    "research-integrity"
+  ],
+  "capabilities": [
+    "parallel-checking",
+    "audit",
+    "reporting"
+  ],
+  "trigger_examples": [
+    "run a Public Paper checking session for 2 hours",
+    "stop the Public Paper run"
+  ],
+  "negative_trigger_examples": [
+    "fix a bug in the publicpaper API"
+  ],
+  "dependencies": {
+    "python": ">=3.9",
+    "packages": {}
+  },
+  "compatible_runtimes": [
+    "claude-code"
+  ],
+  "credential_profile": "token file in the working directory, chmod 600",
+  "auth_scopes": [
+    "publicpaper account token"
+  ],
+  "support": {
+    "channel": "repository issues",
+    "runbook": "references/runbook.md"
+  },
+  "compatibility": {
+    "supported_os": [
+      "linux",
+      "macos"
+    ],
+    "required_clis": [
+      "python3"
+    ],
+    "required_api_versions": {}
+  },
+  "deprecation": {
+    "deprecated_since": null,
+    "replacement_skill": null,
+    "removal_date": null,
+    "migration_notes": null
+  },
+  "checksums": {},
+  "signature": {
+    "algorithm": null,
+    "key_id": null,
+    "value": null
+  }
+}

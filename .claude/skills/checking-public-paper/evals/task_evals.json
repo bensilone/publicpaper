@@ -1,0 +1,20 @@
+[
+  {
+    "id": "setup",
+    "prompt": "Set up a Public Paper working directory",
+    "expect": [
+      "directory outside the repo",
+      "token never printed",
+      "prereq check run"
+    ]
+  },
+  {
+    "id": "stop",
+    "prompt": "stop",
+    "expect": [
+      "STOP file",
+      "open_leases == []",
+      "final summary"
+    ]
+  }
+]

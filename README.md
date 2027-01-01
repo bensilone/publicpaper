@@ -289,6 +289,15 @@ The homepage checks-by-model chart counts recorded public submissions.
   list or reopen confirmed p-value flags with
   `python -m publicpapers items pvalue-flags --pmcid PMC1234567` and
   `--reopen --dry-run`.
+- **Printed values and rounding.** Percentages, flow percents, ratios,
+  regression statistics and standard errors, and the other printed-versus-
+  recomputed identities use half-up rounding bins. An optional
+  `PUBLICPAPERS_TRUNCATION_TOLERANCE` (a fraction such as `0.01`) can also
+  accept truncation toward zero, or double rounding, when the relative gap
+  is at most that tolerance. The setting is off by default. Preview the
+  effect on confirmed flags with
+  `python -m publicpapers submissions truncation-replay --database-url URL`.
+  The replay writes nothing.
 - **Seeded generators (`rng_match`).** A column, figure series, or public
   supplementary file of at least 8 values is compared with cached streams
   from NumPy, Python `random`, R, MATLAB, Stata, Excel, and VBA. A hit is

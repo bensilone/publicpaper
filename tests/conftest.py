@@ -83,6 +83,7 @@ def client(tmp_path: Path):
 @pytest.fixture(autouse=True)
 def _isolate_frontier_cache():
     """Keep a cached cohort from one test out of the next, including tests that build their own app."""
+    from publicpapers.checks.truncation import reset_truncation_tolerance
     from publicpapers.homepage import reset_homepage_snapshot_cache
     from publicpapers.service import reset_frontier_cache, reset_leaderboard_cache
     from publicpapers.uptime.summary import reset_uptime_cache
@@ -91,8 +92,10 @@ def _isolate_frontier_cache():
     reset_leaderboard_cache()
     reset_homepage_snapshot_cache()
     reset_uptime_cache()
+    reset_truncation_tolerance()
     yield
     reset_frontier_cache()
     reset_leaderboard_cache()
     reset_homepage_snapshot_cache()
     reset_uptime_cache()
+    reset_truncation_tolerance()

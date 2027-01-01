@@ -732,6 +732,13 @@ consistent as the label. The server does not use that label as the result.
 
 7. Checks
 Use half-up rounding. The server does this again on your numbers.
+PUBLICPAPERS_TRUNCATION_TOLERANCE is off by default. When it is set above
+0, a printed value that equals the recomputed exact value truncated toward
+zero at the printed precision, or equals that value after rounding to one
+extra digit and then to the printed precision, is consistent when the
+relative gap is at most that tolerance. A recomputed value of 0 never uses
+this rule. The confirmed result stays consistent, inconsistent, or
+not_applicable.
 
 GRIM. A mean printed to D decimal places is possible for integer data of
 size n when some integer total k satisfies round_half_up(k / n, D) equal
@@ -847,7 +854,8 @@ variables is not one set of percentages.
 Each printed number may sit anywhere in its rounding bin. The label is
 inconsistent only when no combination inside those bins reconciles.
 Otherwise consistent. If there is nothing to recompute, the label is
-not_applicable.
+not_applicable. The truncation tolerance above is off unless
+PUBLICPAPERS_TRUNCATION_TOLERANCE is set.
 
   Worked example. The quote is this span of item.text:
 

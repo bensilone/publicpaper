@@ -382,6 +382,9 @@ def _public_json_cache_headers(snapshot_seconds: int, stats_cache_seconds: int) 
 def create_app(settings: Settings) -> FastAPI:
     configure_logging()
     settings.assert_dev_auth_is_local()
+    from publicpapers.checks.truncation import bind_truncation_tolerance
+
+    bind_truncation_tolerance(settings.truncation_tolerance)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

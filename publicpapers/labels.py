@@ -15,6 +15,10 @@ NOT_APPLICABLE = "not_applicable"
 # Presentation sub-label for a lookup miss with no printed DOI or PMID.
 # The confirmed result stays not_applicable. This name is not a flag.
 REFERENCE_NOT_FOUND_NOTE = "reference_not_found_note"
+# Presentation sub-label when a printed value matches truncation or double
+# rounding of the recomputed value within PUBLICPAPERS_TRUNCATION_TOLERANCE.
+# The confirmed result stays consistent. This name is not a flag.
+CONSISTENT_TRUNCATION = "consistent_truncation"
 RNG_MATCH_DISCLOSED = "rng_match_disclosed"
 RNG_MATCH_UNDISCLOSED = "rng_match_undisclosed"
 NO_MATCH = "no_match"
@@ -58,6 +62,7 @@ LABEL_TEXT = {
     RETRACTED_CITATION: "Cited work is retracted",
     NOT_APPLICABLE: "No applicable check",
     REFERENCE_NOT_FOUND_NOTE: "No record found in the databases searched",
+    CONSISTENT_TRUNCATION: "Printed value matches truncation of the recomputed value",
     RNG_MATCH_DISCLOSED: "Consistent",
     RNG_MATCH_UNDISCLOSED: "Seeded generator match",
     NO_MATCH: "No seeded generator match",
@@ -117,6 +122,10 @@ LABEL_DETAIL = {
         "The lookup found no record for this citation. "
         "This is a note, not an inconsistency."
     ),
+    CONSISTENT_TRUNCATION: (
+        "The printed value matches the recomputed value after truncation "
+        "or double rounding, and the relative gap is within the tolerance."
+    ),
     RNG_MATCH_DISCLOSED: (
         "Values match a seeded generator within printed precision. "
         "The paper states that these values were simulated, randomly generated, or jittered."
@@ -168,8 +177,14 @@ LABEL_DETAIL = {
 }
 
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
-# reference_not_found_note is a presentation sub-label, not a bot result.
-BOT_LABELS = frozenset(name for name in LABEL_TEXT if name != REFERENCE_NOT_FOUND_NOTE)
+# reference_not_found_note and consistent_truncation are presentation
+# sub-labels, not bot results. The confirmed result stays not_applicable
+# or consistent.
+BOT_LABELS = frozenset(
+    name
+    for name in LABEL_TEXT
+    if name not in {REFERENCE_NOT_FOUND_NOTE, CONSISTENT_TRUNCATION}
+)
 
 # A statistic or a table is a GRIM, GRIMMER, or p-value check.
 # A reference is a citation check. not_applicable is only for the first group:
@@ -308,6 +323,13 @@ def reference_not_found_note(evidence: dict | None) -> bool:
     if not isinstance(evidence, dict):
         return False
     return evidence.get("note") == REFERENCE_NOT_FOUND_NOTE
+
+
+def consistent_truncation_note(evidence: dict | None) -> bool:
+    """True when a consistent result used the truncation tolerance."""
+    if not isinstance(evidence, dict):
+        return False
+    return evidence.get("note") == CONSISTENT_TRUNCATION
 
 
 def is_flag(label: str) -> bool:

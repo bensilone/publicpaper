@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 # Cloud Run host is still the one in use.
 CANONICAL_ORIGIN = "https://publicpaper.org"
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -126,6 +126,11 @@ class Settings(BaseSettings):
     # PUBLICPAPERS_AGREEMENT_WEIGHTING stays accepted so a leftover 0 or 1
     # does not change confirmation.
     agreement_weighting: bool = False
+    # Relative gap allowed when a printed value matches truncation toward
+    # zero, or double rounding, of the recomputed exact value. Unset or 0
+    # leaves the rule off, and outcomes stay the half-up rounding bins.
+    # PUBLICPAPERS_TRUNCATION_TOLERANCE overrides this. Example: 0.01 is 1%.
+    truncation_tolerance: float = 0.0
     # Off: public leaderboard keeps the current score, including 1 point per
     # recorded submission. On: default ranking uses the quality score.
     leaderboard_quality_rank: bool = False
@@ -222,6 +227,13 @@ class Settings(BaseSettings):
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.
     serve_host: str = Field(default="0.0.0.0")
+
+    @field_validator("truncation_tolerance", mode="before")
+    @classmethod
+    def _empty_truncation_tolerance(cls, value: object) -> object:
+        if value in (None, ""):
+            return 0.0
+        return value
 
     @property
     def base_is_https(self) -> bool:

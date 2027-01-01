@@ -7,7 +7,7 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
 from publicpapers.config import Settings
-from publicpapers.models import Contributor, Item, Paper, SiteReport, Submission
+from publicpapers.models import Contributor, Item, Lease, Paper, SiteReport, Submission
 from publicpapers.service import (
     WITHDRAW_VOID_PREFIX,
     _item_is_assignable,
@@ -992,5 +992,251 @@ def test_boot_skips_index_creation_while_another_session_holds_the_lock(client):
             assert valid is True, name
         lock_timeout = conn.execute(text("SHOW lock_timeout")).scalar()
     assert lock_timeout in {"0", "0ms"}
+
+
+def test_paper_eligibility_lease_filters_are_correlated_probes(client):
+    """Per-paper eligibility probes leases by contributor and item, not a full scan."""
+    from publicpapers.models import Contributor, Item, Paper
+    from publicpapers.service import (
+        _choose_item_on_paper,
+        _eligible_filters,
+        held_open_lease_exists,
+        recently_released_lease_exists,
+        utcnow,
+    )
+    from tests.test_api import MEAN_OK, add_paper, make_user
+
+    item_ids = add_paper(
+        client,
+        doi="10.1/lease-probe",
+        field="biology",
+        texts=[("statistic", MEAN_OK), ("statistic", MEAN_OK + " second")],
+    )
+    make_user(client, "lease-probe")
+    session = client.app.state.Session()
+    try:
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "lease-probe"))
+        paper = session.scalar(select(Paper).where(Paper.doi == "10.1/lease-probe"))
+        settings = client.app.state.settings
+        now = utcnow()
+        filters = _eligible_filters(session, contributor, settings, now)
+        statement = select(Item.id).join(Paper, Paper.id == Item.paper_id).where(
+            *filters,
+            Item.paper_id == paper.id,
+        )
+        for dialect in (sqlite.dialect(), postgresql.dialect()):
+            compiled = str(statement.compile(dialect=dialect)).lower()
+            assert "exists" in compiled
+            assert "contributor_id" in compiled
+            assert "item_id" in compiled
+            compact = " ".join(compiled.split())
+            assert "leases.contributor_id" in compact
+            assert "leases.item_id = items.id" in compact
+        released = recently_released_lease_exists(contributor.id, Item.id, settings, now)
+        held = held_open_lease_exists(contributor.id, Item.id, now)
+        for probe in (released, held):
+            compiled = str(select(Item.id).where(probe).compile(dialect=postgresql.dialect())).lower()
+            assert "exists" in compiled
+            assert "leases.contributor_id" in compiled
+            assert "leases.item_id" in compiled
+
+        session.add(
+            Lease(
+                id=new_id(),
+                contributor_id=contributor.id,
+                item_id=item_ids[0],
+                created_at=now,
+                expires_at=now + timedelta(minutes=settings.lease_minutes),
+                submitted_at=None,
+                released_at=now,
+                release_reason="skip",
+            )
+        )
+        session.commit()
+        chosen = _choose_item_on_paper(session, paper, contributor, settings, now)
+        assert chosen is not None
+        assert chosen.id == item_ids[1]
+
+        session.add(
+            Lease(
+                id=new_id(),
+                contributor_id=contributor.id,
+                item_id=item_ids[1],
+                created_at=now,
+                expires_at=now + timedelta(minutes=settings.lease_minutes),
+                submitted_at=None,
+                released_at=None,
+            )
+        )
+        session.commit()
+        blocked = _choose_item_on_paper(session, paper, contributor, settings, now)
+        assert blocked is None
+    finally:
+        session.close()
+
+
+def test_postgres_paper_eligibility_lease_probes_use_contributor_item_index(client):
+    import pytest
+
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("contributor/item lease plan is a postgres check")
+    from publicpapers.db import init_db
+    from publicpapers.models import Contributor, Item, Paper
+    from publicpapers.service import _eligible_filters, utcnow
+
+    init_db(engine, corpus_indexes=False)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO papers (
+                  id, title, authors, year, field, source, public, content_hash,
+                  storage_key, byte_size, retracted, created_at
+                ) VALUES
+                  ('p-lease-plan', 'Plan paper', '[]'::json, 2020, 'biology', 'pmc_oa',
+                   true, 'sha256:lease-plan', '', 1, false, NOW()),
+                  ('p-lease-noise', 'Noise paper', '[]'::json, 2020, 'biology', 'pmc_oa',
+                   true, 'sha256:lease-noise', '', 1, false, NOW())
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO contributors (
+                  id, github_id, github_login, created_at, fields, kinds, recency,
+                  test_correct, test_total
+                ) VALUES
+                  ('c-lease-heavy', 'heavy', 'lease-heavy', NOW(), '[]'::json, '[]'::json, 'any', 0, 0),
+                  ('c-lease-other', 'other', 'lease-other', NOW(), '[]'::json, '[]'::json, 'any', 0, 0)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO items (
+                  id, paper_id, kind, position, text, is_hidden_test, supporter_count,
+                  needs_text_repair, sample_key
+                )
+                SELECT
+                  lpad(i::text, 36, 'p'),
+                  'p-lease-plan',
+                  'statistic',
+                  i,
+                  'mean 5.20 n 10',
+                  false,
+                  0,
+                  false,
+                  i
+                FROM generate_series(1, 12) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO items (
+                  id, paper_id, kind, position, text, is_hidden_test, supporter_count,
+                  needs_text_repair, sample_key
+                )
+                SELECT
+                  lpad(i::text, 36, 'n'),
+                  'p-lease-noise',
+                  'statistic',
+                  i,
+                  'mean 5.20 n 10',
+                  false,
+                  0,
+                  false,
+                  i
+                FROM generate_series(1, 400) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO leases (
+                  id, contributor_id, item_id, created_at, expires_at,
+                  submitted_at, released_at, release_reason
+                )
+                SELECT
+                  lpad(i::text, 36, 'l'),
+                  'c-lease-heavy',
+                  lpad(((i - 1) % 400 + 1)::text, 36, 'n'),
+                  NOW() - interval '10 days',
+                  NOW() - interval '10 days' + interval '30 minutes',
+                  CASE WHEN i % 3 = 0 THEN NOW() - interval '10 days' + interval '5 minutes' ELSE NULL END,
+                  CASE WHEN i % 3 = 0 THEN NULL ELSE NOW() - interval '10 days' + interval '10 minutes' END,
+                  CASE WHEN i % 3 = 0 THEN NULL ELSE 'skip' END
+                FROM generate_series(1, 75000) AS s(i)
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO leases (
+                  id, contributor_id, item_id, created_at, expires_at,
+                  submitted_at, released_at, release_reason
+                )
+                SELECT
+                  lpad(i::text, 36, 'o'),
+                  'c-lease-other',
+                  lpad(((i - 1) % 400 + 1)::text, 36, 'n'),
+                  NOW() - interval '5 minutes',
+                  NOW() + interval '25 minutes',
+                  NULL,
+                  NOW() - interval '4 minutes',
+                  'skip'
+                FROM generate_series(1, 20000) AS s(i)
+                """
+            )
+        )
+        conn.execute(text("ANALYZE leases"))
+        conn.execute(text("ANALYZE items"))
+        lease_indexes = {
+            row[0]
+            for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'leases'"))
+        }
+        assert "ix_leases_contributor_item" in lease_indexes
+
+    session = client.app.state.Session()
+    try:
+        contributor = session.get(Contributor, "c-lease-heavy")
+        paper = session.get(Paper, "p-lease-plan")
+        settings = client.app.state.settings
+        now = utcnow()
+        statement = select(Item.id).join(Paper, Paper.id == Item.paper_id).where(
+            *_eligible_filters(session, contributor, settings, now),
+            Item.paper_id == paper.id,
+        )
+        compiled = statement.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+        plan = "\n".join(row[0] for row in session.execute(text("EXPLAIN " + str(compiled))))
+        analyzed = "\n".join(
+            row[0]
+            for row in session.execute(text("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + str(compiled)))
+        )
+    finally:
+        session.close()
+    assert "ix_leases_contributor_id" not in plan, plan
+    assert "Seq Scan on leases" not in plan, plan
+    assert "item_id" in plan, plan
+    lease_scans = [
+        line
+        for line in analyzed.splitlines()
+        if "on leases" in line.lower() and "actual time" in line.lower()
+    ]
+    assert lease_scans, analyzed
+    assert "Seq Scan on leases" not in analyzed, analyzed
+    assert "Rows Removed by Filter: 75000" not in analyzed, analyzed
+    assert "ix_leases_contributor_id" not in analyzed, analyzed
+    print("ELIGIBLE_LEASE_PLAN\n" + plan)
+    print("ELIGIBLE_LEASE_ANALYZE\n" + analyzed)
 
 

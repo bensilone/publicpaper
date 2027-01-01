@@ -330,3 +330,141 @@ def test_recompute_sig_stars_finds_and_repairs_stored_percent_thresholds(client,
     again = capsys.readouterr().out
     assert "matched=0" in again
     assert "changed=0" in again
+
+
+def _store_percent_legend_submission(client, *, login: str, doi: str, submission_id: str, quote: str):
+    item_id = add_paper(
+        client,
+        doi=doi,
+        field="biology",
+        texts=[("table", quote)],
+    )[0]
+    make_user(client, login)
+    session = client.app.state.Session()
+    try:
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == login))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=item_id,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+            submitted_at=utcnow(),
+        )
+        session.add(lease)
+        session.flush()
+        session.add(
+            Submission(
+                id=submission_id,
+                contributor_id=contributor.id,
+                item_id=item_id,
+                lease_id=lease.id,
+                model="test-model",
+                quote=quote,
+                extraction={
+                    "check": "sig_stars",
+                    "location": "Table 7",
+                    "stars": "",
+                    "legend": [{"marker": "*", "alpha": "1"}, {"marker": "**", "alpha": "5"}],
+                    "p": "0.5822",
+                },
+                bot_label="consistent",
+                server_label=INCONSISTENT,
+                server_evidence={"check": "sig_stars", "consistent": False, "stars": "ns"},
+                fingerprint="batch-" + submission_id[:8],
+                created_at=utcnow(),
+                touched_at=utcnow(),
+            )
+        )
+        session.commit()
+        return item_id
+    finally:
+        session.close()
+
+
+def test_recompute_sig_stars_walks_sig_stars_rows_in_batches(client, monkeypatch, capsys):
+    from publicpapers.sig_stars_recompute import load_sig_stars_batch
+
+    ids = [
+        "11111111-f5d7-47e0-90e1-d291ae79a238",
+        "22222222-f5d7-47e0-90e1-d291ae79a238",
+        "33333333-f5d7-47e0-90e1-d291ae79a238",
+    ]
+    for index, submission_id in enumerate(ids):
+        _store_percent_legend_submission(
+            client,
+            login=f"stars-batch-{index}",
+            doi=f"10.9/stars-batch-{index}",
+            submission_id=submission_id,
+            quote=PERCENT_QUOTE,
+        )
+    grim_item = add_paper(
+        client,
+        doi="10.9/stars-batch-grim",
+        field="biology",
+        texts=[("statistic", "The treated group had a mean score of 5.20 (N = 10) on the integer scale.")],
+    )[0]
+    make_user(client, "stars-batch-grim")
+    session = client.app.state.Session()
+    try:
+        contributor = session.scalar(select(Contributor).where(Contributor.github_login == "stars-batch-grim"))
+        lease = Lease(
+            id=new_id(),
+            contributor_id=contributor.id,
+            item_id=grim_item,
+            created_at=utcnow(),
+            expires_at=utcnow(),
+            submitted_at=utcnow(),
+        )
+        session.add(lease)
+        session.flush()
+        session.add(
+            Submission(
+                id="44444444-f5d7-47e0-90e1-d291ae79a238",
+                contributor_id=contributor.id,
+                item_id=grim_item,
+                lease_id=lease.id,
+                model="test-model",
+                quote="The treated group had a mean score of 5.20 (N = 10) on the integer scale.",
+                extraction={"check": "grim", "mean": "5.20", "n": 10},
+                bot_label="consistent",
+                server_label=CONSISTENT,
+                server_evidence={"check": "grim"},
+                fingerprint="grim-batch",
+                created_at=utcnow(),
+                touched_at=utcnow(),
+            )
+        )
+        session.commit()
+        first = load_sig_stars_batch(session, after_id="", batch_size=1)
+        assert len(first) == 1
+        assert first[0].extraction["check"] == "sig_stars"
+        second = load_sig_stars_batch(session, after_id=first[0].id, batch_size=1)
+        assert len(second) == 1
+        assert second[0].id > first[0].id
+        page = load_sig_stars_batch(session, after_id="", batch_size=10)
+        assert {row.id for row in page} == set(ids)
+        assert all(row.extraction["check"] == "sig_stars" for row in page)
+    finally:
+        session.close()
+
+    _patch_submissions_job(client, monkeypatch)
+    assert submissions_main(["recompute-sig-stars", "--apply", "--batch-size", "1", "--sleep", "0"]) == 0
+    printed = capsys.readouterr().out
+    assert "batch=1 " in printed
+    assert "batch=2 " in printed
+    assert "batch=3 " in printed
+    assert "matched=3" in printed
+    assert "changed=3" in printed
+    assert "rewritten=3" in printed
+    session = client.app.state.Session()
+    try:
+        for submission_id in ids:
+            stored = session.get(Submission, submission_id)
+            assert stored.server_label == CONSISTENT
+            assert stored.extraction["legend"][0]["alpha"] == "0.01"
+        grim = session.get(Submission, "44444444-f5d7-47e0-90e1-d291ae79a238")
+        assert grim.server_label == CONSISTENT
+        assert grim.fingerprint == "grim-batch"
+    finally:
+        session.close()

@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         "--batch-size",
         type=int,
         default=50,
-        help="Submissions per committed batch when applying (default 50).",
+        help="sig_stars submissions per scan or apply batch (default 50).",
     )
     stars.add_argument(
         "--sleep",
@@ -318,7 +318,10 @@ def recompute_sig_stars(
                 from sqlalchemy import text
 
                 session.execute(text("SET TRANSACTION READ ONLY"))
-            result = preview_sig_stars_recompute(session)
+            if batch_size < 1:
+                print("--batch-size must be at least 1", flush=True)
+                return 2
+            result = preview_sig_stars_recompute(session, batch_size=batch_size)
             session.rollback()
         else:
             if batch_size < 1:

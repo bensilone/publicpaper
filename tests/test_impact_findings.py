@@ -402,7 +402,9 @@ def test_finding_permalink_share_image_and_home_strip(client):
     featured = home.text.split('aria-label="Featured findings"', 1)[1].split('aria-label="How it works"', 1)[0]
     assert "Finding of the week" in featured
     assert "Sleep restriction and working memory" in featured
-    assert "inconsistenc" in featured
+    assert "papers with confirmed issues" in featured
+    assert "substantive" in featured
+    assert "citation note" in featured
     assert "Ada Smith" not in featured
     assert featured.count('class="impact-card impact-card-compact') == 3
     assert featured.count("Sleep restriction and working memory") == 1

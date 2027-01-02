@@ -50,6 +50,7 @@ def client(tmp_path: Path):
         recency_cutoff_year=2015,
         stats_cache_seconds=0,
         homepage_snapshot_seconds=0,
+        explorer_cache_seconds=0,
         frontier_cache_ttl_seconds=0,
         frontier_random_share=0.0,
         open_paper_cap=0,

@@ -170,6 +170,14 @@ Full text is stored in the corpus bucket and parsed into items on first assignme
 PYTHONPATH=. python -m publicpapers corpus backfill --limit 50000
 ```
 
+Fill findings-explorer metadata (topics, institutions, countries, funders,
+grant ids, journal, year, license). Confirmed papers run first. Re-running
+is safe. The OpenAlex key comes from `OPENALEX_API_KEY` and is not printed.
+
+```bash
+PYTHONPATH=. python -m publicpapers corpus enrich-explorer --budget 40 --rate 1.0
+```
+
 Fill missing OpenAlex citation counts on stored corpus rows and papers, in
 small committed batches:
 

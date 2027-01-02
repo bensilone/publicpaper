@@ -183,7 +183,7 @@ def test_findings_and_lookup_keep_citation_notes_collapsed(client):
     finally:
         session.close()
 
-    findings = client.get("/findings")
+    findings = client.get("/findings/items")
     assert findings.status_code == 200
     text = findings.text
     assert "Citation notes study" in text
@@ -282,7 +282,7 @@ def test_lookup_shows_substantive_flags_apart_from_citation_notes(client):
     assert "References · 1 note" in html
     assert "Flagged for review" in html
     assert "Citation note" in html
-    findings = client.get("/findings").text
+    findings = client.get("/findings/items").text
     assert "Mixed findings study" in findings
     assert "Impossible mean." not in findings
     assert "Inconsistent" in findings
@@ -296,7 +296,7 @@ def test_by_item_view_keeps_check_labels_for_mixed_kinds(client):
     finally:
         session.close()
 
-    items = client.get("/findings", params={"view": "list"})
+    items = client.get("/findings/items", params={"view": "list"})
     assert items.status_code == 200
     assert "Citation notes study" in items.text
     assert ">Reference</span>" in items.text or "Reference" in items.text
@@ -339,7 +339,7 @@ def test_homepage_lists_a_confirmed_study_once_when_it_has_many_items(client):
     assert home.text.count("Many items confirmed study") < 10
     assert 'aria-label="Confirmed papers"' not in home.text
     assert ">Confirmed papers</h2>" not in home.text
-    findings = client.get("/findings")
+    findings = client.get("/findings/items")
     assert findings.text.count("Many items confirmed study") == 0
     lookup = client.get("/lookup", params={"doi": "10.9/many-items-home"})
     assert lookup.status_code == 200
@@ -410,7 +410,7 @@ def test_homepage_recent_findings_is_a_compact_feed(client):
     assert "fraud" not in home.text.casefold()
     assert "prize" not in home.text.casefold()
 
-    findings = client.get("/findings")
+    findings = client.get("/findings/items")
     assert "A very long confirmed study title that should still appear in the compact homepage feed" in findings.text
     assert "Impossible mean on the compact feed study." not in findings.text
     lookup = client.get("/lookup", params={"doi": "10.9/home-feed"})

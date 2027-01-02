@@ -882,8 +882,59 @@ def create_app(settings: Settings) -> FastAPI:
             cache_seconds=settings.stats_cache_seconds,
         )
 
+    def _explorer_payload(session: Session, request: Request) -> dict:
+        from publicpapers.explorer.engine import explore, state_query
+
+        params = dict(request.query_params)
+        payload = explore(
+            session,
+            params,
+            min_n=settings.explorer_min_n,
+            cache_seconds=settings.explorer_cache_seconds,
+            row_limit=settings.explorer_fallback_row_limit,
+        )
+        state = payload["state"]
+        rates = [row["rate"] for row in payload["groups"] if row.get("rate") is not None]
+        peak = max(rates) if rates else 0
+        for row in payload["groups"]:
+            if row.get("rate") is None or peak <= 0:
+                row["bar_width"] = 0
+            else:
+                row["bar_width"] = max(2, round(100 * float(row["rate"]) / peak))
+        drill_hrefs = {
+            row["key"]: state_query(state, drill=row["key"], page=1) for row in payload["groups"]
+        }
+        page_n = payload["page"]
+        page_count = payload["page_count"]
+        payload.update(
+            {
+                "drill_hrefs": drill_hrefs,
+                "fallback_limit": settings.explorer_fallback_row_limit,
+                "prev_href": state_query(state, page=page_n - 1) if page_n > 1 else "",
+                "next_href": state_query(state, page=page_n + 1) if page_n < page_count else "",
+            }
+        )
+        return payload
+
     @app.get("/findings", response_class=HTMLResponse)
-    def findings_page(
+    def findings_page(request: Request, session: Session = Depends(db_session)):
+        payload = _explorer_payload(session, request)
+        return templates.TemplateResponse(request, "findings.html", payload)
+
+    @app.get("/api/findings/explore")
+    def api_findings_explore(request: Request, session: Session = Depends(db_session)):
+        payload = _explorer_payload(session, request)
+        payload.pop("drill_hrefs", None)
+        return payload
+
+    @app.get("/api/findings/suggest")
+    def api_findings_suggest(q: str = "", session: Session = Depends(db_session)):
+        from publicpapers.explorer.engine import suggest
+
+        return {"suggestions": suggest(session, q)}
+
+    @app.get("/findings/items", response_class=HTMLResponse)
+    def findings_items_page(
         request: Request,
         page: int = 1,
         kind: str = "",
@@ -921,7 +972,7 @@ def create_app(settings: Settings) -> FastAPI:
         page_count = payload["page_count"]
         return templates.TemplateResponse(
             request,
-            "findings.html",
+            "findings_items.html",
             {
                 **payload,
                 "kinds": FINDING_KINDS,

@@ -29,6 +29,8 @@ _JSON_COLUMNS = (
     ("paper_reviews", "open_questions"),
     ("paper_reviews", "key_concepts"),
     ("calibration_bank_items", "answer_key"),
+    ("explorer_works", "sources"),
+    ("explorer_query_cache", "payload"),
 )
 
 
@@ -215,6 +217,7 @@ def upgrade_schema(engine, *, corpus_indexes: bool = True) -> None:
         "BOOLEAN NOT NULL DEFAULT 0",
     )
     _add_column(engine, "cluster_flags", "reviewed_at", "TIMESTAMPTZ", "DATETIME")
+    _ensure_explorer_tables(engine)
     _ensure_indexes(engine, corpus_indexes=corpus_indexes)
     ensure_open_question_index(engine)
 
@@ -354,6 +357,16 @@ _INDEXES = (
     """,
     "CREATE INDEX IF NOT EXISTS ix_corpus_source_status ON corpus_papers (source, status)",
     "CREATE INDEX IF NOT EXISTS ix_corpus_enrichment_pending ON corpus_papers (enrichment_pending)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_works_confirmed_year ON explorer_works (confirmed, year)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_works_enrich_pending ON explorer_works (enrich_pending, confirmed)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_works_license ON explorer_works (license_code)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_works_journal ON explorer_works (journal_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_work_topics_topic ON explorer_work_topics (topic_id, work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_work_countries_code ON explorer_work_countries (country_code, work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_work_funders_funder ON explorer_work_funders (funder_id, work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_work_institutions_inst ON explorer_work_institutions (institution_id, work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_work_grants_grant ON explorer_work_grants (grant_id, work_id)",
+    "CREATE INDEX IF NOT EXISTS ix_explorer_query_cache_expires ON explorer_query_cache (expires_at)",
     # Consensus abstract backfill looks up the opened paper. Most corpus rows
     # are still unopened, so the partial index stays small.
     """
@@ -1095,7 +1108,21 @@ def _run_ddl(engine, statement: str) -> None:
             conn.execute(text(statement))
         return
     if _CREATE_INDEX.search(statement) and any(
-        table in statement for table in ("corpus_papers", "items", "submissions", "papers", "leases")
+        table in statement
+        for table in (
+            "corpus_papers",
+            "items",
+            "submissions",
+            "papers",
+            "leases",
+            "explorer_works",
+            "explorer_work_topics",
+            "explorer_work_institutions",
+            "explorer_work_countries",
+            "explorer_work_funders",
+            "explorer_work_grants",
+            "explorer_work_authors",
+        )
     ):
         _run_concurrent_index(engine, statement)
         return
@@ -1378,6 +1405,20 @@ def _ensure_corpus_field_counts(engine) -> None:
         )
         """,
     )
+
+
+def _ensure_explorer_tables(engine) -> None:
+    """Create explorer tables when this revision is the first to need them.
+
+    create_all already builds them on a new database. Production has no
+    alembic_version table, so boot is the path that adds the tables.
+    """
+    existing = set(inspect(engine).get_table_names())
+    if "explorer_works" in existing and "explorer_summaries" in existing:
+        return
+    from publicpapers.models import Base
+
+    Base.metadata.create_all(engine)
 
 
 def _ensure_paper_reviews(engine) -> None:

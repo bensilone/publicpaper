@@ -977,3 +977,199 @@ class ReferenceCheckCache(Base):
     text_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload: Mapped[dict] = mapped_column(JSONValue)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ExplorerWork(Base):
+    """One DOI in the findings explorer. Confirmed papers are the chart denominator.
+
+    Outcome counts are copied from confirmed items. OpenAlex, Crossref, and
+    JATS fill the bibliographic fields. Award amounts are not stored here.
+    """
+
+    __tablename__ = "explorer_works"
+    __table_args__ = (
+        Index("ix_explorer_works_confirmed_year", "confirmed", "year"),
+        Index("ix_explorer_works_enrich_pending", "enrich_pending", "confirmed"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    doi: Mapped[str] = mapped_column(String(255), unique=True)
+    paper_id: Mapped[str | None] = mapped_column(String(36), unique=True, nullable=True)
+    corpus_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    openalex_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    abstract_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    journal_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    journal_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    publisher: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    oa_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    is_oa: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    license: Mapped[str | None] = mapped_column(Text, nullable=True)
+    license_code: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    cited_by_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retracted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    item_count: Mapped[int] = mapped_column(Integer, default=0)
+    substantive_count: Mapped[int] = mapped_column(Integer, default=0)
+    citation_note_count: Mapped[int] = mapped_column(Integer, default=0)
+    consistent_count: Mapped[int] = mapped_column(Integer, default=0)
+    has_substantive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    has_citation_note: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    full_text_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    search_text: Mapped[str] = mapped_column(Text, default="")
+    enrich_version: Mapped[int] = mapped_column(Integer, default=0)
+    enrich_pending: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    enriched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sources: Mapped[dict | None] = mapped_column(JSONValue, nullable=True)
+
+
+class ExplorerTopic(Base):
+    __tablename__ = "explorer_topics"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(200), default="")
+    field_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    field_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    subfield_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    subfield_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    domain_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    domain_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
+class ExplorerInstitution(Base):
+    __tablename__ = "explorer_institutions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    ror: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    display_name: Mapped[str] = mapped_column(String(300), default="")
+    country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+
+
+class ExplorerFunder(Base):
+    __tablename__ = "explorer_funders"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    openalex_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ror: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    crossref_doi: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    display_name: Mapped[str] = mapped_column(String(300), default="")
+    name_key: Mapped[str] = mapped_column(String(300), default="", index=True)
+
+
+class ExplorerJournal(Base):
+    __tablename__ = "explorer_journals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    openalex_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    issn: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    display_name: Mapped[str] = mapped_column(String(300), default="")
+    publisher: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class ExplorerGrant(Base):
+    """A grant or award id, normalized per funder. Amounts are a later phase."""
+
+    __tablename__ = "explorer_grants"
+    __table_args__ = (UniqueConstraint("funder_id", "grant_key", name="uq_explorer_grant_funder_key"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    funder_id: Mapped[str] = mapped_column(ForeignKey("explorer_funders.id"), index=True)
+    grant_key: Mapped[str] = mapped_column(String(80))
+    grant_raw: Mapped[str] = mapped_column(String(160), default="")
+
+
+class ExplorerAuthor(Base):
+    """Author identity for later paper lists. This table is not a ranking."""
+
+    __tablename__ = "explorer_authors"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    orcid: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    display_name: Mapped[str] = mapped_column(String(300), default="")
+
+
+class ExplorerWorkTopic(Base):
+    __tablename__ = "explorer_work_topics"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    topic_id: Mapped[str] = mapped_column(ForeignKey("explorer_topics.id"), primary_key=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
+
+class ExplorerWorkInstitution(Base):
+    __tablename__ = "explorer_work_institutions"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(ForeignKey("explorer_institutions.id"), primary_key=True)
+
+
+class ExplorerWorkCountry(Base):
+    __tablename__ = "explorer_work_countries"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    country_code: Mapped[str] = mapped_column(String(2), primary_key=True)
+
+
+class ExplorerWorkFunder(Base):
+    __tablename__ = "explorer_work_funders"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    funder_id: Mapped[str] = mapped_column(ForeignKey("explorer_funders.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+
+
+class ExplorerWorkGrant(Base):
+    __tablename__ = "explorer_work_grants"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    grant_id: Mapped[str] = mapped_column(ForeignKey("explorer_grants.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+
+
+class ExplorerWorkAuthor(Base):
+    __tablename__ = "explorer_work_authors"
+
+    work_id: Mapped[str] = mapped_column(ForeignKey("explorer_works.id"), primary_key=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("explorer_authors.id"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ExplorerSummary(Base):
+    """Unfiltered grouping of confirmed papers. Charts read this table first."""
+
+    __tablename__ = "explorer_summaries"
+
+    dimension: Mapped[str] = mapped_column(String(32), primary_key=True)
+    dim_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    dim_label: Mapped[str] = mapped_column(String(300), default="")
+    papers: Mapped[int] = mapped_column(Integer, default=0)
+    substantive_papers: Mapped[int] = mapped_column(Integer, default=0)
+    citation_note_papers: Mapped[int] = mapped_column(Integer, default=0)
+    items: Mapped[int] = mapped_column(Integer, default=0)
+    substantive_items: Mapped[int] = mapped_column(Integer, default=0)
+    citation_note_items: Mapped[int] = mapped_column(Integer, default=0)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ExplorerQueryCache(Base):
+    """Cached explorer payload for a filtered combination. Rows expire."""
+
+    __tablename__ = "explorer_query_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONValue)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ExplorerEnrichCursor(Base):
+    """Resume point for explorer enrichment. Confirmed papers run first."""
+
+    __tablename__ = "explorer_enrich_cursors"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cursor_id: Mapped[str] = mapped_column(String(36), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

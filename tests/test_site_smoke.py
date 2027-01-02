@@ -144,8 +144,12 @@ def test_public_pages_render_without_banned_words(client):
 
     listed = client.get("/findings")
     assert listed.status_code == 200
-    assert "Inconsistent" in listed.text
+    assert "Share of confirmed papers with a substantive flag" in listed.text
     _assert_clean(listed.text, "/findings confirmed")
+    items = client.get("/findings/items")
+    assert items.status_code == 200
+    assert "Inconsistent" in items.text
+    _assert_clean(items.text, "/findings/items confirmed")
     recent = client.get("/api/findings/recent")
     assert recent.status_code == 200
     _assert_clean(recent.text, "/api/findings/recent")

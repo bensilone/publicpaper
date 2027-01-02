@@ -44,6 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     enrich = sub.add_parser("enrich")
     enrich.add_argument("--budget", type=int, default=40, help="OpenAlex and Crossref requests this run")
     enrich.add_argument("--rate", type=float, default=1.0, help="Requests per second for OpenAlex and Crossref")
+    explorer = sub.add_parser(
+        "enrich-explorer",
+        help="Fill explorer topics, institutions, countries, funders, and grant ids. Confirmed papers first.",
+    )
+    explorer.add_argument("--budget", type=int, default=40, help="OpenAlex and Crossref requests this run")
+    explorer.add_argument("--rate", type=float, default=1.0, help="Requests per second for OpenAlex and Crossref")
     citations = sub.add_parser(
         "backfill-citations",
         help="Fill missing cited_by_count values in small batches. Not a web request.",
@@ -72,6 +78,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.rate <= 0:
             parser.error("--rate must be positive")
         return _enrich(args.budget, args.rate)
+    if args.cmd == "enrich-explorer":
+        if args.budget < 1:
+            parser.error("--budget must be at least 1")
+        if args.rate <= 0:
+            parser.error("--rate must be positive")
+        return _enrich_explorer(args.budget, args.rate)
     if args.cmd == "backfill-citations":
         if args.limit < 1:
             parser.error("--limit must be at least 1")
@@ -174,6 +186,32 @@ def _enrich(budget: int, rate: float) -> int:
     try:
         with factory() as session:
             enrich_pending(session, http, budget=budget, contact=settings.contact_email)
+    finally:
+        http.close()
+    return 0
+
+
+def _enrich_explorer(budget: int, rate: float) -> int:
+    from publicpapers.explorer.enrich import enrich_explorer
+    from publicpapers.storage import build_storage
+
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    factory = make_session_factory(engine)
+    http = PoliteClient(settings.contact_email)
+    http.set_rate("api.openalex.org", rate)
+    http.set_rate("api.crossref.org", rate)
+    storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
+    try:
+        with factory() as session:
+            enrich_explorer(
+                session,
+                http,
+                budget=budget,
+                contact=settings.contact_email,
+                storage=storage,
+            )
     finally:
         http.close()
     return 0

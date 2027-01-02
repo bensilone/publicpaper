@@ -188,10 +188,15 @@ def repair_incomplete(*, apply: bool, batch_size: int = 50, limit: int | None = 
         f"repair-incomplete {mode} scanned={result.scanned} incomplete={result.incomplete} "
         f"rebuilt={result.rebuilt} retired={result.retired} "
         f"skipped_submitted={result.skipped_submitted} "
+        f"skipped_unmatched={result.skipped_unmatched} "
         f"leases_released={result.leases_released} "
         f"papers_recomputed={result.papers_recomputed} reasons={reasons}",
         flush=True,
     )
+    for preview in result.rebuilds:
+        print(f"repair-incomplete rebuild item={preview.item_id} kind={preview.kind}", flush=True)
+        print(f"  old: {preview.old_text}", flush=True)
+        print(f"  new: {preview.new_text}", flush=True)
     return 0
 
 

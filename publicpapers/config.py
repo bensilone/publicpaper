@@ -102,6 +102,14 @@ class Settings(BaseSettings):
     # winning extraction. Unspecified models do not count.
     # PUBLICPAPERS_MIN_MODEL_FAMILIES overrides this.
     min_model_families: int = 2
+    # A private Discovery lead becomes public after this many distinct
+    # accounts reproduce it, spanning this many model families.
+    # Unspecified models do not count as a family. Failure retirement and
+    # an open challenge still block publishing.
+    # PUBLICPAPERS_DISCOVERY_REPRODUCE_TO_PUBLISH and
+    # PUBLICPAPERS_DISCOVERY_MIN_MODEL_FAMILIES override these.
+    discovery_reproduce_to_publish: int = 4
+    discovery_min_model_families: int = 2
     lease_minutes: int = 30
     max_leases_per_item: int = 3
     # Concurrent open leases one GitHub account may hold. Each lease is a

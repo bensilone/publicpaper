@@ -322,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "amend":
             try:
                 row = resolve_by_prefix(session, Submission, args.submission_id, "submission")
-                amend_submission_label(session, storage, row, args.label, source="admin")
+                amend_submission_label(session, storage, row, args.label, source="admin", settings=settings)
             except ApiError as exc:
                 print(exc.message, flush=True)
                 return 1

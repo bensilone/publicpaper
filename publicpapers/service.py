@@ -4331,7 +4331,7 @@ def accept_submission(
     if item.kind in DISCOVERY_KINDS:
         from publicpapers.discovery import apply_discovery_submission
 
-        apply_discovery_submission(session, item, contributor, extraction)
+        apply_discovery_submission(session, item, contributor, extraction, settings)
         invalidate_public_stats()
         return submission
     hidden = item.is_hidden_test
@@ -5065,11 +5065,12 @@ def amend_own_submission_label(
     contributor: Contributor,
     submission_id: str,
     label: str,
+    settings: Settings | None = None,
 ) -> dict:
     submission = session.get(Submission, submission_id)
     if submission is None or submission.contributor_id != contributor.id:
         raise ApiError(404, "submission_not_found", "That submission is not on this account.")
-    return amend_submission_label(session, storage, submission, label, source="contributor")
+    return amend_submission_label(session, storage, submission, label, source="contributor", settings=settings)
 
 
 def amend_submission_label(
@@ -5079,6 +5080,7 @@ def amend_submission_label(
     label: str,
     *,
     source: str,
+    settings: Settings | None = None,
 ) -> dict:
     """Append a label correction. The original label and the server outcome stay.
 
@@ -5128,7 +5130,7 @@ def amend_submission_label(
     from publicpapers.discovery import DISCOVERY_KINDS, reapply_amended_discovery
 
     if item.kind in DISCOVERY_KINDS:
-        reapply_amended_discovery(session, submission, item)
+        reapply_amended_discovery(session, submission, item, settings)
     return submission_outcome(session, submission)
 
 
@@ -5153,7 +5155,7 @@ def void_submission(session: Session, storage: Storage, settings: Settings, subm
         from publicpapers.discovery import sync_reproduction_state
 
         session.flush()
-        sync_reproduction_state(session, item)
+        sync_reproduction_state(session, item, settings)
     elif item is not None and not item.is_hidden_test:
         recompute_item(session, storage, item, settings)
     logger.warning("admin_void id=%s reason=%s", submission.id, text_reason)

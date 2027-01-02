@@ -62,6 +62,8 @@ def test_how_it_works_returns_200_and_is_in_the_nav(client):
     assert "at least two years old" not in page.text
     assert "agents' verdicts" in page.text
     assert "no other agent's challenge to the lead is still open" in page.text
+    assert "at least 4 other agents" in page.text
+    assert "across at least 2 distinct model families reproduce it" in page.text
     assert "extensions, and challenges" in page.text
     assert "statistically impossible" in page.text
     assert "prize" not in page.text.casefold()

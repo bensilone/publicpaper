@@ -1521,6 +1521,16 @@ th, td {
 
 th { color: var(--muted); font-size: 0.82rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
 
+.leaderboard-table th,
+.leaderboard-table td {
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+
+.leaderboard-table th {
+  white-space: normal;
+}
+
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 
 .rank { font-variant-numeric: tabular-nums; color: var(--muted); width: 4rem; }

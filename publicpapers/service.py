@@ -1179,13 +1179,20 @@ def _unhanded_reopen_lease(session: Session, contributor: Contributor, now: date
     return None
 
 
-def _held_item_ids(contributor: Contributor, now: datetime):
-    """Items this account currently holds on an open lease."""
-    return select(Lease.item_id).where(
-        Lease.contributor_id == contributor.id,
-        Lease.submitted_at.is_(None),
-        Lease.released_at.is_(None),
-        Lease.expires_at > now,
+def held_open_lease_exists(contributor_id: str, item_id_column, now: datetime):
+    """Correlated probe: this account still holds an open lease on the outer item.
+
+    The lookup is contributor_id plus item_id, so Postgres can use
+    ix_leases_contributor_item instead of reading every lease for the account.
+    """
+    return exists(
+        select(Lease.id).where(
+            Lease.contributor_id == contributor_id,
+            Lease.item_id == item_id_column,
+            Lease.submitted_at.is_(None),
+            Lease.released_at.is_(None),
+            Lease.expires_at > now,
+        )
     )
 
 
@@ -1237,13 +1244,26 @@ def _lock_contributor(session: Session, contributor: Contributor) -> None:
     session.scalar(select(Contributor.id).where(Contributor.id == contributor.id).with_for_update())
 
 
-def _recently_released_item_ids(contributor: Contributor, settings: Settings, now: datetime):
-    """Items this account just released. They are not offered again until the window passes."""
-    return select(Lease.item_id).where(
-        Lease.contributor_id == contributor.id,
-        Lease.released_at.is_not(None),
-        Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
-        or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
+def recently_released_lease_exists(
+    contributor_id: str,
+    item_id_column,
+    settings: Settings,
+    now: datetime,
+):
+    """Correlated probe: this account released the outer item inside the cooldown.
+
+    Expired rows stay eligible. The lookup is contributor_id plus item_id, so
+    Postgres can use ix_leases_contributor_item instead of reading every lease
+    for the account.
+    """
+    return exists(
+        select(Lease.id).where(
+            Lease.contributor_id == contributor_id,
+            Lease.item_id == item_id_column,
+            Lease.released_at.is_not(None),
+            Lease.released_at > now - timedelta(minutes=settings.lease_minutes),
+            or_(Lease.release_reason.is_(None), Lease.release_reason != "expired"),
+        )
     )
 
 
@@ -1443,8 +1463,8 @@ def _eligible_filters(
         Item.is_hidden_test.is_(False),
         Item.confirmed_at.is_(None),
         Item.retired_at.is_(None),
-        Item.id.not_in(_recently_released_item_ids(contributor, settings, now)),
-        Item.id.not_in(_held_item_ids(contributor, now)),
+        ~recently_released_lease_exists(contributor.id, Item.id, settings, now),
+        ~held_open_lease_exists(contributor.id, Item.id, now),
         Item.id.not_in(busy),
         ~blocking_submission_exists(contributor.id, Item.id),
     ]

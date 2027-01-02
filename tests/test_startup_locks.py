@@ -256,3 +256,165 @@ def test_corpus_era_index_build_uses_concurrently(client):
             )
         ).scalar()
     assert valid is True
+
+
+def _index_valid(conn, name: str):
+    return conn.execute(
+        text(
+            """
+            SELECT idx.indisvalid
+            FROM pg_class AS rel
+            JOIN pg_index AS idx ON idx.indexrelid = rel.oid
+            WHERE rel.relname = :name
+            """
+        ),
+        {"name": name},
+    ).scalar()
+
+
+def test_concurrent_index_build_waits_without_a_five_second_lock_timeout(client):
+    """Concurrent boot indexes wait for locks and restore the pooled timeouts.
+
+    A 5s lock_timeout cancelled CREATE INDEX CONCURRENTLY under load and left
+    the indexes INVALID. Ordinary DDL still gives up after 5s.
+    """
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("concurrent index timeouts are a postgres check")
+    from publicpapers.db import (
+        _CONCURRENT_INDEX_STATEMENT_TIMEOUT,
+        _apply_concurrent_index_timeouts,
+        _current_statement_timeout,
+        _drop_invalid_index,
+        _restore_concurrent_index_timeouts,
+        _run_ddl,
+        init_db,
+    )
+
+    init_db(engine, corpus_indexes=False)
+    helper = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        helper.execute(text("SET statement_timeout = '12s'"))
+        previous = _current_statement_timeout(helper)
+        _apply_concurrent_index_timeouts(helper)
+        lock_timeout = helper.execute(text("SHOW lock_timeout")).scalar()
+        statement_timeout = helper.execute(text("SHOW statement_timeout")).scalar()
+        assert lock_timeout in {"0", "0ms"}
+        assert statement_timeout in {_CONCURRENT_INDEX_STATEMENT_TIMEOUT, "8min", "480s", "480000ms"}
+        _restore_concurrent_index_timeouts(helper, previous)
+        assert helper.execute(text("SHOW statement_timeout")).scalar() in {"12s", "12000ms"}
+        assert helper.execute(text("SHOW lock_timeout")).scalar() in {"0", "0ms"}
+    finally:
+        helper.execute(text("RESET statement_timeout"))
+        helper.execute(text("RESET lock_timeout"))
+        helper.close()
+
+    with engine.begin() as conn:
+        conn.execute(text('DROP INDEX IF EXISTS "ix_leases_contributor_item"'))
+    seen: list[str] = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        init_db(engine, corpus_indexes=False)
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    concurrent = [statement for statement in seen if "CREATE INDEX CONCURRENTLY" in statement.upper()]
+    assert concurrent
+    timeout_sql = " ".join(seen).lower()
+    assert "set lock_timeout = 0" in timeout_sql
+    assert "set statement_timeout = '8min'" in timeout_sql
+    with engine.connect() as conn:
+        assert _index_valid(conn, "ix_leases_contributor_item") is True
+        assert conn.execute(text("SHOW lock_timeout")).scalar() in {"0", "0ms"}
+
+    seen.clear()
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        _run_ddl(engine, "CREATE TABLE IF NOT EXISTS boot_ddl_timeout_probe (id INTEGER)")
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    ordinary = " ".join(seen).lower()
+    assert "set local lock_timeout = '5s'" in ordinary
+    assert "set statement_timeout = '8min'" not in ordinary
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS boot_ddl_timeout_probe"))
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_boot_invalid_drop_probe ON leases (release_reason)"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE pg_index
+                SET indisvalid = false
+                WHERE indexrelid = 'ix_boot_invalid_drop_probe'::regclass
+                """
+            )
+        )
+    seen.clear()
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        _drop_invalid_index(engine, "ix_boot_invalid_drop_probe")
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    drop_sql = " ".join(seen).lower()
+    assert "drop index concurrently" in drop_sql
+    assert "set lock_timeout = 0" in drop_sql
+    assert "set statement_timeout = '8min'" in drop_sql
+    with engine.connect() as conn:
+        present = conn.execute(
+            text("SELECT 1 FROM pg_class WHERE relname = 'ix_boot_invalid_drop_probe'")
+        ).first()
+        assert present is None
+        assert conn.execute(text("SHOW lock_timeout")).scalar() in {"0", "0ms"}
+
+
+def test_concurrent_index_build_survives_a_lock_held_past_five_seconds(client):
+    """A ShareLock held longer than 5s must not cancel the concurrent build."""
+    engine = client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("concurrent index lock waits are a postgres check")
+    from publicpapers.db import _run_concurrent_index, init_db
+
+    init_db(engine, corpus_indexes=False)
+    with engine.begin() as conn:
+        conn.execute(text('DROP INDEX IF EXISTS "ix_leases_contributor_item"'))
+    holder = engine.connect()
+    worker_error: list[BaseException] = []
+    worker = None
+
+    def build():
+        try:
+            _run_concurrent_index(
+                engine,
+                "CREATE INDEX IF NOT EXISTS ix_leases_contributor_item "
+                "ON leases (contributor_id, item_id)",
+            )
+        except BaseException as exc:
+            worker_error.append(exc)
+
+    try:
+        holder.execute(text("BEGIN"))
+        holder.execute(text("LOCK TABLE leases IN SHARE MODE"))
+        worker = threading.Thread(target=build)
+        worker.start()
+        time.sleep(6.2)
+        holder.execute(text("ROLLBACK"))
+        worker.join(timeout=30)
+    finally:
+        try:
+            holder.execute(text("ROLLBACK"))
+        except Exception:
+            pass
+        holder.close()
+    assert worker_error == []
+    assert worker is not None and not worker.is_alive()
+    with engine.connect() as conn:
+        assert _index_valid(conn, "ix_leases_contributor_item") is True
+        assert conn.execute(text("SHOW lock_timeout")).scalar() in {"0", "0ms"}

@@ -990,11 +990,41 @@ def _concurrent_index_sql(statement: str) -> str:
     return _CREATE_INDEX.sub(lambda match: match.group(0) + "CONCURRENTLY ", stripped, count=1)
 
 
+# Concurrent builds wait for older snapshots. A 5s lock wait cancelled those
+# builds under load and left INVALID indexes. Cloud Run's startup probe allows
+# about 10 minutes, so the statement itself is bounded at 8 minutes.
+_CONCURRENT_INDEX_LOCK_TIMEOUT = "0"
+_CONCURRENT_INDEX_STATEMENT_TIMEOUT = "8min"
+
+
+def _current_statement_timeout(conn) -> str:
+    return str(conn.execute(text("SHOW statement_timeout")).scalar() or "0")
+
+
+def _apply_concurrent_index_timeouts(conn) -> None:
+    """Wait for locks and bound the concurrent index statement."""
+    conn.execute(text(f"SET lock_timeout = {_CONCURRENT_INDEX_LOCK_TIMEOUT}"))
+    conn.execute(text(f"SET statement_timeout = '{_CONCURRENT_INDEX_STATEMENT_TIMEOUT}'"))
+
+
+def _restore_concurrent_index_timeouts(conn, previous_statement_timeout: str) -> None:
+    """Put the pooled connection back to its earlier statement timeout."""
+    try:
+        conn.execute(
+            text("SELECT set_config('statement_timeout', :value, false)"),
+            {"value": previous_statement_timeout},
+        )
+    finally:
+        conn.execute(text("RESET lock_timeout"))
+
+
 def _drop_invalid_index(engine, name: str) -> None:
     """Remove a failed concurrent build so the name can be created again.
 
     Only the boot that holds the index lock calls this, so an INVALID row
     is a leftover rather than another instance's in-progress build.
+    DROP INDEX CONCURRENTLY waits for older snapshots the same way the
+    build does, so it uses the same lock and statement bounds.
     """
     if engine.dialect.name != "postgresql":
         return
@@ -1016,11 +1046,12 @@ def _drop_invalid_index(engine, name: str) -> None:
     if not invalid:
         return
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        previous = _current_statement_timeout(conn)
         try:
-            conn.execute(text("SET lock_timeout = '5s'"))
+            _apply_concurrent_index_timeouts(conn)
             conn.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
         finally:
-            conn.execute(text("RESET lock_timeout"))
+            _restore_concurrent_index_timeouts(conn, previous)
 
 
 def _run_concurrent_index(engine, statement: str) -> None:
@@ -1028,7 +1059,8 @@ def _run_concurrent_index(engine, statement: str) -> None:
 
     CREATE INDEX CONCURRENTLY cannot run inside a transaction. Writers keep
     going, including POST /api/assignments and the corpus backfill. A second
-    boot that does not hold the index lock never reaches this path.
+    boot that does not hold the index lock never reaches this path. The
+    build waits for older snapshots instead of giving up after 5 seconds.
     """
     match = _INDEX_NAME.search(statement)
     name = match.group(1) if match else None
@@ -1040,11 +1072,12 @@ def _run_concurrent_index(engine, statement: str) -> None:
     concurrent = _concurrent_index_sql(statement)
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            previous = _current_statement_timeout(conn)
             try:
-                conn.execute(text("SET lock_timeout = '5s'"))
+                _apply_concurrent_index_timeouts(conn)
                 conn.execute(text(concurrent))
             finally:
-                conn.execute(text("RESET lock_timeout"))
+                _restore_concurrent_index_timeouts(conn, previous)
     except Exception as exc:
         logger.warning("startup ddl deferred: %s", type(exc).__name__)
 

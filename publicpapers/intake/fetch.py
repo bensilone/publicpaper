@@ -19,6 +19,9 @@ _ALLOWED_HOSTS = {
     "api.openalex.org",
 }
 _MAX_BYTES = 20_000_000
+# Per-request cap for Europe PMC and OpenAlex. The web idle-in-transaction
+# limit is 60s, so each call stays well under that even if two run in series.
+INTAKE_HTTP_TIMEOUT = 20.0
 
 
 class NotOpenAccess(Exception):
@@ -56,7 +59,7 @@ def _get(client: httpx.Client, url: str, *, contact: str, params: dict | None = 
             params=params,
             headers={"User-Agent": user_agent(contact), "Accept": "application/xml, application/json"},
             follow_redirects=True,
-            timeout=45.0,
+            timeout=INTAKE_HTTP_TIMEOUT,
         )
     except httpx.HTTPError as exc:
         from publicpapers.corpus.metadata import openalex_request_hides_key

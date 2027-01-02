@@ -19,6 +19,10 @@ REFERENCE_NOT_FOUND_NOTE = "reference_not_found_note"
 # rounding of the recomputed value within PUBLICPAPERS_TRUNCATION_TOLERANCE.
 # The confirmed result stays consistent. This name is not a flag.
 CONSISTENT_TRUNCATION = "consistent_truncation"
+# Presentation sub-label when GRIMMER stops at its node or candidate cap.
+# The stored result stays not_applicable. This name is not a flag, and it
+# does not confirm consistency or inconsistency.
+GRIMMER_INCONCLUSIVE = "grimmer_inconclusive"
 RNG_MATCH_DISCLOSED = "rng_match_disclosed"
 RNG_MATCH_UNDISCLOSED = "rng_match_undisclosed"
 NO_MATCH = "no_match"
@@ -63,6 +67,7 @@ LABEL_TEXT = {
     NOT_APPLICABLE: "No applicable check",
     REFERENCE_NOT_FOUND_NOTE: "No record found in the databases searched",
     CONSISTENT_TRUNCATION: "Printed value matches truncation of the recomputed value",
+    GRIMMER_INCONCLUSIVE: "GRIMMER did not finish",
     RNG_MATCH_DISCLOSED: "Consistent",
     RNG_MATCH_UNDISCLOSED: "Seeded generator match",
     NO_MATCH: "No seeded generator match",
@@ -126,6 +131,10 @@ LABEL_DETAIL = {
         "The printed value matches the recomputed value after truncation "
         "or double rounding, and the relative gap is within the tolerance."
     ),
+    GRIMMER_INCONCLUSIVE: (
+        "The integer search stopped before it could decide. "
+        "The item is recorded as not applicable. This is not an inconsistency."
+    ),
     RNG_MATCH_DISCLOSED: (
         "Values match a seeded generator within printed precision. "
         "The paper states that these values were simulated, randomly generated, or jittered."
@@ -177,13 +186,14 @@ LABEL_DETAIL = {
 }
 
 # Labels a bot is allowed to send. The server's label, not this one, is confirmed.
-# reference_not_found_note and consistent_truncation are presentation
-# sub-labels, not bot results. The confirmed result stays not_applicable
-# or consistent.
+# reference_not_found_note, consistent_truncation, and grimmer_inconclusive
+# are presentation sub-labels, not bot results. The confirmed result stays
+# not_applicable or consistent.
 BOT_LABELS = frozenset(
     name
     for name in LABEL_TEXT
-    if name not in {REFERENCE_NOT_FOUND_NOTE, CONSISTENT_TRUNCATION}
+    if name
+    not in {REFERENCE_NOT_FOUND_NOTE, CONSISTENT_TRUNCATION, GRIMMER_INCONCLUSIVE}
 )
 
 # A statistic or a table is a GRIM, GRIMMER, or p-value check.
@@ -330,6 +340,20 @@ def consistent_truncation_note(evidence: dict | None) -> bool:
     if not isinstance(evidence, dict):
         return False
     return evidence.get("note") == CONSISTENT_TRUNCATION
+
+
+def grimmer_inconclusive_note(evidence: dict | None) -> bool:
+    """True when GRIMMER stopped before it could decide."""
+    if not isinstance(evidence, dict):
+        return False
+    if evidence.get("note") == GRIMMER_INCONCLUSIVE:
+        return True
+    if evidence.get("reason") == GRIMMER_INCONCLUSIVE:
+        return True
+    rows = evidence.get("rows")
+    if isinstance(rows, list):
+        return any(grimmer_inconclusive_note(row) for row in rows if isinstance(row, dict))
+    return False
 
 
 def is_flag(label: str) -> bool:

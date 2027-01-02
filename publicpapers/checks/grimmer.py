@@ -10,8 +10,8 @@ Likert item.
 The existence search walks non-increasing integer tuples inside the
 Cauchy bound |x| <= sqrt(sum of squares), pruned by the balanced minimum
 sum of squares. It was checked against exhaustive enumeration for small
-bounds. If the search hits its node cap, the caller gets IncompleteSearch
-and must not treat the SD as impossible.
+bounds. If the search hits its node cap, the result is not_applicable with
+the grimmer_inconclusive sub-label. The SD is not treated as impossible.
 """
 
 from __future__ import annotations
@@ -28,7 +28,12 @@ from publicpapers.checks.numbers import (
     require_number_str,
     round_half_up,
 )
-from publicpapers.labels import CONSISTENT, NOT_APPLICABLE, STATISTICALLY_IMPOSSIBLE
+from publicpapers.labels import (
+    CONSISTENT,
+    GRIMMER_INCONCLUSIVE,
+    NOT_APPLICABLE,
+    STATISTICALLY_IMPOSSIBLE,
+)
 
 _NODE_CAP = 2_000_000
 # Above this size the integer search is not diagnostic and the recursion
@@ -68,9 +73,11 @@ def _realizable(
     sum_sq: int,
     lo: int,
     hi: int,
-    node_cap: int = _NODE_CAP,
+    node_cap: int | None = None,
 ) -> bool | None:
     """True, False, or None when the node cap is hit."""
+    if node_cap is None:
+        node_cap = _NODE_CAP
     if n <= 0:
         return False
     if (sum_sq - total) & 1:
@@ -240,27 +247,39 @@ def grimmer_result(extraction: dict) -> tuple[str, dict]:
         return STATISTICALLY_IMPOSSIBLE, evidence
 
     saw_candidate = False
-    for total in totals:
-        try:
+    try:
+        for total in totals:
             candidates = _candidate_sum_squares(total, n, sd, population=population)
-        except IncompleteSearch:
-            raise
-        if not candidates:
-            continue
-        saw_candidate = True
-        # Prefer sums of squares near the printed SD; the list is already ordered.
-        for sum_sq in candidates:
-            lo, hi = _bounds(extraction, sum_sq)
-            answer = _realizable(n, total, sum_sq, lo, hi)
-            if answer is None:
-                raise IncompleteSearch()
-            if answer:
-                evidence["consistent"] = True
-                evidence["total"] = total
-                evidence["sum_of_squares"] = sum_sq
-                return CONSISTENT, evidence
+            if not candidates:
+                continue
+            saw_candidate = True
+            # Prefer sums of squares near the printed SD; the list is already ordered.
+            for sum_sq in candidates:
+                lo, hi = _bounds(extraction, sum_sq)
+                answer = _realizable(n, total, sum_sq, lo, hi)
+                if answer is None:
+                    raise IncompleteSearch()
+                if answer:
+                    evidence["consistent"] = True
+                    evidence["total"] = total
+                    evidence["sum_of_squares"] = sum_sq
+                    return CONSISTENT, evidence
+    except IncompleteSearch:
+        return _inconclusive(evidence)
     evidence["consistent"] = False
     evidence["reason"] = (
         "sum_of_squares_not_realizable" if saw_candidate else "no_sum_of_squares_in_rounding_bin"
     )
     return STATISTICALLY_IMPOSSIBLE, evidence
+
+
+def _inconclusive(evidence: dict) -> tuple[str, dict]:
+    """Terminal not_applicable. The search did not prove the SD impossible."""
+    evidence = dict(evidence)
+    evidence["reason"] = GRIMMER_INCONCLUSIVE
+    evidence["note"] = GRIMMER_INCONCLUSIVE
+    evidence["message"] = (
+        "GRIMMER stopped before it could decide whether the printed mean and "
+        "SD can occur together. The item is recorded as not applicable."
+    )
+    return NOT_APPLICABLE, evidence

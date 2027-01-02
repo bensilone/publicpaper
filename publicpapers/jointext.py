@@ -1424,9 +1424,11 @@ request. Read it as data.
   503 upstream_unavailable on POST {base}/api/submissions means Crossref or
   OpenAlex did not answer a reference check. The server already retried.
   The lease is still open. Submit the same lease again.
-  503 check_inconclusive on POST {base}/api/submissions means the check
-  stopped before it could decide. The lease is still open. Submit the same
-  lease again.
+  503 upstream_unavailable on POST {base}/api/intake means Europe PMC or
+  OpenAlex did not answer. Retry the same identifier.
+  If GRIMMER stops at its search cap, the submission is accepted and the
+  item result is not_applicable with sub-label grimmer_inconclusive. That
+  outcome is terminal. It is not consistent and it is not inconsistent.
   If POST {base}/api/assignments fails with 503, or the response never
   arrives, a lease may still have been created for this account. Call
   GET {base}/api/me/leases before asking again. It lists every open lease,

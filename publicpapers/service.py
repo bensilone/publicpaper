@@ -32,7 +32,7 @@ from publicpapers.calibration import (
     load_bank_file,
 )
 from publicpapers.checks.coerce import normalize_extraction
-from publicpapers.checks.errors import ExtractionError, IncompleteSearch
+from publicpapers.checks.errors import ExtractionError
 from publicpapers.checks.runner import infer_check, run_check
 from publicpapers.assignment_filters import AssignmentFilter, paper_filter_clauses, row_matches_filter
 from publicpapers.config import Settings
@@ -57,8 +57,10 @@ from publicpapers.labels import (
     FLAG_LABELS,
     INCONSISTENT,
     NOT_APPLICABLE,
+    GRIMMER_INCONCLUSIVE,
     LABEL_DETAIL,
     finding_tier,
+    grimmer_inconclusive_note,
     is_flag,
     label_list_for_kind,
     label_text,
@@ -191,6 +193,8 @@ _PUBLIC_EVIDENCE = {
     "low",
     "high",
     "reason",
+    "note",
+    "message",
     "test",
     "statistic",
     "df",
@@ -3682,6 +3686,8 @@ def _decision_for_submissions(
         contributor = contributors.get(submission.contributor_id)
         if contributor is None:
             continue
+        if submission_skips_consensus(submission):
+            continue
         weight = touch_weight(
             github_created_at=account_created_at(contributor),
             now=now,
@@ -3993,16 +3999,21 @@ def rescore_hidden_tests(session: Session, *, dry_run: bool = False, now: dateti
                 .order_by(Submission.created_at, Submission.id)
             )
         )
+        scored_pairs = [
+            (submission, item)
+            for submission, item in pairs
+            if not submission_skips_consensus(submission)
+        ]
         before_correct = int(contributor.test_correct or 0)
         before_total = int(contributor.test_total or 0)
-        if not pairs and before_correct == 0 and before_total == 0:
+        if not scored_pairs and before_correct == 0 and before_total == 0:
             continue
         correct = 0
-        for submission, item in pairs:
+        for submission, item in scored_pairs:
             extraction = submission.extraction if isinstance(submission.extraction, dict) else {}
             if hidden_extraction_matches(item, extraction):
                 correct += 1
-        total = len(pairs)
+        total = len(scored_pairs)
         changed = (before_correct, before_total) != (correct, total)
         queued = 0
         if changed and not dry_run:
@@ -4040,6 +4051,14 @@ def _bundle_label(labels: list[str]) -> str:
     return labels[0]
 
 
+def submission_skips_consensus(submission: Submission) -> bool:
+    """True when a stored result must not vote consistent, inconsistent, or not_applicable."""
+    if submission.server_label != NOT_APPLICABLE:
+        return False
+    evidence = submission.server_evidence if isinstance(submission.server_evidence, dict) else None
+    return grimmer_inconclusive_note(evidence)
+
+
 def _pack_rows(evaluated: list[dict]) -> tuple[str, dict, str, dict]:
     """Return label, evidence, fingerprint, and the extraction to store."""
     if len(evaluated) == 1:
@@ -4054,6 +4073,14 @@ def _pack_rows(evaluated: list[dict]) -> tuple[str, dict, str, dict]:
         ],
         "summary": "Recomputed each row in the submission.",
     }
+    # A GRIMMER row that did not finish cannot confirm consistency. A flag
+    # on another row still stands.
+    if any(grimmer_inconclusive_note(row.get("evidence")) for row in evaluated):
+        if label not in FLAG_LABELS:
+            label = NOT_APPLICABLE
+        evidence["note"] = GRIMMER_INCONCLUSIVE
+        if label == NOT_APPLICABLE:
+            evidence["reason"] = GRIMMER_INCONCLUSIVE
     digest = hashlib.sha256(
         json.dumps(sorted(row["fingerprint"] for row in evaluated), separators=(",", ":")).encode()
     ).hexdigest()
@@ -4281,8 +4308,6 @@ def accept_submission(
             "must be integers or digit strings. doi, when sent, must be a string. "
             "A reference may omit doi and is then matched on title, authors, and year.",
         ) from exc
-    except IncompleteSearch as exc:
-        raise ApiError(503, "check_inconclusive", "The check did not finish. Submit the lease again.") from exc
     except UpstreamError as exc:
         raise ApiError(
             503,
@@ -4356,19 +4381,30 @@ def accept_submission(
         return submission
     hidden = item.is_hidden_test
     if hidden:
-        matched = _score_hidden(contributor, item, extraction)
-        contributor.test_total = int(contributor.test_total or 0) + 1
-        if matched:
-            contributor.test_correct = int(contributor.test_correct or 0) + 1
-        session.flush()
-        private_log(
-            session,
-            storage,
-            kind="test_score",
-            item_id=item.id,
-            contributor_id=contributor.id,
-            payload={"matched": matched, "test_total": contributor.test_total},
-        )
+        skip_score = label == NOT_APPLICABLE and grimmer_inconclusive_note(evidence)
+        if skip_score:
+            private_log(
+                session,
+                storage,
+                kind="test_score",
+                item_id=item.id,
+                contributor_id=contributor.id,
+                payload={"matched": None, "skipped": GRIMMER_INCONCLUSIVE, "test_total": contributor.test_total},
+            )
+        else:
+            matched = _score_hidden(contributor, item, extraction)
+            contributor.test_total = int(contributor.test_total or 0) + 1
+            if matched:
+                contributor.test_correct = int(contributor.test_correct or 0) + 1
+            session.flush()
+            private_log(
+                session,
+                storage,
+                kind="test_score",
+                item_id=item.id,
+                contributor_id=contributor.id,
+                payload={"matched": matched, "test_total": contributor.test_total},
+            )
     # Persist the submission and drop the account lock before consensus.
     # Recompute can touch many rows; it must not stall this account's next
     # assignment or submission on the contributor lock.
@@ -8465,6 +8501,62 @@ def _compute_leaderboard_rows(
     return result
 
 
+def _release_session_for_io(session: Session) -> None:
+    """Commit and release the connection so HTTP does not sit idle in a transaction."""
+    session.commit()
+    session.close()
+
+
+def _paper_for_intake(session: Session, *, pmcid: str | None, doi: str | None) -> Paper | None:
+    if pmcid:
+        found = session.scalar(select(Paper).where(Paper.pmcid == pmcid))
+        if found is not None:
+            return found
+    if doi:
+        return session.scalar(select(Paper).where(Paper.doi == doi))
+    return None
+
+
+def _openalex_from_corpus(row) -> dict | None:
+    """Rebuild a work record from corpus metadata already stored by backfill."""
+    if row is None:
+        return None
+    work: dict = {}
+    if row.openalex_id:
+        work["id"] = row.openalex_id
+    if row.cited_by_count is not None:
+        work["cited_by_count"] = int(row.cited_by_count)
+    if row.year is not None:
+        work["publication_year"] = int(row.year)
+    topics = row.topics_json if isinstance(row.topics_json, list) else None
+    if topics:
+        work["topics"] = topics
+    if row.topic_field or row.topic_subfield:
+        work["primary_topic"] = {
+            "field": {
+                "id": row.topic_field_id or "",
+                "display_name": row.topic_field or "",
+            },
+            "subfield": {
+                "id": row.topic_subfield_id or "",
+                "display_name": row.topic_subfield or "",
+            },
+        }
+    return work or None
+
+
+def _corpus_xml_bytes(settings: Settings, xml_key: str | None) -> bytes | None:
+    if not xml_key:
+        return None
+    from publicpapers.corpus.materialize import corpus_storage
+
+    try:
+        data = corpus_storage(settings).get_bytes(xml_key)
+    except Exception:
+        return None
+    return data or None
+
+
 def ingest_identifier(
     session: Session,
     storage: Storage,
@@ -8475,32 +8567,83 @@ def ingest_identifier(
     url: str | None,
     client,
 ) -> Paper:
-    """Fetch by PMCID, DOI, or an allowlisted URL. There is no file parameter."""
+    """Fetch by PMCID, DOI, or an allowlisted URL. There is no file parameter.
+
+    Identifier lookup uses a short transaction. External fetches run with the
+    session released. A second short transaction stores the paper and returns
+    the winner when another request stored the same paper first.
+    """
+    from publicpapers.checks.references import norm_doi
+    from publicpapers.corpus.store import find_existing
+    from publicpapers.db import WEB_IDLE_IN_TRANSACTION, apply_request_timeouts
     from publicpapers.intake.fetch import fetch_pmc_xml, openalex_work
+    from publicpapers.intake.jats import parse_jats
 
     try:
+        target = None
+        wanted_doi = None
         if pmcid:
             target = normalize_pmcid(pmcid)
         elif doi:
-            target = pmcid_for_doi(client, doi, contact=settings.contact_email)
+            wanted_doi = norm_doi(doi)
+            if not wanted_doi:
+                raise ValueError("bad_doi")
         elif url:
             target = pmcid_from_allowed_url(url)
         else:
             raise ApiError(422, "identifier_required", "Send pmcid, doi, or url.")
-        xml = fetch_pmc_xml(client, target, contact=settings.contact_email)
+
+        existing = _paper_for_intake(session, pmcid=target, doi=wanted_doi)
+        if existing is not None:
+            return existing
+
+        corpus = find_existing(session, doi=wanted_doi, pmcid=target, pmid=None)
+        corpus_xml_key = corpus.xml_key if corpus is not None else None
+        corpus_openalex = _openalex_from_corpus(corpus)
+        if corpus is not None:
+            if target is None and corpus.pmcid:
+                try:
+                    target = normalize_pmcid(corpus.pmcid)
+                except ValueError:
+                    target = None
+            if wanted_doi is None and corpus.doi:
+                wanted_doi = corpus.doi
+            if existing is None:
+                existing = _paper_for_intake(session, pmcid=target, doi=wanted_doi)
+                if existing is not None:
+                    return existing
+    except ApiError:
+        raise
+    except ValueError as exc:
+        code = str(exc) if str(exc) in {"bad_pmcid", "bad_doi", "url_not_allowed", "url_has_no_pmcid", "not_jats"} else "bad_identifier"
+        raise ApiError(422, code) from exc
+
+    _release_session_for_io(session)
+    corpus_xml = _corpus_xml_bytes(settings, corpus_xml_key)
+
+    try:
+        if target is None:
+            if not wanted_doi:
+                raise ApiError(422, "identifier_required", "Send pmcid, doi, or url.")
+            target = pmcid_for_doi(client, wanted_doi, contact=settings.contact_email)
+        xml = corpus_xml if corpus_xml is not None else fetch_pmc_xml(
+            client, target, contact=settings.contact_email
+        )
         parsed_doi = None
         try:
-            from publicpapers.intake.jats import parse_jats
-
             parsed_doi = parse_jats(xml).doi
         except ValueError as exc:
             raise ApiError(422, "not_open_full_text", "That document is not open full text.") from exc
-        openalex = None
-        if parsed_doi:
+        openalex = corpus_openalex
+        if openalex is None and parsed_doi:
             try:
                 openalex = openalex_work(client, parsed_doi, contact=settings.contact_email)
             except UpstreamError:
                 openalex = None
+        apply_request_timeouts(session, idle=WEB_IDLE_IN_TRANSACTION)
+        raced = _paper_for_intake(session, pmcid=target, doi=parsed_doi or wanted_doi)
+        if raced is not None:
+            return raced
         paper = ingest_xml(session, storage, pmcid=target, xml=xml, openalex=openalex)
     except ApiError:
         raise
@@ -8510,6 +8653,12 @@ def ingest_identifier(
         raise ApiError(409, "version_fixed", "This document is already stored and the bytes differ.") from exc
     except DocumentTooLarge as exc:
         raise ApiError(422, "document_too_large") from exc
+    except IntegrityError:
+        session.rollback()
+        winner = _paper_for_intake(session, pmcid=target, doi=wanted_doi)
+        if winner is not None:
+            return winner
+        raise ApiError(503, "unavailable", "The database is busy. Retry shortly.")
     except UpstreamError as exc:
         raise ApiError(503, "upstream_unavailable") from exc
     except ValueError as exc:

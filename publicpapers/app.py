@@ -43,6 +43,13 @@ from publicpapers.device_auth import poll_device_flow, start_device_flow
 from publicpapers.discovery import FAIL_TO_RETIRE, REPRODUCE_TO_PUBLISH
 from publicpapers.jointext import agent_prompt, display_number, render_join_text
 from publicpapers.labels import LABEL_DETAIL, is_citation_note, is_flag, is_substantive_flag, label_text
+from publicpapers.httplog import (
+    error_code_from_response,
+    latency_ms,
+    log_application_error,
+    mark_request_start,
+    should_log_response,
+)
 from publicpapers.logsetup import configure_logging
 from publicpapers.models import Paper
 from publicpapers.resolver import CrossrefResolver, load_retraction_dois
@@ -401,7 +408,7 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.engine = engine
         app.state.Session = make_session_factory(engine)
         app.state.storage = build_storage(settings.storage_backend, settings.storage_dir, settings.gcs_bucket)
-        app.state.http = httpx.Client(timeout=45.0)
+        app.state.http = httpx.Client(timeout=20.0)
         app.state.resolver = CrossrefResolver(
             settings.contact_email,
             load_retraction_dois(settings.retraction_watch_csv),
@@ -498,6 +505,34 @@ def create_app(settings: Settings) -> FastAPI:
         apply_security_headers(response.headers)
         return response
 
+    @app.middleware("http")
+    async def log_application_errors(request: Request, call_next):
+        mark_request_start(request)
+        try:
+            response = await call_next(request)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+                raise
+            log_application_error(
+                request,
+                status=500,
+                code=getattr(request.state, "error_code", None) or "internal_error",
+                latency_ms=latency_ms(request),
+            )
+            raise
+        code = error_code_from_response(request, response)
+        if should_log_response(response.status_code, code):
+            log_application_error(
+                request,
+                status=response.status_code,
+                code=code,
+                latency_ms=latency_ms(request),
+            )
+        request_id = getattr(request.state, "request_id", None)
+        if request_id and "X-Request-Id" not in response.headers:
+            response.headers["X-Request-Id"] = str(request_id)
+        return response
+
     app.mount("/static", StaticFiles(directory=str(_SITE / "static")), name="static")
 
     def _refresh_paper_notices(session, doi: str) -> None:
@@ -565,13 +600,15 @@ def create_app(settings: Settings) -> FastAPI:
         token: str = Depends(presented_token),
         session: Session = Depends(db_session),
     ):
-        return contributor_from_bearer(
+        contributor = contributor_from_bearer(
             session,
             settings,
             token,
             dev_created_at=request.headers.get("x-dev-github-created-at"),
             dev_github_id=request.headers.get("x-dev-github-id"),
         )
+        request.state.contributor_id = contributor.id
+        return contributor
 
     def require_admin(contributor=Depends(require_contributor)):
         from publicpapers.reports import is_admin
@@ -581,7 +618,8 @@ def create_app(settings: Settings) -> FastAPI:
         return contributor
 
     @app.exception_handler(ApiError)
-    async def api_error(_request: Request, exc: ApiError):
+    async def api_error(request: Request, exc: ApiError):
+        request.state.error_code = exc.code
         body = {"error": exc.code, "message": exc.message}
         body.update(getattr(exc, "extra", None) or {})
         headers = None
@@ -605,9 +643,11 @@ def create_app(settings: Settings) -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception):
         if is_db_timeout(exc):
+            request.state.error_code = "unavailable"
             logger.warning("db_timeout path=%s error=%s", request.url.path, type(exc).__name__)
             return _timeout_response()
-        trace_id = uuid.uuid4().hex
+        trace_id = getattr(request.state, "request_id", None) or uuid.uuid4().hex
+        request.state.error_code = "internal_error"
         logger.exception("internal_error trace_id=%s path=%s", trace_id, request.url.path)
         return JSONResponse({"error": "internal_error", "trace_id": trace_id}, status_code=500)
 

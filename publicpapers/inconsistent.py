@@ -22,7 +22,7 @@ from publicpapers.finding_cards import (
     has_structured_display_values,
 )
 from publicpapers.impact import discrepancy_size, impact_score
-from publicpapers.labels import FLAG_LABELS, finding_tier, label_text
+from publicpapers.labels import FLAG_LABELS, finding_tier, is_substantive_flag, label_text
 from publicpapers.models import CorpusPaper, Item, Paper
 from publicpapers.presentation import decorate_finding_display
 from publicpapers.service import (
@@ -50,6 +50,7 @@ SORTS = ("impact", "date", "citations", "discrepancy", "confirmations")
 VIEWS = ("cards", "list")
 
 _FLAG_TUPLE = tuple(sorted(FLAG_LABELS))
+_SUBSTANTIVE_FLAG_TUPLE = tuple(sorted(label for label in FLAG_LABELS if is_substantive_flag(label)))
 
 
 def _eligible_clauses() -> list:
@@ -489,40 +490,90 @@ def featured_findings(session: Session, *, extra: int = FEATURED_EXTRA) -> dict:
     }
 
 
-def inconsistency_headline(session: Session) -> dict:
-    """N inconsistencies confirmed in papers cited M times combined.
+def _flagged_paper_ids():
+    """Confirmed public papers with at least one confirmed flag item."""
+    return (
+        select(Item.paper_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses())
+        .distinct()
+    )
 
-    Distinct papers, so a paper with several items is not counted twice in M.
+
+def _substantive_flag_paper_ids():
+    """Flagged papers that have at least one substantive confirmed flag."""
+    return (
+        select(Item.paper_id)
+        .join(Paper, Paper.id == Item.paper_id)
+        .where(*_eligible_clauses(), Item.confirmed_label.in_(_SUBSTANTIVE_FLAG_TUPLE))
+        .distinct()
+    )
+
+
+def format_papers_headline(
+    *,
+    papers: int,
+    substantive: int,
+    citation_notes: int,
+    citations: int,
+) -> str:
+    """Paper-based homepage summary. Empty when no confirmed issue papers exist."""
+    paper_n = max(0, int(papers or 0))
+    if not paper_n:
+        return ""
+    substantive_n = max(0, int(substantive or 0))
+    notes_n = max(0, int(citation_notes or 0))
+    cited_n = max(0, int(citations or 0))
+    paper_noun = "paper" if paper_n == 1 else "papers"
+    note_noun = "citation note" if notes_n == 1 else "citation notes"
+    subject = "This paper is" if paper_n == 1 else "These papers are"
+    time_noun = "time" if cited_n == 1 else "times"
+    return (
+        f"{paper_n:,} {paper_noun} with confirmed issues: "
+        f"{substantive_n:,} substantive, {notes_n:,} {note_noun}. "
+        f"{subject} cited {cited_n:,} {time_noun}"
+    )
+
+
+def inconsistency_headline(session: Session) -> dict:
+    """Confirmed-issue papers, split into substantive flags and citation notes.
+
+    Uses the same public confirmed-flag bar as the findings pages. A paper
+    counts once. Any substantive flag puts it in the substantive bucket;
+    papers whose flags are only citation notes go in the citation-note
+    bucket. Neutral notes such as a lookup miss stay off this line. Citation
+    totals sum each included paper once.
     """
-    count = int(
-        session.scalar(
-            select(func.count())
-            .select_from(Item)
-            .join(Paper, Paper.id == Item.paper_id)
-            .where(*_eligible_clauses())
-        )
+    papers = int(
+        session.scalar(select(func.count()).select_from(_flagged_paper_ids().subquery())) or 0
+    )
+    substantive = int(
+        session.scalar(select(func.count()).select_from(_substantive_flag_paper_ids().subquery()))
         or 0
     )
+    citation_notes = max(0, papers - substantive)
     cited = int(
         session.scalar(
-            select(func.coalesce(func.sum(Paper.cited_by_count), 0)).where(
-                Paper.id.in_(
-                    select(Item.paper_id)
-                    .join(Paper, Paper.id == Item.paper_id)
-                    .where(*_eligible_clauses())
-                    .distinct()
-                )
+            select(func.coalesce(func.sum(func.coalesce(Paper.cited_by_count, 0)), 0)).where(
+                Paper.id.in_(_flagged_paper_ids())
             )
         )
         or 0
     )
-    text = ""
-    if count:
-        noun = "inconsistency" if count == 1 else "inconsistencies"
-        text = (
-            f"{count:,} {noun} confirmed in papers cited {cited:,} times combined"
-        )
-    return {"count": count, "citations": cited, "text": text}
+    text = format_papers_headline(
+        papers=papers,
+        substantive=substantive,
+        citation_notes=citation_notes,
+        citations=cited,
+    )
+    return {
+        "count": papers,
+        "papers": papers,
+        "substantive": substantive,
+        "citation_notes": citation_notes,
+        "citations": cited,
+        "text": text,
+    }
 
 
 def load_finding(session: Session, item_id: str) -> dict | None:

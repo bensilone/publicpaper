@@ -115,6 +115,8 @@ def payload_is_complete(payload: dict) -> bool:
     headline = payload.get("inconsistency_headline")
     if not isinstance(headline, dict) or "text" not in headline:
         return False
+    if not all(key in headline for key in ("papers", "substantive", "citation_notes", "citations")):
+        return False
     return True
 
 

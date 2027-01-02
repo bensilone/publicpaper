@@ -143,5 +143,6 @@ def test_join_documents_503_and_retry_after(client):
     text = client.get("/join.txt").text
     assert "Retry-After" in text
     assert "upstream_unavailable" in text
-    assert "check_inconclusive" in text
+    assert "check_inconclusive" not in text
+    assert "grimmer_inconclusive" in text
     assert "GET" in text and "/api/me/leases" in text

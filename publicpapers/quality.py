@@ -16,6 +16,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from publicpapers.config import Settings
+from publicpapers.labels import grimmer_inconclusive_note
 from publicpapers.models import Contributor, ContributorQuality, Item, JobWatermark, Lease, Paper, Submission
 from publicpapers.scoring import agreement_factor
 
@@ -225,6 +226,7 @@ def _refresh_one_contributor(
             select(
                 Submission.extraction,
                 Submission.server_label,
+                Submission.server_evidence,
                 Submission.fingerprint,
                 Submission.bot_label,
                 Submission.label_amendments,
@@ -246,6 +248,9 @@ def _refresh_one_contributor(
             item = SimpleNamespace(kind=row.kind)
             label = consensus_label(row, item)
             public_submissions += 1
+            evidence = row.server_evidence if isinstance(row.server_evidence, dict) else None
+            if label == "not_applicable" and grimmer_inconclusive_note(evidence):
+                continue
             if label == "not_applicable":
                 na_count += 1
             if row.confirmed_at is None:

@@ -73,3 +73,27 @@ def test_scale_bounds_reject_an_sd_unbounded_integers_allow():
 def test_mean_must_be_the_printed_string():
     with pytest.raises(ExtractionError):
         grimmer_result({"mean": 3.0, "sd": "1.58", "n": 5})
+
+
+def test_node_cap_is_not_applicable_not_an_error(monkeypatch):
+    from publicpapers.labels import GRIMMER_INCONCLUSIVE
+
+    monkeypatch.setattr("publicpapers.checks.grimmer._NODE_CAP", 1)
+    label, evidence = grimmer_result({"mean": "3.00", "sd": "1.58", "n": 5})
+    assert label == NOT_APPLICABLE
+    assert evidence["reason"] == GRIMMER_INCONCLUSIVE
+    assert evidence["note"] == GRIMMER_INCONCLUSIVE
+    assert evidence.get("consistent") is not False
+
+
+def test_candidate_cap_is_not_applicable(monkeypatch):
+    from publicpapers.checks.errors import IncompleteSearch
+    from publicpapers.labels import GRIMMER_INCONCLUSIVE
+
+    def boom(*_args, **_kwargs):
+        raise IncompleteSearch()
+
+    monkeypatch.setattr("publicpapers.checks.grimmer._candidate_sum_squares", boom)
+    label, evidence = grimmer_result({"mean": "3.00", "sd": "1.58", "n": 5})
+    assert label == NOT_APPLICABLE
+    assert evidence["note"] == GRIMMER_INCONCLUSIVE

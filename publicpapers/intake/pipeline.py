@@ -6,6 +6,7 @@ import hashlib
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from publicpapers.corpus.records import cap_abstract
@@ -99,8 +100,23 @@ def ingest_xml(
         abstract_text=cap_abstract(parsed.abstract),
         created_at=datetime.now(timezone.utc),
     )
-    session.add(paper)
-    session.flush()
+    try:
+        with session.begin_nested():
+            session.add(paper)
+            session.flush()
+    except IntegrityError:
+        winner = None
+        if pmcid:
+            winner = session.scalar(select(Paper).where(Paper.pmcid == pmcid))
+        if winner is None and doi:
+            winner = session.scalar(select(Paper).where(Paper.doi == doi))
+        if winner is None:
+            raise
+        if winner.content_hash == digest:
+            if record_code:
+                _record_code_links(session, winner, xml)
+            return winner
+        raise VersionFixed()
     # NC/ND full text is not written. The hash still fixes the version, and
     # the items below are the short quotes the site is allowed to show.
     if retain_bytes:

@@ -193,7 +193,7 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
 
     secrets = (SECRET_TITLE, SECRET_QUOTE, HALF_QUOTE)
     page = client.get("/")
-    findings = client.get("/findings")
+    findings = client.get("/findings/items")
     recent = client.get("/api/findings/recent")
     assert page.status_code == 200
     assert findings.status_code == 200
@@ -234,16 +234,16 @@ def test_unconfirmed_work_stays_off_findings_pages(client):
     assert "confirmed_contributor_ids" not in recent.text
     assert "extraction" not in payload["findings"][0]
 
-    grim = client.get("/findings", params={"kind": "grim"})
+    grim = client.get("/findings/items", params={"kind": "grim"})
     assert grim.status_code == 200
     assert PUBLIC_QUOTE not in grim.text
     assert FLAG_QUOTE not in grim.text
-    flagged_only = client.get("/findings")
+    flagged_only = client.get("/findings/items")
     assert PUBLIC_TITLE in flagged_only.text
     assert PUBLIC_QUOTE not in flagged_only.text
     assert FLAG_QUOTE not in flagged_only.text
     assert "Reported p = 0.20" in flagged_only.text or "Reported p = 0.2" in flagged_only.text
-    assert "No confirmed findings match these filters." in client.get("/findings", params={"kind": "reference"}).text
+    assert "No confirmed findings match these filters." in client.get("/findings/items", params={"kind": "reference"}).text
 
 
 def test_leaderboard_counts_only_agreeing_touches_and_windows(client):

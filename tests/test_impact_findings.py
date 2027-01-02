@@ -304,7 +304,7 @@ def test_findings_card_wall_and_list_are_url_driven(client):
     finally:
         session.close()
 
-    cards = client.get("/findings")
+    cards = client.get("/findings/items")
     assert cards.status_code == 200
     text = cards.text
     assert 'aria-current="page">Cards</a>' in text
@@ -319,35 +319,35 @@ def test_findings_card_wall_and_list_are_url_driven(client):
     assert f'href="/findings/{item_id}"' in text
     assert "of " in text and "items consistent" in text
 
-    listed = client.get("/findings", params={"view": "list", "sort": "citations"})
+    listed = client.get("/findings/items", params={"view": "list", "sort": "citations"})
     assert listed.status_code == 200
     assert 'aria-current="page">List</a>' in listed.text
     assert "<table" in listed.text
     assert 'class="findings-stack"' in listed.text
     assert "Impact" in listed.text
     assert "Sleep restriction and working memory" in listed.text
-    assert 'href="/findings?view=list&amp;sort=citations"' in listed.text or "sort=citations" in listed.text
+    assert 'href="/findings/items?view=list&amp;sort=citations"' in listed.text or "sort=citations" in listed.text
 
-    by_journal = client.get("/findings", params={"journal": "Sleep Research"})
+    by_journal = client.get("/findings/items", params={"journal": "Sleep Research"})
     assert "Sleep restriction and working memory" in by_journal.text
     assert "Oncology response rates" not in by_journal.text
 
-    by_year = client.get("/findings", params={"year": "2021"})
+    by_year = client.get("/findings/items", params={"year": "2021"})
     assert "Oncology response rates" in by_year.text
     assert "Sleep restriction and working memory" not in by_year.text
 
-    by_kind = client.get("/findings", params={"kind": "arm_sum"})
+    by_kind = client.get("/findings/items", params={"kind": "arm_sum"})
     assert "Oncology response rates" in by_kind.text
     assert "Reported p = 0.03" not in by_kind.text
 
-    search = client.get("/findings", params={"q": "working memory"})
+    search = client.get("/findings/items", params={"q": "working memory"})
     assert "Sleep restriction and working memory" in search.text
     assert "Oncology response rates" not in search.text
 
-    citations = client.get("/findings", params={"view": "list", "sort": "citations"})
+    citations = client.get("/findings/items", params={"view": "list", "sort": "citations"})
     assert citations.text.index("Sleep restriction and working memory") < citations.text.index("Oncology response rates")
 
-    missing = client.get("/findings", params={"q": "no such title"})
+    missing = client.get("/findings/items", params={"q": "no such title"})
     assert "No confirmed findings match these filters." in missing.text
     del grim_id, consistent, arms, hidden, paper, third, enrollment
 
@@ -578,7 +578,7 @@ def test_findings_request_does_not_score_missing_impact_rows(client):
     finally:
         session.close()
 
-    listed = client.get("/findings")
+    listed = client.get("/findings/items")
     assert listed.status_code == 200
     session = client.app.state.Session()
     try:

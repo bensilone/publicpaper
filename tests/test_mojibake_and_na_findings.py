@@ -212,12 +212,12 @@ def test_not_applicable_only_paper_stays_finished_and_off_public_findings(client
     finally:
         session.close()
 
-    findings_papers = client.get("/findings")
+    findings_papers = client.get("/findings/items")
     assert findings_papers.status_code == 200
     assert "Age Inclusive Strategies" not in findings_papers.text
     assert "Clean integer study" not in findings_papers.text
     assert "Flagged integer study" in findings_papers.text
-    findings_items = client.get("/findings", params={"view": "list"})
+    findings_items = client.get("/findings/items", params={"view": "list"})
     assert "Age Inclusive Strategies" not in findings_items.text
     assert "Clean integer study" not in findings_items.text
     assert "Flagged integer study" in findings_items.text

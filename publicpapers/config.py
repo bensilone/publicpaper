@@ -231,6 +231,11 @@ class Settings(BaseSettings):
     self_withdraw: bool = False
     self_withdraw_hours: int = 48
     self_withdraw_limit: int = 20
+    # Findings explorer. Groups smaller than this stay hidden. Charts use
+    # rates with a denominator. PUBLICPAPERS_EXPLORER_MIN_N overrides this.
+    explorer_min_n: int = 20
+    explorer_cache_seconds: int = 60
+    explorer_fallback_row_limit: int = 4000
 
     # Field() is here so a deployer can see the knobs in one class.
     # The defaults above are the MVP thresholds from the product rules.

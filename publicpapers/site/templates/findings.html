@@ -1,135 +1,163 @@
 {% extends "base.html" %}
 {% block title %}Findings · Public Paper{% endblock %}
+{% block meta_description %}Explore confirmed papers by topic, country, funder, journal, year, and license.{% endblock %}
 {% block body %}
-<section class="page-intro findings-intro">
+<section class="page-intro findings-intro explorer-intro">
   <h1>Findings</h1>
-  <p>Confirmed inconsistent items. A card is shown only after the study has cleared the same bar as the study page. Each card compares the reported value with the value recomputed from the paper's own numbers.</p>
+  <p>Compare confirmed papers with rates, denominators, and a minimum sample size. Presets are starting points. Every view is a shareable URL.</p>
 </section>
-<nav class="tabs" aria-label="Findings view">
-  <a href="{{ cards_href }}" {% if view == "cards" %}aria-current="page"{% endif %}>Cards</a>
-  <a href="{{ list_href }}" {% if view == "list" %}aria-current="page"{% endif %}>List</a>
-</nav>
-<form class="search filters findings-filters" action="/findings" method="get">
-  {% if view == "list" %}<input type="hidden" name="view" value="list">{% endif %}
-  <label for="q">Search
-    <input id="q" name="q" type="search" value="{{ q }}" placeholder="Title or journal" maxlength="160">
+<p class="explorer-caveat">{{ caveat }}</p>
+<p class="muted"><a href="/how-it-works">How confirmation works</a> · <a href="/findings/items">Item cards</a> · Minimum sample size {{ min_n }} · Citation notes are listed separately from substantive flags.</p>
+
+<form class="explorer-builder" action="/findings" method="get" id="explorer-form">
+  <label class="explorer-search" for="q">Topic search
+    <input id="q" name="q" type="search" value="{{ state.q }}" placeholder="malaria, glioblastoma, condensed matter" maxlength="160" autocomplete="off" list="explorer-suggest">
+    <datalist id="explorer-suggest"></datalist>
   </label>
-  <label for="category">Field or topic
-    <select id="category" name="category">
-      <option value="">Any field</option>
-      {% for value, label in categories %}
-      <option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label for="journal">Journal
-    <input id="journal" name="journal" type="search" value="{{ journal }}" placeholder="Journal name" maxlength="160">
-  </label>
-  <label for="kind">Item type
-    <select id="kind" name="kind">
-      <option value="">Any type</option>
-      {% for value, label in kinds %}
-      <option value="{{ value }}" {% if kind == value %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label for="year">Year
-    <input id="year" name="year" type="number" value="{{ year }}" placeholder="Year" min="1800" max="2100">
-  </label>
-  <label for="sort">Sort
-    <select id="sort" name="sort">
-      <option value="impact" {% if sort == "impact" %}selected{% endif %}>Impact</option>
-      <option value="date" {% if sort == "date" %}selected{% endif %}>Date</option>
-      <option value="citations" {% if sort == "citations" %}selected{% endif %}>Citations</option>
-      <option value="discrepancy" {% if sort == "discrepancy" %}selected{% endif %}>Discrepancy size</option>
-      <option value="confirmations" {% if sort == "confirmations" %}selected{% endif %}>Confirmations</option>
-    </select>
-  </label>
-  <button type="submit">Filter</button>
+  <div class="explorer-builder-row">
+    <label for="measure">Measure
+      <select id="measure" name="measure">
+        {% for key, spec in measures.items() %}
+        <option value="{{ key }}" {% if state.measure == key %}selected{% endif %}>{{ spec.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label for="dimension">Group by
+      <select id="dimension" name="dimension">
+        {% for key, label in dimensions.items() %}
+        <option value="{{ key }}" {% if state.dimension == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label for="chart">View
+      <select id="chart" name="chart">
+        <option value="bar" {% if state.chart == "bar" %}selected{% endif %}>Bar chart</option>
+        <option value="table" {% if state.chart == "table" %}selected{% endif %}>Table</option>
+      </select>
+    </label>
+    <button type="submit">Update</button>
+  </div>
+  <div class="explorer-presets" aria-label="Starting points">
+    {% for preset in presets %}
+    <a class="chip" href="/findings?preset={{ preset.id }}&amp;measure={{ preset.measure }}&amp;dimension={{ preset.dimension }}">{{ preset.label }}</a>
+    {% endfor %}
+  </div>
+  <div class="explorer-facets">
+    {% for facet_name, facet_label in (("topic", "Topic"), ("country", "Country"), ("funder", "Funder"), ("year", "Year"), ("journal", "Journal"), ("license", "License")) %}
+    <label>{{ facet_label }}
+      <select name="{{ facet_name }}">
+        <option value="">Any</option>
+        {% for row in facets.get(facet_name, []) %}
+        <option value="{{ row.key }}" {% if state.get(facet_name) == row.key %}selected{% endif %}>{{ row.label }} ({{ row.n }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+  </div>
+  <details class="explorer-advanced" {% if state.aq %}open{% endif %}>
+    <summary>Advanced filter</summary>
+    <p class="muted">Syntax: <code>title:"malaria" -funder:"X" country:NG,KE year:2015..2020</code>. Combine with AND, OR, NOT, and parentheses. Prefix a term with <code>-</code> to exclude it.</p>
+    <label for="aq">Query
+      <input id="aq" name="aq" type="search" value="{{ state.aq }}" maxlength="400" placeholder='title:"malaria" -funder:"X" country:NG,KE year:2015..2020'>
+    </label>
+  </details>
+  {% if state.institution %}<input type="hidden" name="institution" value="{{ state.institution }}">{% endif %}
+  {% if state.grant %}<input type="hidden" name="grant" value="{{ state.grant }}">{% endif %}
+  {% if state.drill %}<input type="hidden" name="drill" value="{{ state.drill }}">{% endif %}
 </form>
-{% if findings %}
-  {% if view == "list" %}
-  <div class="finding-table-wrap findings-table-desktop">
-    <table class="findings-table">
+
+<p class="explorer-share">Share this view: <a href="{{ share_href }}">{{ share_href }}</a></p>
+{% if truncated %}
+<p class="muted">This filtered view used a cached query limited to {{ fallback_limit }} papers so the page stays fast.</p>
+{% endif %}
+
+<section class="explorer-results" aria-label="Grouped rates">
+  <h2>{{ measures[state.measure].label }} by {{ dimensions[state.dimension] }}</h2>
+  <p class="muted">n is the denominator for this measure. Citation notes are counted separately: {{ totals.citation_note_papers }} papers.</p>
+  {% if state.chart == "bar" %}
+  <ol class="explorer-bars">
+    {% for row in groups %}
+    <li class="{% if row.suppressed %}is-suppressed{% endif %}">
+      <a href="{{ drill_hrefs.get(row.key, share_href) }}">{{ row.label }}</a>
+      <svg class="explorer-bar-track" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect class="explorer-bar-fill" x="0" y="0" width="{{ row.bar_width }}" height="8"></rect>
+      </svg>
+      <span class="explorer-bar-value">
+        {% if row.suppressed %}
+        hidden (n={{ row.n }} &lt; {{ min_n }})
+        {% else %}
+        {{ "%.1f"|format(row.rate) }}{% if state.measure.startswith("share_") %}%{% endif %}
+        · n={{ row.n }}
+        · 95% CI {{ "%.1f"|format(row.ci_low) }}–{{ "%.1f"|format(row.ci_high) }}
+        {% endif %}
+      </span>
+    </li>
+    {% else %}
+    <li class="muted">No groups yet. Confirmed papers appear here after they are copied into the explorer tables.</li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+  <div class="finding-table-wrap">
+    <table class="findings-table explorer-table">
       <thead>
         <tr>
-          <th scope="col"><a href="{{ sort_hrefs.impact }}">Impact</a></th>
-          <th scope="col">Study</th>
-          <th scope="col">Journal</th>
-          <th scope="col">Year</th>
-          <th scope="col">Type</th>
-          <th scope="col">Reported → recomputed</th>
-          <th scope="col"><a href="{{ sort_hrefs.citations }}">Citations</a></th>
-          <th scope="col"><a href="{{ sort_hrefs.discrepancy }}">Discrepancy</a></th>
-          <th scope="col"><a href="{{ sort_hrefs.confirmations }}">Confirmations</a></th>
-          <th scope="col"><a href="{{ sort_hrefs.date }}">Confirmed</a></th>
+          <th scope="col">{{ dimensions[state.dimension] }}</th>
+          <th scope="col">Rate</th>
+          <th scope="col">n</th>
+          <th scope="col">95% CI</th>
+          <th scope="col">Papers</th>
+          <th scope="col">Items</th>
+          <th scope="col">Citation-note papers</th>
         </tr>
       </thead>
       <tbody>
-        {% for card in findings %}
-        <tr>
-          <td>{{ "%.2f"|format(card.impact_score or 0) }}</td>
-          <td>
-            <a href="{{ card.permalink }}">{{ card.title }}</a>
-            {% if card.scorecard %}<span class="muted"> · {{ card.scorecard }}</span>{% endif %}
-          </td>
-          <td>{{ card.journal or "—" }}</td>
-          <td>{{ card.year or "—" }}</td>
-          <td>{{ card.check_label }}</td>
-          <td>{{ card.before_after }}</td>
-          <td>{{ "{:,}".format(card.cited_by_count or 0) }}</td>
-          <td>{{ "%.2f"|format(card.discrepancy or card.discrepancy_rel or 0) }}</td>
-          <td>{{ card.supporters }}</td>
-          <td><time datetime="{{ card.confirmed_at }}">{{ card.confirmed_on }}</time></td>
+        {% for row in groups %}
+        <tr class="{% if row.suppressed %}is-suppressed{% endif %}">
+          <td><a href="{{ drill_hrefs.get(row.key, share_href) }}">{{ row.label }}</a></td>
+          <td>{% if row.suppressed %}—{% else %}{{ "%.1f"|format(row.rate) }}{% endif %}</td>
+          <td>{{ row.n }}</td>
+          <td>{% if row.suppressed %}below minimum{% else %}{{ "%.1f"|format(row.ci_low) }}–{{ "%.1f"|format(row.ci_high) }}{% endif %}</td>
+          <td>{{ row.papers }}</td>
+          <td>{{ row['items'] }}</td>
+          <td>{{ row.citation_note_papers }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <ul class="findings-stack">
-    {% for card in findings %}
-    <li class="findings-stack-row">
-      <p class="findings-stack-title"><a href="{{ card.permalink }}">{{ card.title }}</a></p>
-      <p class="findings-stack-line">{{ card.before_after }}</p>
-      <p class="findings-stack-meta">
-        {% if card.journal %}{{ card.journal }}{% endif %}
-        {% if card.journal and card.year %} · {% endif %}
-        {% if card.year %}{{ card.year }}{% endif %}
-        · Cited {{ "{:,}".format(card.cited_by_count or 0) }}
-        · Impact {{ "%.2f"|format(card.impact_score or 0) }}
+</section>
+
+<section class="explorer-papers" aria-label="Papers">
+  <h2>Papers</h2>
+  <p class="muted">{{ paper_total }} confirmed paper{% if paper_total != 1 %}s{% endif %}. Open a paper for the abstract and confirmed items. Full text stays behind the license gate on the paper page.</p>
+  {% if papers %}
+  <ul class="explorer-paper-list">
+    {% for paper in papers %}
+    <li>
+      <a href="{{ paper.href }}">{{ paper.title }}</a>
+      <p class="muted">
+        {% if paper.journal %}{{ paper.journal }}{% endif %}
+        {% if paper.journal and paper.year %} · {% endif %}
+        {% if paper.year %}{{ paper.year }}{% endif %}
+        · {{ paper.substantive_count }} substantive
+        · {{ paper.citation_note_count }} citation note{% if paper.citation_note_count != 1 %}s{% endif %}
+        · {{ paper.consistent_count }} consistent
+        · {{ paper.item_count }} items
+        {% if paper.full_text_ok %} · full text available{% else %} · abstract and items{% endif %}
       </p>
     </li>
     {% endfor %}
   </ul>
+  <nav class="pager" aria-label="Pages">
+    {% if prev_href %}<a href="{{ prev_href }}">Previous</a>{% endif %}
+    <span>Page {{ page }} of {{ page_count }}</span>
+    {% if next_href %}<a href="{{ next_href }}">Next</a>{% endif %}
+  </nav>
   {% else %}
-  <ul class="impact-wall">
-    {% for card in findings %}
-    <li>{% include "impact_card.html" %}</li>
-    {% endfor %}
-  </ul>
+  <div class="empty">
+    <p>No confirmed papers match this view.</p>
+  </div>
   {% endif %}
-<nav class="pager" aria-label="Pages">
-  {% if prev_href %}
-  <a href="{{ prev_href }}">Previous</a>
-  {% endif %}
-  <span>Page {{ page }} of {{ page_count }} · {{ total }} item{% if total != 1 %}s{% endif %}</span>
-  {% if next_href %}
-  <a href="{{ next_href }}">Next</a>
-  {% endif %}
-</nav>
-{% else %}
-<div class="empty">
-  <svg viewBox="0 0 80 64" aria-hidden="true">
-    <rect x="18" y="8" width="36" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
-    <path d="M40 8v12h14" fill="none" stroke="currentColor" stroke-width="1.6"/>
-    <path d="M28 34l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>
-  {% if filtered %}
-  <p>No confirmed findings match these filters.</p>
-  {% else %}
-  <p>No confirmed findings yet.</p>
-  <p>A finding appears here after the paper has cleared the same bar as the paper page.</p>
-  {% endif %}
-</div>
-{% endif %}
+</section>
+<script src="/static/explorer.js" defer></script>
 {% endblock %}

@@ -100,7 +100,7 @@ def test_findings_and_lookup_collapse_table_flags_and_render_html_tables(client)
     finally:
         session.close()
 
-    findings = client.get("/findings")
+    findings = client.get("/findings/items")
     assert findings.status_code == 200
     text = findings.text
     assert "Table flag fold study" in text
@@ -113,7 +113,7 @@ def test_findings_and_lookup_collapse_table_flags_and_render_html_tables(client)
     assert "fraud" not in text.casefold()
     assert "PublicPapers" not in text
 
-    items = client.get("/findings", params={"view": "list", "kind": "pvalue"})
+    items = client.get("/findings/items", params={"view": "list", "kind": "pvalue"})
     assert items.status_code == 200
     assert "Table flag fold study" in items.text
 
@@ -176,9 +176,9 @@ def test_inline_table_and_plain_text_fallback_render_on_findings(client):
     assert "Printed values only, with no table grid." in html
     assert "finding-table-fallback" in html
 
-    findings = client.get("/findings").text
+    findings = client.get("/findings/items").text
     assert "Inline table study" not in findings
-    items = client.get("/findings", params={"view": "list"}).text
+    items = client.get("/findings/items", params={"view": "list"}).text
     assert "Inline table study" not in items
 
 
@@ -209,8 +209,8 @@ def test_table_cells_are_escaped_on_public_pages(client):
     assert "&lt;img src=x onerror=alert(1)&gt;" in body
     assert 'class="finding-table"' in body
     for path, params in (
-        ("/findings", None),
-        ("/findings", {"view": "list"}),
+        ("/findings/items", None),
+        ("/findings/items", {"view": "list"}),
     ):
         page = client.get(path, params=params)
         assert page.status_code == 200

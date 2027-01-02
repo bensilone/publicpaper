@@ -257,7 +257,7 @@ def test_same_printed_number_has_one_fingerprint():
 
 
 def test_findings_filter_accepts_the_new_checks(client):
-    response = client.get("/findings", params={"kind": "pct_count"})
+    response = client.get("/findings/items", params={"kind": "pct_count"})
     assert response.status_code == 200
     assert "Percent" in response.text
     assert "Participant flow" in response.text

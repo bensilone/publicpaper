@@ -397,8 +397,8 @@ def findings_href(
     if page is not None and page > 1:
         params.append(("page", str(page)))
     if not params:
-        return "/findings"
-    return "/findings?" + urlencode(params)
+        return "/findings/items"
+    return "/findings/items?" + urlencode(params)
 
 
 def _item_has_concrete_values(item: Item) -> bool:
